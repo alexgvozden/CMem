@@ -201,7 +201,7 @@ CMem never turns this on by itself. Only you do, with `/cmem-only on` or **Turn 
 The pane's status line shows `CMem-only: on since <date>, day N of 7`. On day 7 it says the trial ends today. To decide:
 
 1. Run `/cmem-stats` and look at the report.
-2. Run `/cmem-only keep` to| `/cmem-only on | off | keep | status | restore <timestamp>` |it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** and **Restore** buttons do the same.
+2. Run `/cmem-only keep` to keep it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** and **Restore** buttons do the same.
 
 `/cmem-only status` shows where things stand.
 
@@ -253,8 +253,8 @@ Text that looks like an OpenRouter key is masked in errors, the event log and th
 The request settings do not cover everything. Set these too:
 
 1. Open [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy).
-2. Turn| `/cmem-only on | off | keep | status | restore <timestamp>` |training on your data, so no provider that trains is used.
-3. Turn| `/cmem-only on | off | keep | status | restore <timestamp>` |Safety Retention endpoints, or turn on ZDR-only. With `zdr: true`, OpenRouter still uses Safety Retention endpoints if your account allows them.
+2. Turn off training on your data, so no provider that trains is used.
+3. Turn off Safety Retention endpoints, or turn on ZDR-only. With `zdr: true`, OpenRouter still uses Safety Retention endpoints if your account allows them.
 
 More detail: [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr) and [Provider selection](https://openrouter.ai/docs/guides/routing/provider-selection).
 
