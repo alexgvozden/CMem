@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "project": "AgentsPlugin",
+  "ideas": [
+    {
+      "id": "CMEM-IDEA-001",
+      "slug": "memory-that-listens-and-applies-rules",
+      "folder": "CMEM-IDEA-001-memory-that-listens-and-applies-rules",
+      "title": "Memory that listens and applies rules",
+      "description": "A memory plugin and mod for Claude Code that reads every prompt through hooks, spots when the user states something to remember (a rule, a preference, a fact), decides whether it belongs to this project or to all projects, and offers to save it or change an existing memory, in a mod panel or in the chat. Later, when a saved rule applies (for example the model is about to run tests), it adds that rule to the model's context at that moment. It is for heavy Claude Code users whose rules in CLAUDE.md and AGENTS.md get ignored, and it builds on the hooks, mods and global rules this plugin already has.",
+      "raw": "I want to build a memory plugin and mod  that will llisten on hooks for all the propmpt and when I talk about remembering someting or similar it basically find if this should be a memory for specific project or all projects\nif it detects sometging new it asks to save it or modify it in a mod or interactive chat\nif it detects some rule is triggered it adds a needed context to it \n/ag:idea-research  this idea and what kind of memory models exist and how this can be done the best\nfor exampel I want to say , all tests shuld be running on runner not on my desktop and this gets remembers so that next time model wants to run tets it does it properly, there are many good example you can find gfrom my chat history I feel claude is lacking proper memory model and agents.md gets ignroed",
+      "kind": "extension",
+      "status": "researched",
+      "created": "2026-12-05",
+      "updated": "2026-12-05",
+      "tags": [
+        "memory",
+        "hooks",
+        "rules"
+      ],
+      "target": "A rule said once in any chat (\"tests run on the runner, not my desktop\") is offered in the ag pane, saved to the right scope after one confirmation, and from then on the model follows it at the moment it applies; for a hard rule the plugin may refuse the tool call, tell the model what to do instead and let the user know. Existing auto-memory notes are reviewed once at the start. Success: the user no longer repeats rules and Claude follows them clearly better.",
+      "swot": {
+        "strengths": [
+          "The plugin already ships hooks, a mod (the progress band) and global rules files, so the pieces exist.",
+          "Months of the user's own chats hold real examples of rules that were said and then forgotten."
+        ],
+        "weaknesses": [
+          "Spotting a memory and matching a rule to a tool call needs a model call or good patterns; both can misfire.",
+          "Claude Code already has its own memory files and auto-memory; another store may overlap."
+        ],
+        "opportunities": [
+          "Rules injected at the moment of a tool call (PreToolUse) may be followed far better than a long CLAUDE.md read at the start.",
+          "Could be shared with other heavy users as part of the plugin."
+        ],
+        "threats": [
+          "Claude Code may ship a better built-in memory and make this redundant.",
+          "Too many prompts to save memories would annoy more than help."
+        ]
+      },
+      "raid": {
+        "risks": [
+          {
+            "text": "False triggers: it asks to save trivia, or injects rules where they do not apply",
+            "likelihood": "medium",
+            "impact": "medium",
+            "mitigation": "Ask before saving; keep injected rules short and tied to clear triggers."
+          },
+          {
+            "text": "Hooks add delay to every prompt or tool call",
+            "likelihood": "medium",
+            "impact": "medium",
+            "mitigation": "Cheap matching first; a model call only when needed."
+          }
+        ],
+        "assumptions": [
+          {
+            "text": "Rules given at the moment they apply are followed more often than rules in CLAUDE.md",
+            "test": "Replay a few past cases where a rule was ignored, with and without the injected rule."
+          },
+          {
+            "text": "The user's chat history has many repeated rules worth saving",
+            "test": "Count rules said more than once in past transcripts."
+          }
+        ],
+        "issues": [
+          "Rules in CLAUDE.md and AGENTS.md are today often ignored, by the user's account."
+        ],
+        "dependencies": [
+          "Claude Code hook events (UserPromptSubmit, PreToolUse) and the mod API stay as they are."
+        ]
+      },
+      "questions": [
+        {
+          "id": "Q1",
+          "q": "Who is it for?",
+          "options": [
+            "Me first, in this plugin",
+            "Public plugin for others too"
+          ],
+          "recommended": 0,
+          "answer": {
+            "date": "2026-12-05",
+            "choice": "A",
+            "option": "Me first, in this plugin"
+          }
+        },
+        {
+          "id": "Q2",
+          "q": "How should a new memory be confirmed?",
+          "options": [
+            "Ask in the chat",
+            "A mod panel to approve",
+            "Both"
+          ],
+          "recommended": 2,
+          "answer": {
+            "date": "2026-12-05",
+            "choice": "B",
+            "option": "A mod panel to approve",
+            "text": "in the ag pane (from RQ1)"
+          }
+        },
+        {
+          "id": "Q3",
+          "q": "What counts as success?",
+          "why": "For example: the test-runner rule is never broken again over a month.",
+          "answer": {
+            "date": "2026-12-05",
+            "text": "I don't need to repeat rules and claude is doing much better when it comes to rules (from RQ2)"
+          }
+        }
+      ],
+      "comments": [
+        {
+          "date": "2026-12-05",
+          "text": "Research may read all local chat transcripts (read only) to find repeated or ignored rules."
+        },
+        {
+          "date": "2026-12-05",
+          "text": "For deciding whether a prompt is a memory, find the best model for that on OpenRouter."
+        },
+        {
+          "date": "2026-12-05",
+          "text": "build it as a separate plugin, not inside ag (decided 5 Dec 2026); separate repo or same repo still open"
+        },
+        {
+          "date": "2026-12-05",
+          "text": "moved on 5 Dec 2026 from the AgentsPlugin repo (where it was AGPL-IDEA-001) to its own repo CMem (github.com/alexgvozden/CMem); built as its own plugin, separate from ag"
+        }
+      ],
+      "research": {
+        "date": "2026-12-05",
+        "path": "CMEM-IDEA-001-memory-that-listens-and-applies-rules/research.html",
+        "summary": "Worth building in ag, with changes: in six weeks of your chats about 45 to 55 rules were stated, only about 8 as a 'save this', and about 7 times a saved rule still failed (4 ignored, 2 saved to the wrong project, 1 over-applied); no tool reviewed catches a rule, asks its scope and applies it at the action.",
+        "verdict": "go-with-changes",
+        "confidence": "medium"
+      },
+      "decision": {
+        "call": "go",
+        "text": null,
+        "date": "2026-12-05"
+      },
+      "researchAnswers": [
+        {
+          "q": "RQ1",
+          "text": "pane",
+          "date": "2026-12-05"
+        },
+        {
+          "q": "RQ2",
+          "text": "I don't need to repeat rules and claude is doing much better when it comes to rules",
+          "date": "2026-12-05"
+        },
+        {
+          "q": "RQ3",
+          "text": "yes it can and explain back to model what to do, informing me aobut it",
+          "date": "2026-12-05"
+        },
+        {
+          "q": "RQ4",
+          "text": "I would love to evaluate them on start",
+          "date": "2026-12-05"
+        }
+      ]
+    }
+  ],
+  "code": "CMEM"
+}

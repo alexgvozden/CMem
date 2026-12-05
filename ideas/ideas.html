@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="generator" content="ag ideas 1">
+<title>Ideas · AgentsPlugin</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#111827;--muted:#6b7280;--soft:#9ca3af;--line:#e5e7eb;--line2:#d1d5db;
+--acc:#2563eb;--acc-bg:#eff6ff;--ok:#047857;--ok-bg:#ecfdf5;--chg:#b45309;--chg-bg:#fffbeb;--bad:#b91c1c;--bad-bg:#fef2f2;--pick:#6d28d9;--pick-bg:#f5f3ff;
+--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08);--r:14px;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--ink:#e6edf3;--muted:#9da7b3;--soft:#6e7681;--line:#262c36;--line2:#363d48;
+--acc:#58a6ff;--acc-bg:#132339;--ok:#3fb950;--ok-bg:#12261a;--chg:#d29922;--chg-bg:#2a2112;--bad:#f85149;--bad-bg:#2d1416;--pick:#a78bfa;--pick-bg:#221b3a;--shadow:0 1px 2px rgba(0,0,0,.4)}}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:80px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+button,input,textarea{font:inherit;color:inherit}a{color:var(--acc)}code{font-family:var(--mono);font-size:.9em;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:0 4px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+.bar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
+.bar .wrap{display:flex;align-items:center;gap:14px;min-height:60px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+.bar .t{font-weight:700;white-space:nowrap}
+.pills{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1 1 300px;padding:2px 0}.pills::-webkit-scrollbar{display:none}
+.pill{flex:none;padding:5px 11px;border-radius:999px;border:1px solid var(--line2);background:var(--card);font-size:13px;font-weight:600;color:var(--muted);text-decoration:none;cursor:pointer}
+.pill[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--card)}
+.search{flex:0 1 240px;min-width:140px;border:1.5px solid var(--line2);border-radius:10px;padding:7px 12px;background:var(--card);font-size:15px}
+.head{padding:30px 0 6px}.kicker{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+h1{font-size:clamp(26px,3.2vw,38px);line-height:1.15;letter-spacing:-.02em;margin:6px 0 12px}
+.lead{font-size:18px;max-width:80ch;margin:0 0 14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13.5px;color:var(--muted);white-space:nowrap}
+.chip b{color:var(--ink)}
+.howto{font-size:14px;color:var(--muted);margin:12px 0 0;max-width:90ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);margin:20px 0;overflow:hidden}
+.card>.in{padding:20px 24px}
+.card h2{font-size:21px;line-height:1.3;margin:0 0 4px;letter-spacing:-.01em}
+.card h3{font-size:14px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:18px 0 8px}
+.sec h2{display:flex;align-items:center;gap:10px}
+.st{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--bg);white-space:nowrap}
+.st.new{color:var(--acc);border-color:var(--acc);background:var(--acc-bg)}
+.st.discussed,.st.researching{color:var(--pick);border-color:var(--pick);background:var(--pick-bg)}
+.st.researched,.st.planned,.st.go{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
+.st.go-with-changes,.st.parked,.st.park,.st.medium{color:var(--chg);border-color:var(--chg);background:var(--chg-bg)}
+.st.dropped,.st.drop,.st.high{color:var(--bad);border-color:var(--bad);background:var(--bad-bg)}
+.st.low{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
+.swot{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.q4{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--bg)}
+.q4 b{display:block;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;margin-bottom:4px}
+.q4.s b{color:var(--ok)}.q4.w b{color:var(--chg)}.q4.o b{color:var(--acc)}.q4.t b{color:var(--bad)}
+.q4 ul,.raid ul{margin:0;padding-left:18px}.q4 li,.raid li{margin:3px 0}
+.q4 .none,.none{color:var(--soft);font-style:italic}
+.raid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px}
+.raid>div{border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.raid b{display:block;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.sub{color:var(--muted);font-size:14px}
+.cite{font-size:11.5px;font-weight:700;text-decoration:none;vertical-align:super;margin-left:2px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:0 10px 8px}
+td{padding:10px;border-top:1px solid var(--line);vertical-align:top}
+.tw{overflow-x:auto}
+.ans{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 24px 18px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--bg) 45%,var(--card))}
+.ans .lbl{font-size:14px;font-weight:600;color:var(--muted);margin-right:4px}
+.choice{border:1.5px solid var(--line2);background:var(--card);border-radius:999px;padding:6px 14px;font-size:14.5px;font-weight:600;cursor:pointer;text-align:left}
+.choice:hover{border-color:var(--muted)}.choice[aria-pressed=true]{background:var(--pick);border-color:var(--pick);color:#fff}
+.choice .rec{font-size:11px;font-weight:700;color:var(--ok);margin-left:6px}.choice[aria-pressed=true] .rec{color:#fff}
+.ans textarea,.ans input[type=text]{flex:1 1 100%;min-height:42px;resize:vertical;border:1.5px solid var(--line2);border-radius:10px;padding:9px 12px;font-size:15px;background:var(--card)}
+.qrow{padding:14px 24px;border-top:1px solid var(--line)}
+.qrow .qt{font-weight:600}.qrow .why{font-size:14px;color:var(--muted)}
+.qrow .ans{border:0;background:none;padding:10px 0 0}
+.answered{margin-top:6px;font-size:14.5px;padding:8px 12px;border-radius:10px;background:var(--ok-bg);color:var(--ink)}
+.answered b{color:var(--ok)}
+.dock{position:sticky;bottom:0;z-index:20;margin-top:26px;background:var(--card);border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(16,24,40,.08)}
+.dock .wrap{display:flex;align-items:center;gap:14px;padding-top:10px;padding-bottom:10px}
+.dock pre{flex:1;margin:0;font-family:var(--mono);font-size:13px;white-space:pre-wrap;max-height:88px;overflow:auto}
+.dock pre.empty{color:var(--soft);font-family:inherit}
+.copybtn{flex:none;border:0;border-radius:10px;background:var(--ink);color:var(--card);padding:11px 18px;font-weight:700;cursor:pointer}
+.copybtn.done{background:var(--ok);color:#fff}
+.toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:10px;font-weight:600;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:120}.toast.on{opacity:1}
+footer.end{padding:10px 0 28px;font-size:13px;color:var(--soft)}
+@media (max-width:760px){.wrap{padding:0 14px}.card>.in{padding:16px}.ans{padding:12px 16px 16px}.qrow{padding:12px 16px}.swot{grid-template-columns:1fr}.dock .wrap{flex-wrap:wrap}.dock pre{flex-basis:100%}}
+</style>
+</head>
+<body>
+
+<div class="bar"><div class="wrap"><span class="t">Ideas · AgentsPlugin</span>
+<div class="pills" role="group" aria-label="Show"><button class="pill" type="button" data-filter="all" aria-pressed="true">All</button><button class="pill" type="button" data-filter="new" aria-pressed="false">New</button><button class="pill" type="button" data-filter="discussed" aria-pressed="false">Discussed</button><button class="pill" type="button" data-filter="researching" aria-pressed="false">Researching</button><button class="pill" type="button" data-filter="researched" aria-pressed="false">Researched</button><button class="pill" type="button" data-filter="planned" aria-pressed="false">Planned</button><button class="pill" type="button" data-filter="parked" aria-pressed="false">Parked</button><button class="pill" type="button" data-filter="dropped" aria-pressed="false">Dropped</button></div>
+<input class="search" id="q" type="search" placeholder="Search ideas" aria-label="Search ideas"></div></div>
+<main class="wrap">
+<div class="head"><div class="kicker">Ideas</div><h1>AgentsPlugin</h1>
+<div class="chips"><span class="chip"><b>1</b> ideas</span><span class="chip"><b>1</b> researched</span></div>
+<p class="howto">Each idea has an id, a title, a description, a first look at its SWOT and RAID, and questions. Write a comment or answer a question on any idea, press <b>Copy answer</b> and paste the lines into the chat. To research an idea, run <code>/ag:idea-research CMEM-IDEA-003</code>; its research gets a page of its own, linked from the idea. Add an idea with <code>/ag:idea &lt;your words&gt;</code>.</p></div>
+<article class="card idea" id="CMEM-IDEA-001" data-status="researched" data-text="cmem-idea-001 memory that listens and applies rules a memory plugin and mod for claude code that reads every prompt through hooks, spots when the user states something to remember (a rule, a preference, a fact), decides whether it belongs to this project or to all projects, and offers to save it or change an existing memory, in a mod panel or in the chat. later, when a saved rule applies (for example the model is about to run tests), it adds that rule to the model&#39;s context at that moment. it is for heavy claude code users whose rules in claude.md and agents.md get ignored, and it builds on the hooks, mods and global rules this plugin already has. i want to build a memory plugin and mod  that will llisten on hooks for all the propmpt and when i talk about remembering someting or similar it basically find if this should be a memory for specific project or all projects
+if it detects sometging new it asks to save it or modify it in a mod or interactive chat
+if it detects some rule is triggered it adds a needed context to it 
+/ag:idea-research  this idea and what kind of memory models exist and how this can be done the best
+for exampel i want to say , all tests shuld be running on runner not on my desktop and this gets remembers so that next time model wants to run tets it does it properly, there are many good example you can find gfrom my chat history i feel claude is lacking proper memory model and agents.md gets ignroed memory hooks rules"><div class="in">
+<div class="ih"><a class="iid" href="#CMEM-IDEA-001">CMEM-IDEA-001</a><h2>Memory that listens and applies rules</h2></div>
+<div class="meta"><span class="st researched">Researched</span><span class="chip">Builds on this project</span><span class="chip">Added 2026-12-05</span><span class="chip">memory</span><span class="chip">hooks</span><span class="chip">rules</span><span class="st go">Your call: Go</span></div>
+<p class="desc">A memory plugin and mod for Claude Code that reads every prompt through hooks, spots when the user states something to remember (a rule, a preference, a fact), decides whether it belongs to this project or to all projects, and offers to save it or change an existing memory, in a mod panel or in the chat. Later, when a saved rule applies (for example the model is about to run tests), it adds that rule to the model&#39;s context at that moment. It is for heavy Claude Code users whose rules in CLAUDE.md and AGENTS.md get ignored, and it builds on the hooks, mods and global rules this plugin already has.</p>
+<div class="target"><b>Target:</b> A rule said once in any chat (&quot;tests run on the runner, not my desktop&quot;) is offered in the ag pane, saved to the right scope after one confirmation, and from then on the model follows it at the moment it applies; for a hard rule the plugin may refuse the tool call, tell the model what to do instead and let the user know. Existing auto-memory notes are reviewed once at the start. Success: the user no longer repeats rules and Claude follows them clearly better.</div>
+<div class="rs"><a class="go" href="CMEM-IDEA-001-memory-that-listens-and-applies-rules/research.html">Research page →</a><span class="st go-with-changes">Go with changes</span><span class="sum">Worth building in ag, with changes: in six weeks of your chats about 45 to 55 rules were stated, only about 8 as a &#39;save this&#39;, and about 7 times a saved rule still failed (4 ignored, 2 saved to the wrong project, 1 over-applied); no tool reviewed catches a rule, asks its scope and applies it at the action. <span class="sub">(2026-12-05)</span></span></div>
+<details class="more"><summary>SWOT and RAID (first look; the research page has the full ones)</summary>
+<h3>SWOT</h3><div class="swot"><div class="q4 s"><b>Strengths</b><ul><li>The plugin already ships hooks, a mod (the progress band) and global rules files, so the pieces exist.</li><li>Months of the user&#39;s own chats hold real examples of rules that were said and then forgotten.</li></ul></div><div class="q4 w"><b>Weaknesses</b><ul><li>Spotting a memory and matching a rule to a tool call needs a model call or good patterns; both can misfire.</li><li>Claude Code already has its own memory files and auto-memory; another store may overlap.</li></ul></div><div class="q4 o"><b>Opportunities</b><ul><li>Rules injected at the moment of a tool call (PreToolUse) may be followed far better than a long CLAUDE.md read at the start.</li><li>Could be shared with other heavy users as part of the plugin.</li></ul></div><div class="q4 t"><b>Threats</b><ul><li>Claude Code may ship a better built-in memory and make this redundant.</li><li>Too many prompts to save memories would annoy more than help.</li></ul></div></div>
+<h3>RAID</h3><div class="raid">
+<div><b>Risks</b><ul><li>False triggers: it asks to save trivia, or injects rules where they do not apply <span class="sub">(likelihood medium, impact medium)</span><br><span class="sub">Mitigation: Ask before saving; keep injected rules short and tied to clear triggers.</span></li><li>Hooks add delay to every prompt or tool call <span class="sub">(likelihood medium, impact medium)</span><br><span class="sub">Mitigation: Cheap matching first; a model call only when needed.</span></li></ul></div>
+<div><b>Assumptions</b><ul><li>Rules given at the moment they apply are followed more often than rules in CLAUDE.md<br><span class="sub">How to test: Replay a few past cases where a rule was ignored, with and without the injected rule.</span></li><li>The user&#39;s chat history has many repeated rules worth saving<br><span class="sub">How to test: Count rules said more than once in past transcripts.</span></li></ul></div>
+<div><b>Issues</b><ul><li>Rules in CLAUDE.md and AGENTS.md are today often ignored, by the user&#39;s account.</li></ul></div>
+<div><b>Dependencies</b><ul><li>Claude Code hook events (UserPromptSubmit, PreToolUse) and the mod API stay as they are.</li></ul></div></div>
+<h3>In your words</h3><p class="raw">I want to build a memory plugin and mod  that will llisten on hooks for all the propmpt and when I talk about remembering someting or similar it basically find if this should be a memory for specific project or all projects
+if it detects sometging new it asks to save it or modify it in a mod or interactive chat
+if it detects some rule is triggered it adds a needed context to it 
+/ag:idea-research  this idea and what kind of memory models exist and how this can be done the best
+for exampel I want to say , all tests shuld be running on runner not on my desktop and this gets remembers so that next time model wants to run tets it does it properly, there are many good example you can find gfrom my chat history I feel claude is lacking proper memory model and agents.md gets ignroed</p>
+</details>
+<h3>Comments</h3><div class="cm"><span class="d">2026-12-05</span>Research may read all local chat transcripts (read only) to find repeated or ignored rules.</div><div class="cm"><span class="d">2026-12-05</span>For deciding whether a prompt is a memory, find the best model for that on OpenRouter.</div><div class="cm"><span class="d">2026-12-05</span>build it as a separate plugin, not inside ag (decided 5 Dec 2026); separate repo or same repo still open</div><div class="cm"><span class="d">2026-12-05</span>moved on 5 Dec 2026 from the AgentsPlugin repo (where it was AGPL-IDEA-001) to its own repo CMem (github.com/alexgvozden/CMem); built as its own plugin, separate from ag</div>
+</div>
+<div class="qs"><div class="qrow" data-q="Q1"><div class="qt">Q1. Who is it for?</div><div class="answered"><b>Answered 2026-12-05:</b> A. Me first, in this plugin</div>
+<div class="ans"><button class="choice" type="button" data-pick="CMEM-IDEA-001 Q1" data-v="A">A. Me first, in this plugin<span class="rec">Recommended</span></button><button class="choice" type="button" data-pick="CMEM-IDEA-001 Q1" data-v="B">B. Public plugin for others too</button>
+<input type="text" data-note="CMEM-IDEA-001 Q1" placeholder="Change the answer, or add to it"></div></div><div class="qrow" data-q="Q2"><div class="qt">Q2. How should a new memory be confirmed?</div><div class="answered"><b>Answered 2026-12-05:</b> B. A mod panel to approve — in the ag pane (from RQ1)</div>
+<div class="ans"><button class="choice" type="button" data-pick="CMEM-IDEA-001 Q2" data-v="A">A. Ask in the chat</button><button class="choice" type="button" data-pick="CMEM-IDEA-001 Q2" data-v="B">B. A mod panel to approve</button><button class="choice" type="button" data-pick="CMEM-IDEA-001 Q2" data-v="C">C. Both<span class="rec">Recommended</span></button>
+<input type="text" data-note="CMEM-IDEA-001 Q2" placeholder="Change the answer, or add to it"></div></div><div class="qrow" data-q="Q3"><div class="qt">Q3. What counts as success?</div><div class="why">For example: the test-runner rule is never broken again over a month.</div><div class="answered"><b>Answered 2026-12-05:</b> I don&#39;t need to repeat rules and claude is doing much better when it comes to rules (from RQ2)</div>
+<div class="ans">
+<input type="text" data-note="CMEM-IDEA-001 Q3" placeholder="Change the answer, or add to it"></div></div></div>
+<div class="ans"><span class="lbl">Comment on CMEM-IDEA-001</span><textarea data-note="CMEM-IDEA-001" placeholder="Anything to add, change or ask about this idea"></textarea></div>
+</article>
+<footer class="end">Made 2026-12-05 from ideas/ideas.json · ag ideas</footer>
+</main><style>
+article.idea{scroll-margin-top:80px}
+article.idea.focus{border-color:var(--acc);box-shadow:0 0 0 4px var(--acc-bg),var(--shadow)}
+.ih{display:flex;align-items:flex-start;gap:14px}
+.iid{flex:none;font-family:var(--mono);font-size:13px;font-weight:700;padding:5px 9px;border-radius:9px;background:var(--ink);color:var(--card);text-decoration:none;white-space:nowrap}
+.ih h2{flex:1;margin:2px 0 0}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
+.desc{font-size:16.5px;margin:12px 0 0;max-width:85ch}
+.target{margin:10px 0 0;padding:10px 14px;border-radius:10px;background:var(--acc-bg);font-size:15px}
+.target b{color:var(--acc)}
+.rs{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0 0;padding:12px 14px;border:1px dashed var(--line2);border-radius:12px}
+.rs a.go{font-weight:700;text-decoration:none;padding:7px 14px;border-radius:10px;background:var(--acc);color:#fff}
+.rs .sum{flex:1 1 260px;font-size:14.5px}
+details.more{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+details.more>summary{cursor:pointer;font-weight:600;color:var(--muted)}
+.raw{font-size:14px;color:var(--muted);border-left:3px solid var(--line2);padding-left:10px;margin:10px 0 0}
+.cm{font-size:14.5px;margin:6px 0;padding:8px 12px;border-radius:10px;background:var(--bg)}
+.cm .d{color:var(--soft);font-size:12.5px;margin-right:6px}
+@media (max-width:760px){.ih{flex-wrap:wrap}}
+</style>
+<div class="dock"><div class="wrap"><pre id="out" class="empty"></pre><button class="pill" id="clear" type="button">Clear</button><button class="copybtn" id="copy" type="button">Copy answer</button></div></div>
+<div class="toast" id="toast" role="status"></div>
+<script>
+(()=>{
+const KEY="ag-ideas:AgentsPlugin";
+
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+let S={};try{S=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const one=(t)=>String(t||'').trim().replace(/\s*\n+\s*/g,' / ');
+function paint(){
+  for(const b of $$('[data-pick]')){const k=b.dataset.pick;b.setAttribute('aria-pressed',String((S[k]||{}).v===b.dataset.v))}
+  for(const t of $$('[data-note]')){if(document.activeElement!==t)t.value=(S[t.dataset.note]||{}).t||''}
+  const text=compose();const pre=$('#out');pre.textContent=text||'Nothing answered yet. Pick or write on the page; your lines show here.';pre.classList.toggle('empty',!text);
+}
+document.addEventListener('click',(e)=>{const b=e.target.closest('[data-pick]');if(!b)return;const k=b.dataset.pick;S[k]=S[k]||{};S[k].v=S[k].v===b.dataset.v?null:b.dataset.v;save();paint()});
+document.addEventListener('input',(e)=>{const t=e.target.closest('[data-note]');if(!t)return;const k=t.dataset.note;S[k]=S[k]||{};S[k].t=t.value;save();paint()});
+const toast=(t)=>{const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),1800)};
+$('#copy').addEventListener('click',async()=>{const text=compose();if(!text){toast('Nothing answered yet');return}
+  let ok=false;try{await navigator.clipboard.writeText(text);ok=true}catch(e){const t=document.createElement('textarea');t.value=text;document.body.append(t);t.select();try{ok=document.execCommand('copy')}catch(e2){}t.remove()}
+  const b=$('#copy');b.textContent=ok?'Copied ✓':'Select and copy';b.classList.toggle('done',ok);toast(ok?'Copied. Paste it in the chat.':'Copy blocked: select the text and copy it.');
+  setTimeout(()=>{b.textContent='Copy answer';b.classList.remove('done')},2200)});
+$('#clear').addEventListener('click',()=>{S={};save();paint();toast('Answers cleared')});
+
+function compose(){const out=[];
+  for(const c of $$('article.idea')){const id=c.id;
+    for(const q of $$('[data-q]',c)){const k=id+' '+q.dataset.q;const s=S[k]||{};const t=one(s.t);
+      if(s.v||t)out.push(k+(s.v?' '+s.v:'')+(t?': '+t:''))}
+    const t=one((S[id]||{}).t);if(t)out.push(id+': '+t)}
+  return out.join('\n')}
+let filter='all';
+function apply(){const q=$('#q').value.trim().toLowerCase();
+  for(const c of $$('article.idea')){const okS=filter==='all'||c.dataset.status===filter;const okQ=!q||c.dataset.text.includes(q)||c.id.toLowerCase().includes(q);c.hidden=!(okS&&okQ)}}
+for(const b of $$('[data-filter]'))b.addEventListener('click',()=>{filter=b.dataset.filter;for(const x of $$('[data-filter]'))x.setAttribute('aria-pressed',String(x===b));apply()});
+$('#q').addEventListener('input',apply);
+function focusHash(){const id=decodeURIComponent(location.hash.slice(1));if(!id)return;const c=document.getElementById(id);if(!c)return;
+  for(const x of $$('article.idea.focus'))x.classList.remove('focus');c.hidden=false;c.classList.add('focus');for(const d of $$('details',c))d.open=true;
+  setTimeout(()=>c.scrollIntoView({block:'start'}),30)}
+window.addEventListener('hashchange',focusHash);
+paint();focusHash();
+})();
+</script>
+</body>
+</html>

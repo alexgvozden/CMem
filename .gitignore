@@ -1,0 +1,7 @@
+# Screenshots and logs from browser checks
+.playwright-mcp/
+# Local Claude Code settings
+.claude/settings.local.json
+# Raw research data (also ignored by ideas/.gitignore)
+ideas/*/data/
+node_modules/
