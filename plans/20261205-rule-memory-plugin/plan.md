@@ -409,7 +409,7 @@ Gate: the user signs off the first working capture-and-store loop. In a real ses
   - Slash commands and meta prompts are skipped.
   - If tuning changes how many prompts pass, `model-compare.ts report` is rerun so the report's monthly cost uses the new share.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ### 2.2 OpenRouter classifier client
 

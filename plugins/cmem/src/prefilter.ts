@@ -58,11 +58,18 @@ function escapeRegExp(text: string): string {
 
 const WORD_PATTERNS = PREFILTER_WORDS.map((word) => new RegExp(`\\b${escapeRegExp(word)}\\b`, 'i'))
 
+/** Passed by the hooks when a prompt is known not to be the user's own prose. */
+export type PrefilterOptions = {
+  /** Meta prompts (such as tool summaries) are not user prose; skip them. */
+  isMeta?: boolean
+}
+
 /**
- * True when the prompt may state something to remember. Slash commands are
- * skipped outright: they are the user invoking a command, not prose.
+ * True when the prompt may state something to remember. Slash commands and meta
+ * prompts are skipped outright: they are not the user writing a rule in prose.
  */
-export function passesPrefilter(text: string): boolean {
+export function passesPrefilter(text: string, opts: PrefilterOptions = {}): boolean {
+  if (opts.isMeta) return false
   const trimmed = text.trim()
   if (trimmed === '') return false
   if (trimmed.startsWith('/')) return false

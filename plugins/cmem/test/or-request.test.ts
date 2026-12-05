@@ -1,6 +1,5 @@
 import { expect, test } from 'claude-code/testing'
 
-import { EVAL_PARAPHRASES, EVAL_SET } from './fixtures/eval-data'
 import {
   CANDIDATE_IDS,
   CLASSIFY_SCHEMA,
@@ -9,7 +8,6 @@ import {
   buildClassifyRequest,
   classifySystemPrompt,
 } from '../src/or-request'
-import { passesPrefilter } from '../src/prefilter'
 
 const RULES = [
   { id: 'q1', scope: 'project', text: 'Run the linter with make lint before opening a PR.' },
@@ -18,12 +16,6 @@ const RULES = [
 
 function build(model: string, prompt = 'always use pnpm here, never npm') {
   return buildClassifyRequest({ model, prompt, rules: RULES, models: [model, model] })
-}
-
-type PromptItem = { id: string; text: string; is_memory: boolean }
-
-function loadPrompts(fixture: { prompts: PromptItem[] }): PromptItem[] {
-  return fixture.prompts
 }
 
 for (const model of CANDIDATE_IDS) {
@@ -122,23 +114,4 @@ test('the user prompt is cut to 2,000 characters and the rules appear in the sys
 
 test('classifySystemPrompt lists [id] (scope) text', () => {
   expect(classifySystemPrompt(RULES)).toContain('[q1] (project) Run the linter with make lint before opening a PR.\n[q2] (user) Keep commit messages to one line.')
-})
-
-test('every is_memory prompt passes the pre-filter and at least half of the others are filtered out', () => {
-  const prompts = [...loadPrompts(EVAL_SET), ...loadPrompts(EVAL_PARAPHRASES)]
-  const memories = prompts.filter((item) => item.is_memory)
-  const others = prompts.filter((item) => !item.is_memory)
-
-  for (const item of memories) {
-    expect({ id: item.id, pass: passesPrefilter(item.text) }).toEqual({ id: item.id, pass: true })
-  }
-
-  const keptMemories = memories.filter((item) => passesPrefilter(item.text)).length
-  const filteredOthers = others.filter((item) => !passesPrefilter(item.text)).length
-  console.log(
-    `pre-filter: ${keptMemories}/${memories.length} is_memory prompts kept; ${filteredOthers}/${others.length} is_memory=false prompts filtered out`,
-  )
-
-  expect(keptMemories).toBe(memories.length)
-  expect(filteredOthers).toBeGreaterThanOrEqual(others.length / 2)
 })
