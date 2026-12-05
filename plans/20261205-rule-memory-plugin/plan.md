@@ -459,7 +459,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
   - On the eval set's 7 saved rules and 10 tool calls, the expected rule ids are matched with no false match.
   - An invalid regex in a rule makes that rule never match and logs one error. It does not throw.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 3.2 Soft rules with the prompt
 
