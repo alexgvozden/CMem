@@ -1,0 +1,281 @@
+import type { Offer, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhen } from '../types'
+
+import { offersPath, projectRulesPath, userRulesPath } from './paths'
+
+/**
+ * The file system the store writes through. `rename` is optional because the
+ * plugin API's `$.fs` has read, write and exists but no rename; without it a
+ * write goes straight to the final name and a corrupt file is copied aside.
+ */
+export type FileSystem = {
+  read: (path: string) => Promise<string>
+  write: (path: string, text: string) => Promise<void>
+  exists: (path: string) => Promise<boolean>
+  rename?: (from: string, to: string) => Promise<void>
+}
+
+/** Which rule file to work on. */
+export type RuleQuery = {
+  scope: RuleScope
+  /** The project key, required on a project rule. */
+  project?: string
+}
+
+/** A patch for an existing rule; its id, scope, project and created time stay. */
+export type RulePatch = Partial<Pick<Rule, 'text' | 'when' | 'hard' | 'instead' | 'status' | 'stats' | 'supersedes'>>
+
+export type AddRuleInput = {
+  scope: RuleScope
+  project?: string
+  text: string
+  when?: RuleWhen
+  hard?: boolean
+  instead?: string
+  source?: RuleSource
+  sourceRef?: string
+  supersedes?: string | null
+  /** Fixed id, for a replay or a test. */
+  id?: string
+}
+
+export type AddOfferInput = {
+  kind: Offer['kind']
+  draft: Offer['draft']
+  updates?: string | null
+  note?: string | null
+  excerpt?: string
+  model?: string
+  /** Fixed id, for a test. */
+  id?: string
+}
+
+export type StoreOptions = {
+  fs: FileSystem
+  /** The store root, from `storeRoot(home)`. */
+  root: string
+  /** The clock, injected so tests can pin it. */
+  now?: () => Date
+  /** The four-character id suffix, injected so tests can pin it. */
+  suffix?: () => string
+}
+
+/** The rule and offer store. Every read of a missing or corrupt file is empty. */
+export type Store = {
+  addRule: (input: AddRuleInput) => Promise<Rule>
+  listRules: (query: RuleQuery, includeRetired?: boolean) => Promise<Rule[]>
+  updateRule: (query: RuleQuery, id: string, patch: RulePatch) => Promise<Rule | undefined>
+  retireRule: (query: RuleQuery, id: string) => Promise<Rule | undefined>
+  addOffer: (input: AddOfferInput) => Promise<Offer>
+  listOffers: () => Promise<Offer[]>
+  removeOffer: (id: string) => Promise<boolean>
+}
+
+const MAX_EXCERPT = 200
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function dateStamp(date: Date): string {
+  return `${date.getUTCFullYear()}${pad2(date.getUTCMonth() + 1)}${pad2(date.getUTCDate())}`
+}
+
+function randomSuffix(): string {
+  const text = Math.random().toString(36).slice(2)
+  return text.padEnd(4, '0').slice(0, 4)
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function openStore(options: StoreOptions): Store {
+  const { fs, root } = options
+  const clock = options.now ?? (() => new Date())
+  const nextSuffix = options.suffix ?? randomSuffix
+  let writes = 0
+
+  const stamp = (): string => clock().toISOString().replace(/[:.]/g, '')
+
+  /**
+   * Reads a JSON array from `path`. A missing file, bad JSON or a non-array is
+   * an empty list; a file that was there and is unreadable is kept aside as
+   * `<name>.corrupt-<timestamp>`, renamed when the file system can rename.
+   */
+  async function readList<T>(path: string): Promise<T[]> {
+    let text: string
+    try {
+      if (!(await fs.exists(path))) return []
+      text = await fs.read(path)
+    } catch {
+      return []
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      await keepAside(path, text)
+      return []
+    }
+
+    if (!Array.isArray(parsed)) {
+      await keepAside(path, text)
+      return []
+    }
+
+    return parsed.filter(isObject) as unknown as T[]
+  }
+
+  async function keepAside(path: string, text: string): Promise<void> {
+    const aside = `${path}.corrupt-${stamp()}`
+    try {
+      if (fs.rename) await fs.rename(path, aside)
+      else await fs.write(aside, text)
+    } catch {
+      // The read stays empty either way; the bad file is left where it was.
+    }
+  }
+
+  /** Writes through a temporary name and renames it, when the file system can. */
+  async function writeAtomic(path: string, text: string): Promise<void> {
+    if (!fs.rename) {
+      await fs.write(path, text)
+      return
+    }
+    const tmp = `${path}.tmp-${clock().getTime()}-${writes++}`
+    await fs.write(tmp, text)
+    await fs.rename(tmp, path)
+  }
+
+  async function writeList<T>(path: string, list: T[]): Promise<void> {
+    await writeAtomic(path, `${JSON.stringify(list, null, 2)}\n`)
+  }
+
+  function rulesPath(query: RuleQuery): string {
+    if (query.scope === 'project') {
+      if (!query.project) throw new Error('A project rule needs a project key.')
+      return projectRulesPath(root, query.project)
+    }
+    return userRulesPath(root)
+  }
+
+  function newId(prefix: 'r' | 'o'): string {
+    return `${prefix}-${dateStamp(clock())}-${nextSuffix()}`
+  }
+
+  /** Retires the rule `id` in the user file, then in the project file. */
+  async function retireById(id: string, project?: string): Promise<boolean> {
+    for (const path of [userRulesPath(root), project ? projectRulesPath(root, project) : undefined]) {
+      if (!path) continue
+      const list = await readList<Rule>(path)
+      const index = list.findIndex(rule => rule.id === id)
+      if (index < 0) continue
+      const existing = list[index]
+      if (existing) list[index] = { ...existing, status: 'retired', updated: clock().toISOString() }
+      await writeList(path, list)
+      return true
+    }
+    return false
+  }
+
+  return {
+    async addRule(input) {
+      if (input.scope === 'project' && !input.project) throw new Error('A project rule needs a project key.')
+
+      const path = rulesPath(input)
+      if (input.supersedes) await retireById(input.supersedes, input.project)
+
+      const time = clock().toISOString()
+      const stats: RuleStats = { injected: 0, denied: 0, lastFired: null }
+      const rule: Rule = {
+        id: input.id ?? newId('r'),
+        scope: input.scope,
+        text: input.text,
+        hard: input.hard ?? false,
+        source: input.source ?? 'manual',
+        supersedes: input.supersedes ?? null,
+        status: 'active',
+        created: time,
+        updated: time,
+        stats,
+      }
+      if (input.project) rule.project = input.project
+      if (input.when) rule.when = input.when
+      if (input.instead !== undefined) rule.instead = input.instead
+      if (input.sourceRef !== undefined) rule.sourceRef = input.sourceRef
+
+      const list = await readList<Rule>(path)
+      list.push(rule)
+      await writeList(path, list)
+      return rule
+    },
+
+    async listRules(query, includeRetired = false) {
+      const path = rulesPath(query)
+      const list = await readList<Rule>(path)
+      return includeRetired ? list : list.filter(rule => rule.status !== 'retired')
+    },
+
+    async updateRule(query, id, patch) {
+      const path = rulesPath(query)
+      const list = await readList<Rule>(path)
+      const index = list.findIndex(rule => rule.id === id)
+      const existing = index < 0 ? undefined : list[index]
+      if (!existing) return undefined
+
+      const updated: Rule = { ...existing, ...patch, updated: clock().toISOString() }
+      list[index] = updated
+      await writeList(path, list)
+      return updated
+    },
+
+    async retireRule(query, id) {
+      const path = rulesPath(query)
+      const list = await readList<Rule>(path)
+      const index = list.findIndex(rule => rule.id === id)
+      const existing = index < 0 ? undefined : list[index]
+      if (!existing) return undefined
+
+      const retired: Rule = { ...existing, status: 'retired', updated: clock().toISOString() }
+      list[index] = retired
+      await writeList(path, list)
+      return retired
+    },
+
+    async addOffer(input) {
+      const time = clock().toISOString()
+      const offer: Offer = {
+        id: input.id ?? newId('o'),
+        kind: input.kind,
+        draft: input.draft,
+        updates: input.updates ?? null,
+        note: input.note ?? null,
+        excerpt: (input.excerpt ?? '').slice(0, MAX_EXCERPT),
+        model: input.model ?? '',
+        created: time,
+      }
+
+      const path = offersPath(root)
+      const list = await readList<Offer>(path)
+      list.push(offer)
+      await writeList(path, list)
+      return offer
+    },
+
+    async listOffers() {
+      return readList<Offer>(offersPath(root))
+    },
+
+    async removeOffer(id) {
+      const path = offersPath(root)
+      const list = await readList<Offer>(path)
+      const next = list.filter(offer => offer.id !== id)
+      if (next.length === list.length) return false
+      await writeList(path, next)
+      return true
+    },
+  }
+}
+
+export type { Offer, Rule, RuleStatus }

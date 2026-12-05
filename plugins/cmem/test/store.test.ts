@@ -1,0 +1,164 @@
+import { expect, test } from 'claude-code/testing'
+
+import { projectKey, projectRulesPath, userRulesPath } from '../src/paths'
+import type { FileSystem } from '../src/store'
+import { openStore } from '../src/store'
+
+type Op = { op: 'write'; path: string } | { op: 'rename'; from: string; to: string }
+
+type FakeFs = FileSystem & { files: Map<string, string>; ops: Op[] }
+
+/** An in-memory file system, with the writes and renames it saw. */
+function fakeFs(initial: Record<string, string> = {}): FakeFs {
+  const files = new Map(Object.entries(initial))
+  const ops: Op[] = []
+  return {
+    files,
+    ops,
+    async read(path) {
+      const text = files.get(path)
+      if (text === undefined) throw new Error(`ENOENT: ${path}`)
+      return text
+    },
+    async write(path, text) {
+      files.set(path, text)
+      ops.push({ op: 'write', path })
+    },
+    async exists(path) {
+      return files.has(path)
+    },
+    async rename(from, to) {
+      const text = files.get(from)
+      if (text === undefined) throw new Error(`ENOENT: ${from}`)
+      files.delete(from)
+      files.set(to, text)
+      ops.push({ op: 'rename', from, to })
+    },
+  }
+}
+
+/** A store with a pinned clock and counted ids, so ids never collide. */
+function openPinned(fs: FakeFs, root = '/store') {
+  let n = 0
+  return openStore({
+    fs,
+    root,
+    now: () => new Date('2026-12-05T10:00:00Z'),
+    suffix: () => String(++n).padStart(4, '0'),
+  })
+}
+
+test('rules are added, listed by scope and project key, updated, and retired with supersedes', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+
+  const user = await store.addRule({ scope: 'user', text: 'Use pnpm, not npm.' })
+  expect(user.id).toMatch(/^r-20261205-[a-z0-9]{4}$/)
+  expect(user.status).toBe('active')
+
+  const project = await store.addRule({
+    scope: 'project',
+    project: 'repo-a',
+    text: 'Run the tests on CI, not locally.',
+  })
+  expect(project.project).toBe('repo-a')
+
+  const userRules = await store.listRules({ scope: 'user' })
+  expect(userRules.map(rule => rule.id)).toEqual([user.id])
+
+  const repoRules = await store.listRules({ scope: 'project', project: 'repo-a' })
+  expect(repoRules.map(rule => rule.id)).toEqual([project.id])
+
+  const otherRepo = await store.listRules({ scope: 'project', project: 'repo-b' })
+  expect(otherRepo).toEqual([])
+
+  const updated = await store.updateRule({ scope: 'user' }, user.id, { text: 'Use pnpm always.' })
+  expect(updated?.text).toBe('Use pnpm always.')
+  expect((await store.listRules({ scope: 'user' }))[0]?.text).toBe('Use pnpm always.')
+
+  const replacement = await store.addRule({ scope: 'user', text: 'Use pnpm.', supersedes: user.id })
+  const active = await store.listRules({ scope: 'user' })
+  expect(active.map(rule => rule.id)).toEqual([replacement.id])
+
+  const all = await store.listRules({ scope: 'user' }, true)
+  expect(all.map(rule => rule.id)).toEqual([user.id, replacement.id])
+  expect(all[0]?.status).toBe('retired')
+})
+
+test('offers are added and removed', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+
+  const first = await store.addOffer({
+    kind: 'new',
+    draft: { scope: 'user', text: 'Prefer small diffs.' },
+    excerpt: 'x'.repeat(300),
+    model: 'some-model',
+  })
+  expect(first.id).toMatch(/^o-20261205-[a-z0-9]{4}$/)
+  expect(first.excerpt.length).toBe(200)
+  expect(first.updates).toBeNull()
+
+  const second = await store.addOffer({ kind: 'update', draft: { text: 'Shorter.' }, updates: 'r-20261205-0001' })
+  expect((await store.listOffers()).map(offer => offer.id)).toEqual([first.id, second.id])
+
+  expect(await store.removeOffer(first.id)).toBe(true)
+  expect((await store.listOffers()).map(offer => offer.id)).toEqual([second.id])
+
+  expect(await store.removeOffer('o-20261205-9999')).toBe(false)
+})
+
+test('writes are atomic: they go to a temporary name and are renamed', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+  const final = userRulesPath('/store')
+
+  await store.addRule({ scope: 'user', text: 'Commit only when asked.' })
+
+  const tempWrite = fs.ops.find(op => op.op === 'write' && op.path.includes('.tmp-'))
+  expect(tempWrite).toBeDefined()
+  const tempPath = tempWrite?.op === 'write' ? tempWrite.path : ''
+
+  const rename = fs.ops.find(op => op.op === 'rename' && op.from === tempPath && op.to === final)
+  expect(rename).toBeDefined()
+
+  const direct = fs.ops.find(op => op.op === 'write' && op.path === final)
+  expect(direct).toBeUndefined()
+  expect(JSON.parse(fs.files.get(final) ?? '[]').length).toBe(1)
+})
+
+test('a missing or corrupt file reads as empty, and the bad file is kept aside', async () => {
+  const empty = fakeFs()
+  expect(await openPinned(empty).listRules({ scope: 'user' })).toEqual([])
+  expect(empty.files.size).toBe(0)
+
+  const corruptPath = userRulesPath('/store')
+  const corrupt = fakeFs({ [corruptPath]: 'not json' })
+  expect(await openPinned(corrupt).listRules({ scope: 'user' })).toEqual([])
+
+  const aside = [...corrupt.files.keys()].find(path => path.startsWith(`${corruptPath}.corrupt-`))
+  expect(aside).toBeDefined()
+  expect(corrupt.files.has(corruptPath)).toBe(false)
+  expect(corrupt.files.get(aside ?? '')).toBe('not json')
+
+  const wrongShape = fakeFs({ [projectRulesPath('/store', 'repo-a')]: '{"rules":[]}' })
+  expect(await openPinned(wrongShape).listRules({ scope: 'project', project: 'repo-a' })).toEqual([])
+  expect([...wrongShape.files.keys()].some(path => path.includes('.corrupt-'))).toBe(true)
+})
+
+test('project keys are stable for the same repo opened from a subfolder', async () => {
+  const dirs = new Set(['/work/repo/.git', '/work/repo/nested/.git'])
+  const exists = (path: string) => dirs.has(path)
+
+  const root = await projectKey('/work/repo', exists)
+  const subfolder = await projectKey('/work/repo/src/deep', exists)
+  expect(subfolder).toBe(root)
+
+  const nested = await projectKey('/work/repo/nested/lib', exists)
+  expect(nested).not.toBe(root)
+  expect(nested).toBe('work-repo-nested')
+
+  const loose = await projectKey('/work/loose/folder', exists)
+  expect(loose).toBe('work-loose-folder')
+  expect(await projectKey('/work/loose/folder/', exists)).toBe(loose)
+})

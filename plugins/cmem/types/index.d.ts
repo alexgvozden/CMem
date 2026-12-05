@@ -3,3 +3,77 @@ export type CMemStatus = {
   loaded: boolean
   storeDir: string
 }
+
+/** Whether a rule applies everywhere or in one project. */
+export type RuleScope = 'user' | 'project'
+
+/** An active rule is injected and enforced; a retired one is kept for history. */
+export type RuleStatus = 'active' | 'retired'
+
+/** Where a rule came from. */
+export type RuleSource = 'prompt' | 'auto-memory' | 'manual'
+
+/** When a rule applies: on the listed tools, a pattern, words, or always. */
+export type RuleWhen = {
+  tools?: string[]
+  match?: string
+  words?: string[]
+  always?: boolean
+}
+
+/** What a rule has done so far. */
+export type RuleStats = {
+  injected: number
+  denied: number
+  lastFired: string | null
+}
+
+/** One remembered rule. */
+export type Rule = {
+  /** `r-<yyyymmdd>-<4 chars>`. */
+  id: string
+  scope: RuleScope
+  /** The project key, on a project rule only. */
+  project?: string
+  text: string
+  when?: RuleWhen
+  hard: boolean
+  instead?: string
+  source: RuleSource
+  /** The auto-memory file a rule came from, on an auto-memory rule only. */
+  sourceRef?: string
+  /** The id of the rule this one replaces, or null. */
+  supersedes?: string | null
+  status: RuleStatus
+  created: string
+  updated: string
+  stats: RuleStats
+}
+
+/** The rule fields an offer carries before the user accepts it. */
+export type OfferDraft = {
+  scope?: RuleScope
+  project?: string
+  text: string
+  when?: RuleWhen
+  hard?: boolean
+  instead?: string
+}
+
+/** What kind of change an offer is. */
+export type OfferKind = 'new' | 'update' | 'clash'
+
+/** A proposed new, updated or clashing rule, waiting for the user. */
+export type Offer = {
+  id: string
+  kind: OfferKind
+  draft: OfferDraft
+  /** The rule an update or clash is about, or null. */
+  updates: string | null
+  /** The auto-memory path a note offer came from, or null. */
+  note: string | null
+  /** The first 200 characters of the prompt or note; local to this file. */
+  excerpt: string
+  model: string
+  created: string
+}

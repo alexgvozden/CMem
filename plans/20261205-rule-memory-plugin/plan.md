@@ -346,7 +346,7 @@ Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set 
   - A file that is missing or corrupt reads as empty, and the bad file is kept aside.
   - Project keys are stable for the same repo opened from a subfolder.
 - Size: M
-- Status: todo
+- Status: done 2026-12-05
 
 ### 1.4 Classifier model comparison
 
