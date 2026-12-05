@@ -5,11 +5,11 @@
  * them. Pure: no network, no key, no I/O.
  */
 
-import type { ModelSettings } from './models'
-import { MODELS_CONFIG } from './models'
+import type { ModelSettings } from './models.ts'
+import { MODELS_CONFIG } from './models.ts'
 
-export type { ModelCandidate, ModelSettings, ModelsConfig } from './models'
-export { MODELS_CONFIG } from './models'
+export type { ModelCandidate, ModelSettings, ModelsConfig } from './models.ts'
+export { MODELS_CONFIG } from './models.ts'
 
 /** Bump when the prompt or schema changes; the comparison caches on it. */
 export const PROMPT_VERSION = '1'
