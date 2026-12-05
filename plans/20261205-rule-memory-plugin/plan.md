@@ -557,7 +557,7 @@ Gate: the user looks at batch 0's offers in the pane and approves the full run, 
   - Nothing is saved as a rule until the user accepts its offer. An accepted offer saves a rule with `source: auto-memory` and `sourceRef` set to the note.
   - Its calls are built by `or-request.ts` with the models picked in step 1.4 and the privacy settings, and a test asserts this.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 - Stages and commands, all as `/cmem-review <stage> [flags]` inside a session:
   - `scan` lists `~/.claude/projects/*/memory/*.md`, leaving out `MEMORY.md`, into the manifest.
   - `fetch` copies each note untouched, with its hash, into the raw store.
@@ -768,6 +768,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q14.** Should the Rules tab's Edit, Make hard or soft, and Retire log an event? The plan's event list has no type for them (found at the 4.2-fn landing). Default: A.
   - A. No event, as built: the rule file shows the change (the plan as written)
   - B. Add `rule_edited` and `rule_retired` events, as a `fix` step
+- **Q15.** Batch 0's bar of at most 2 reference or user rules (step 5.1) assumes those notes record facts, but on real data such notes often state instructions in their own words ("use X", "write a script first"); in batch 0, 5 of the 9 did, and 2 more were facts the classifier turned into rules. Meeting the bar would drop real rules (found at the 5.1 landing). Default: A.
+  - A. Keep the offers as built: each waits for the user's Save, nothing is saved on its own, and the user dismisses the fact-derived ones in the pane (the default taken overnight)
+  - B. Drop reference and user notes from the review unless their description is a direct instruction, as a `fix` step
 
 ## Later
 
@@ -800,6 +803,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: 4.2-fn landed (9dab678, 1df8b80): `src/pane-actions.ts` builds the pane model from the store, settings, key state and events, and wires every button (Save with an in-flight guard, Edit, Save as hard, Replace, Keep both, Keep old, Dismiss, Change scope, Make hard, the Rules tab's Edit, Make hard or soft and Retire); `pane-basic.tsx` removed; the model never holds the key. Built on OpenRouter, handed off; the main thread fixed the view state's atom reads (the engine's state scan needs literal atom names) and Replace on a clash retiring its rule. 123 tests pass, validate passes. Rule-tab changes log no event (Q14). Next: 4.3, screenshots of every pane state on one review page.
 
 2026-12-06: Phase 4 shown, default taken overnight (layout B). 4.3 landed (5f8e32e): 16 pane states drawn by the plugin test kit at 60 columns, on one review page. Phase review (Opus high): 11 findings, none high; 9 fixed in a6debdb (one in-flight guard for every offer action, a retry-safe rule id taken from the offer, the pane redrawn when capture starts, offers and ends, the error line cleared after a later classifier success, keys masked in `addRule` and `updateRule`, Keep both on a note clash does nothing until Phase 5 and is dimmed, the view shortens "missed" lines, an empty edit says "A rule needs some text.", the edit field closes only on success). Deferred with reasons: the activity list drops "offered" lines once the offer is gone and "saved" lines for saves in other projects (needs event fields beyond the event shape in High-level design; low), and every render parses the whole `events.jsonl` while the first render can wait up to about 10 s on the key lookup (performance, for 6.1 or later; low). 135 tests pass, validate passes. For the morning review page: the layout B pick (`design/20261206-cmem-pane/review.html`), the 16 pane images, a live `/cmem` check in a real session at 110 columns or more, and Q14. Next: Phase 5, 5.1 auto-memory review job (Opus medium).
+
+2026-12-06: 5.1 landed (6f05686, 61fd363, 7686465; Opus medium): `/cmem-review scan|fetch|classify|offers` with the raw store, manifest, cache and progress file; the note type is read from front matter nested under `metadata:` too, and restamped at classify; review prompt r3 looks at the note type first. Batch 0 (25 notes, 0 failed, $0.0024, 107 notes a minute): feedback 13 of 13 rules, all with scope and `when`; project 1 of 3; reference 5 of 7; user 2 of 2. The bar of at most 2 reference or user rules is not met: 5 of those 7 state instructions in the note's own words, so this became Q15 (default: keep the offers, the user dismisses the fact-derived ones). Full run: 106 notes, offers 88 done and 18 skipped, 0 failed, about $0.02 in all against a $0.50 cap; 88 auto-memory offers wait in the pane; the hashes of all 118 auto-memory files are unchanged and no rule was saved. 150 tests pass. For the morning review page: Q15 and the 88 pending auto-memory offers. Next: 5.2 first-run offer (OpenRouter).
 
 ## Feedback
 
