@@ -68,7 +68,7 @@ Without a key, CMem does not listen for new rules. Rules you have already saved 
 | `/cmem-status` | Shows whether CMem loaded, where your rules are kept, and whether your key is set. |
 | `/cmem-review <stage>` | Reviews your auto-memory notes in stages. See [Your auto-memory notes](#your-auto-memory-notes). |
 | `/cmem-stats` | Writes a weekly report and opens it in your browser. |
-| `/cmem-only on | off | keep | status | restore <timestamp>` |\| off \| keep \| status` | Turns CMem-only mode on or off. See [CMem-only mode](#cmem-only-mode). |
+| `/cmem-only on \| off \| keep \| status \| restore <timestamp>` | Turns CMem-only mode on or off. See [CMem-only mode](#cmem-only-mode). |
 
 ### `/cmem-stats`
 
