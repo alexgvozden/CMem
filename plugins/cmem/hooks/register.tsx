@@ -14,7 +14,9 @@ import { modFileSystem } from '../src/mod-fs'
 import { renderPaneView } from '../src/pane'
 import { PANE_ID, PANE_TITLE, buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
 import type { PaneEvent, PaneEventLine } from '../src/pane-actions'
-import { projectKey, storeRoot } from '../src/paths'
+import { join, projectKey, storeRoot } from '../src/paths'
+import { formatReviewSummary, parseReviewArgs, resolveProjectDir, runReview } from '../src/review'
+import type { ReviewEvent, ReviewFs } from '../src/review'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
 import type { CMemStatus, Rule } from '../types'
@@ -180,7 +182,7 @@ let eventWrites = 0
  * into place. Appends are serialised in this process; locking across sessions
  * is deferred.
  */
-function appendEvent($: EngineInterface, root: string, event: CaptureEvent | PaneEvent): Promise<void> {
+function appendEvent($: EngineInterface, root: string, event: CaptureEvent | PaneEvent | ReviewEvent): Promise<void> {
   const write = async (): Promise<void> => {
     const fs = fsOf($)
     const path = `${root}/events.jsonl`
@@ -394,6 +396,10 @@ export const register: Register = on => {
       name: 'cmem',
       description: 'Open the CMem offers pane',
     })
+    await $.command.register({
+      name: 'cmem-review',
+      description: 'Review auto-memory notes in stages: scan, fetch, classify, offers',
+    })
 
     return next(e)
   })
@@ -521,5 +527,50 @@ export const register: Register = on => {
     const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
 
     return { text: `CMem loaded. Store folder: ${s.storeDir}\n${k.status === 'set' ? 'key set' : 'key not set'}` }
+  })
+
+  // The auto-memory review (step 5.1): one stage per run, resumable. It only
+  // reads the notes; every write goes under the store root.
+  on('command.run', { command: 'cmem-review' }, async ($, e) => {
+    try {
+      const parsed = parseReviewArgs(String((e as { args?: unknown }).args ?? ''))
+      if ('error' in parsed) return { text: parsed.error }
+      homePath ??= await resolveHome($)
+      const root = cmemRoot()
+      if (!homePath || !root) return { text: 'CMem review: the home folder is not known.' }
+
+      let apiKey: string | undefined
+      if (parsed.stage === 'classify' && !parsed.flags.dryRun) {
+        const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
+        if (k.status !== 'set') return { text: 'CMem review: no OpenRouter key is set, so classify cannot run.' }
+        apiKey = k.key
+      }
+
+      const base = fsOf($)
+      const fs: ReviewFs = {
+        ...base,
+        list: async path => (await $.fs.list(path)).map(entry => ({ name: entry.name, kind: entry.kind, mtimeMs: entry.mtimeMs })),
+      }
+      const exists = (path: string) => $.fs.exists(path)
+      const summary = await runReview(parsed.stage, parsed.flags, {
+        fs,
+        projectsDir: join(homePath, '.claude/projects'),
+        root,
+        key: apiKey,
+        fetch: async (url, init) => {
+          const response = await $.http.fetch(url, { method: init.method, headers: init.headers, body: init.body })
+          return { status: response.status, headers: response.headers, text: async () => response.text }
+        },
+        store: await storeFor(root, base),
+        resolveProject: dir => resolveProjectDir(dir, exists),
+        now: () => Date.now(),
+        sleep: ms => $.clock.sleep(ms),
+        log: event => appendEvent($, root, event).catch(() => {}),
+      })
+      redrawPane($)
+      return { text: formatReviewSummary(summary) }
+    } catch (error) {
+      return { text: `CMem review failed: ${maskKeys(String((error as Error)?.message ?? error)).slice(0, 300)}` }
+    }
   })
 }

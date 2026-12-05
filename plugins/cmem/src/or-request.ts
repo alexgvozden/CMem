@@ -93,6 +93,37 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
   ].join('\n')
 }
 
+/** Bump when the review prompt changes; the review job caches on it. */
+export const REVIEW_PROMPT_VERSION = 'r1'
+
+/**
+ * The system prompt for the auto-memory review (step 5.1): the message is one
+ * note an agent saved, front matter included, not a typed prompt. The capture
+ * prompt above stays as it is.
+ */
+export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[]): string {
+  return [
+    'You read one auto-memory note that a coding agent saved earlier about a developer or a project, front matter (name, description, type) included, and decide if it is a rule the agent should follow in future sessions.',
+    '',
+    'Saved rules in scope:',
+    formatRules(rulesInScope),
+    '',
+    'is_memory=true when the note tells the agent to do or avoid something, or how the user wants work done (type feedback notes almost always do). is_memory=false when the note only describes the user (role, background, knowledge), points to a reference (a link, a document, where something lives), or records a project fact or status with nothing for the agent to do or avoid.',
+    '',
+    'kind: rule for an instruction to do or avoid something; preference for how the user likes things; update when it replaces a saved rule; clash when it contradicts a saved rule without clearly replacing it; none when is_memory is false. For update and clash, set updates to the id of the saved rule it concerns. If the note only restates a saved rule, set updates to the id of that saved rule. Otherwise null.',
+    '',
+    'scope: "project" when it is about one repository (its code, files, tools, CI, servers, team); "user" when it is about how the user works in every project (language, style, habits, OS); "none" when is_memory is false.',
+    '',
+    'when: the tools the rule refuses or governs (tool names such as Bash or Edit), a regular expression on the command or file path ("" when none applies), three to eight words that should make the rule apply (always give words when is_memory is true), and always=true only when it applies to every request. Use empty arrays, "" and false when is_memory is false.',
+    '',
+    'instead: what the agent should do instead, in one short sentence, or null when there is nothing to do instead.',
+    '',
+    'text: the rule as one short imperative sentence, or "" when is_memory is false.',
+    '',
+    'Reply with JSON only.',
+  ].join('\n')
+}
+
 /** What `buildClassifyRequest` takes. */
 export type ClassifyRequestInput = {
   /** The primary model id. */
@@ -103,6 +134,8 @@ export type ClassifyRequestInput = {
   rules: readonly RuleInScope[]
   /** Primary then fallback, for the live client. */
   models?: readonly string[]
+  /** Which system prompt: a typed prompt (default) or an auto-memory note. */
+  system?: 'capture' | 'review'
 }
 
 /** Fields a model's own settings may never touch. */
@@ -132,11 +165,11 @@ function sameSetting(a: unknown, b: unknown): boolean {
 }
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
-export function buildClassifyRequest({ model, prompt, rules, models }: ClassifyRequestInput): Record<string, unknown> {
+export function buildClassifyRequest({ model, prompt, rules, models, system }: ClassifyRequestInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
     messages: [
-      { role: 'system', content: classifySystemPrompt(rules) },
+      { role: 'system', content: system === 'review' ? reviewSystemPrompt(rules) : classifySystemPrompt(rules) },
       { role: 'user', content: prompt.slice(0, PROMPT_MAX_CHARS) },
     ],
     response_format: {

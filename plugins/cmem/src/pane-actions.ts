@@ -16,6 +16,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
 import type { KeyState } from './key'
+import type { ReviewEvent } from './review'
 import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
 import type {
@@ -46,7 +47,7 @@ export type PaneEvent =
   | { type: 'offer_not_rule'; offerId: string }
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
-export type PaneEventLine = (CaptureEvent | PaneEvent) & { ts?: string }
+export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent) & { ts?: string }
 
 /** A scope the person flipped on an offer, kept here until it is saved. */
 const scopes = atom({ plugin: 'cmem', key: 'scopeOverrides' } as const, {} as Record<string, RuleScope>)
@@ -263,6 +264,14 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       activity.push({ time, verb: 'missed', text: `${errorWords(event.reason)}.` })
     } else if (event.type === 'guard_error') {
       activity.push({ time, verb: 'missed', text: 'The guard could not check a call.' })
+    } else if (event.type === 'review_batch') {
+      // The auto-memory review (step 5.1): counts only, never a note's text.
+      const stopped = event.stopped === undefined ? '' : ' Stopped.'
+      activity.push({
+        time,
+        verb: event.failed > 0 ? 'missed' : 'offered',
+        text: `Note review ${event.stage}, batch ${event.batch}: ${event.done} done, ${event.skipped} skipped, ${event.failed} failed.${stopped}`,
+      })
     }
   }
 
@@ -474,7 +483,8 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
           ...(offer.draft.when === undefined ? {} : { when: offer.draft.when }),
           hard: options.hard ?? offer.draft.hard,
           ...(offer.draft.instead === undefined ? {} : { instead: offer.draft.instead }),
-          source: SOURCE,
+          // A note offer (step 5.1's review) saves as auto-memory with its note path.
+          ...(offer.note ? { source: 'auto-memory' as const, sourceRef: offer.note } : { source: SOURCE }),
           ...(replace ? { supersedes: offer.updates } : {}),
           ...(captured === undefined ? {} : { supersedesProject: captured }),
         })
