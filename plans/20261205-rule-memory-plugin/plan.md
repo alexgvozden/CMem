@@ -635,7 +635,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
 
 - Files: `ideas/CMEM-IDEA-001-memory-that-listens-and-applies-rules/data/paraphrased-100.json` and `replay-cases.json` (gitignored, never committed)
 - Built on Claude (Opus medium): personal data. 100 paraphrased messages in the `eval-paraphrases.json` format, about half rules; about 7 replay cases (rule, project, action, expected result). No names or copied sentences.
-- Status: todo
+- Status: done 2026-12-06 (7 replay cases: 4 ignored, 2 wrong-project, 1 over-applied; 100 messages, 50 rules or facts, 10 updates; local only)
 
 #### 6.2b `replay.ts` and the two experiments
 
