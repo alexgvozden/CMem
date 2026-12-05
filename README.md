@@ -207,7 +207,7 @@ To see what CMem would offer, without keeping anything:
 { "shadow": true }
 ```
 
-In shadow mode the pane lists offers as "Would have offered". You can only dismiss them.
+In shadow mode the classifier still runs, but CMem makes no new offers. It only notes in the event log that it would have made one, with its kind and no text. Offers already waiting in the pane can only be dismissed.
 
 By default the classifier is on and shadow mode is off.
 
@@ -265,4 +265,6 @@ Everything CMem keeps is in `~/.claude/cmem/`:
 | `review/` | The note review's local copies and results. |
 | `reports/` | The stats and model reports. |
 | `model-compare/` | Raw results of model comparisons. |
+| `replay/raw/` | The model's saved answers from the replay check of migrated rules, one file per rule. |
+| `proof.json` | Which migrated rules passed the replay check. |
 | `secrets/` | The key file, on Windows and on Linux without `secret-tool`. |
