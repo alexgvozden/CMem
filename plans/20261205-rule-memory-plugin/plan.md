@@ -482,7 +482,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
   - A guard that throws lets the call run and logs an error event.
   - A soft rule never refuses a call.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 3.4 Clashes, updates and making a rule hard
 

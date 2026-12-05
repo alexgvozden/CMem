@@ -68,6 +68,8 @@ export type CaptureEvent =
     }
   | { type: 'rule_repeated'; ruleId: string }
   | { type: 'rule_injected'; ruleIds: string[] }
+  | { type: 'rule_denied'; ruleId: string }
+  | { type: 'guard_error'; reason: string }
   | { type: 'inject_error'; reason: string }
   | { type: 'classify_timeout' }
   | { type: 'classify_error'; reason?: string; detail?: string }

@@ -1,0 +1,178 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { guardCall } from '../src/guard'
+import type { Rule } from '../types'
+
+function rule(over: Partial<Rule> = {}): Rule {
+  return {
+    id: 'r1',
+    scope: 'user',
+    text: 'Run tests on CI',
+    hard: true,
+    instead: 'push and read the CI result',
+    when: { tools: ['Bash'], match: '\\b(pnpm|npm) (run )?test\\b' },
+    source: 'manual',
+    supersedes: null,
+    status: 'active',
+    created: '2026-12-01T00:00:00Z',
+    updated: '2026-12-01T00:00:00Z',
+    stats: { injected: 0, denied: 0, lastFired: null },
+    ...over,
+  }
+}
+
+test('guardCall returns a matching hard rule and its exact deny text', () => {
+  const match = guardCall([rule()], { tool: 'Bash', input: { command: 'pnpm test' } })
+
+  expect(match?.rule.id).toBe('r1')
+  expect(match?.deny).toBe(
+    'CMem rule r1: Run tests on CI. Do instead: push and read the CI result',
+  )
+})
+
+test('a soft rule with the same when never refuses a call', () => {
+  expect(guardCall([rule({ hard: false })], { tool: 'Bash', input: { command: 'npm test' } })).toBeUndefined()
+})
+
+test('guardCall gives undefined when no rule matches', () => {
+  expect(guardCall([rule()], { tool: 'Bash', input: { command: 'ls' } })).toBeUndefined()
+  expect(guardCall([rule()], { tool: 'Edit', input: { file_path: 'a.ts' } })).toBeUndefined()
+  expect(guardCall([], { tool: 'Bash', input: { command: 'pnpm test' } })).toBeUndefined()
+})
+
+/** The mod runtime hands the fake Windows-style paths; the map holds `/` ones. */
+function norm(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+}
+
+const HOME_ROOT = '/tmp/cmem-test-home/.claude/cmem'
+const CWD = '/tmp/cmem-guard-test'
+const USER_FILE = `${HOME_ROOT}/rules/user.json`
+const EVENTS_FILE = `${HOME_ROOT}/events.jsonl`
+
+/** The fake store files, the bottom hook's view and everything the test wires. */
+function sandbox(
+  on: Parameters<typeof mock.clock>[0],
+  files: Map<string, string>,
+  failRead?: (path: string) => boolean,
+) {
+  const seen: { tool?: string; command?: string }[] = []
+  const toasts: string[] = []
+  mock.env(on, { HOME: '/tmp/cmem-test-home' })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name, description: e.description ?? '' } }))
+  on('fs.exists', (_, e) => ({ value: files.has(norm(e.path)) }))
+  on('fs.read', (_, e) => {
+    const path = norm(e.path)
+    if (failRead?.(path)) throw new Error('read failed')
+    return { value: files.get(path) ?? '' }
+  })
+  on('fs.write', (_, e) => {
+    files.set(norm(e.path), e.text)
+    return { value: undefined }
+  })
+  // The store renames through the shell; the fake moves the file in the map.
+  on('process.run', (_, e) => {
+    const argv = e.argv
+    const move = argv[0] === 'mv' || argv.some(part => part.includes('Move-Item'))
+    if (move && argv.length >= 2) {
+      const from = norm(argv[argv.length - 2] ?? '')
+      const to = norm(argv[argv.length - 1] ?? '')
+      const text = files.get(from)
+      if (text !== undefined) {
+        files.delete(from)
+        files.set(to, text)
+      }
+      return { value: { exitCode: 0, stdout: '' } }
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: 'not found' } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('tool.call', (_, e) => {
+    seen.push(e)
+    return { result: {} }
+  })
+  return { seen, toasts }
+}
+
+function seeded(): Map<string, string> {
+  const files = new Map<string, string>()
+  files.set(USER_FILE, JSON.stringify([rule()]))
+  return files
+}
+
+function events(files: Map<string, string>): { type: string; ruleId?: string; reason?: string }[] {
+  return (files.get(EVENTS_FILE) ?? '')
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .map(line => JSON.parse(line) as { type: string; ruleId?: string; reason?: string })
+}
+
+test('a matching hard rule refuses the call with a toast and one event', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const { seen, toasts } = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await $.tool.call({ tool: 'Bash', command: 'pnpm test' })
+  for (let i = 0; i < 40 && events(files).every(event => event.type !== 'rule_denied'); i++) {
+    await clock.settle()
+  }
+
+  expect(result.deny).toBe(
+    'CMem rule r1: Run tests on CI. Do instead: push and read the CI result',
+  )
+  // The call never reached the bottom hook.
+  expect(seen).toHaveLength(0)
+  expect(toasts).toContain('CMem refused: Run tests on CI')
+
+  // The rule's stats show the refusal, in its own scope.
+  const stored = JSON.parse(files.get(USER_FILE) ?? '[]') as Rule[]
+  expect(stored[0]?.stats.denied).toBe(1)
+  expect(typeof stored[0]?.stats.lastFired).toBe('string')
+
+  // One event names the rule id, never its text or the command.
+  const denied = events(files).filter(event => event.type === 'rule_denied')
+  expect(denied).toHaveLength(1)
+  expect(denied[0]?.ruleId).toBe('r1')
+  expect(JSON.stringify(denied[0])).not.toContain('pnpm test')
+  expect(JSON.stringify(denied[0])).not.toContain('Run tests on CI')
+})
+
+test('a call that matches no hard rule runs', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const { seen } = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await $.tool.call({ tool: 'Bash', command: 'pnpm lint' })
+  for (let i = 0; i < 10; i++) await clock.settle()
+
+  expect(result.deny).toBeUndefined()
+  expect(seen).toHaveLength(1)
+  expect(seen[0]?.tool).toBe('Bash')
+  expect(events(files).some(event => event.type === 'rule_denied')).toBe(false)
+})
+
+test('a guard whose store read throws lets the call run and logs an error event', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const { seen } = sandbox(on, files, path => path === USER_FILE)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await $.tool.call({ tool: 'Bash', command: 'pnpm test' })
+  for (let i = 0; i < 40 && events(files).every(event => event.type !== 'guard_error'); i++) {
+    await clock.settle()
+  }
+
+  expect(result.deny).toBeUndefined()
+  expect(seen).toHaveLength(1)
+  const errors = events(files).filter(event => event.type === 'guard_error')
+  expect(errors).toHaveLength(1)
+  expect(typeof errors[0]?.reason).toBe('string')
+  expect(JSON.stringify(errors[0])).not.toContain('pnpm test')
+})

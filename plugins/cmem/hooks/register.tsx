@@ -4,6 +4,7 @@ import type { CaptureEvent, CMemSettings } from '../src/capture'
 import { capturePrompt, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
+import { guardCall } from '../src/guard'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
@@ -227,6 +228,19 @@ function queryFor(rule: Rule): RuleQuery {
 }
 
 /**
+ * Runs after a hard rule has refused a call: its denied count and lastFired go
+ * up in its own scope and project, and one event names its id, never its text
+ * or the command. A failure changes nothing else and never holds the refusal.
+ */
+async function recordDenial($: EngineInterface, root: string, rule: Rule): Promise<void> {
+  const store = await storeFor(root, fsOf($))
+  const now = new Date().toISOString()
+  const stats = { ...rule.stats, denied: rule.stats.denied + 1, lastFired: now }
+  await store.updateRule(queryFor(rule), rule.id, { stats })
+  await appendEvent($, root, { type: 'rule_denied', ruleId: rule.id })
+}
+
+/**
  * Runs after the prompt has entered: each injected rule's count goes up, and
  * one event names the ids. A failure logs one error event and changes nothing
  * else; it never reaches the prompt.
@@ -340,6 +354,37 @@ export const register: Register = on => {
     })
 
     return result
+  })
+
+  on('tool.call', async ($, e, next) => {
+    homePath ??= await resolveHome($)
+    const root = cmemRoot()
+    if (!root) return next(e)
+
+    const fs = fsOf($)
+    const project = await projectFor($, sessionCwd)
+    const store = await storeFor(root, fs)
+    const rules = [
+      ...(await store.listRules({ scope: 'user' })),
+      ...(project ? await store.listRules({ scope: 'project', project }) : []),
+    ]
+    const match = guardCall(rules, { tool: e.tool, input: e as unknown as Record<string, unknown> }, project)
+    if (!match) return next(e)
+
+    // The refusal never waits for the toast, the stats or the event.
+    Promise.resolve()
+      .then(() => $.ui.toast(`CMem refused: ${match.rule.text}`))
+      .catch(() => {})
+    void recordDenial($, root, match.rule).catch(() => {})
+
+    return { deny: match.deny }
+  }).catch(($, e, next) => {
+    // The guard fails open: a failure never holds the call, and one event says so.
+    if (!next.called) {
+      const root = cmemRoot()
+      if (root) appendEvent($, root, { type: 'guard_error', reason: 'guard_failed' }).catch(() => {})
+    }
+    return next(e)
   })
 
   on('command.run', { command: 'cmem' }, async $ => {
