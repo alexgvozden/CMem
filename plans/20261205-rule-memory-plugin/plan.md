@@ -497,7 +497,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
 
 ## Phase 4: The CMem pane
 
-Status: todo
+Status: shown 2026-12-06
 Gate: the user signs off the pane from screenshots of every state on one review page.
 
 ### 4.1 Pane design
@@ -798,6 +798,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: 4.2-ui landed (a5c045f, Opus high): `src/pane.tsx` draws layout B (status line, tabs, every state) from a `PaneModel` with one `PaneHandlers` callback per button, view state in `$.state`, cut to 24 rows; 106 tests pass. A "missed" activity line at 60 columns shortens its reason and keeps "Nothing was blocked." Next: 4.2-fn (OpenRouter) wires the data and actions and removes `pane-basic.tsx`.
 
 2026-12-06: 4.2-fn landed (9dab678, 1df8b80): `src/pane-actions.ts` builds the pane model from the store, settings, key state and events, and wires every button (Save with an in-flight guard, Edit, Save as hard, Replace, Keep both, Keep old, Dismiss, Change scope, Make hard, the Rules tab's Edit, Make hard or soft and Retire); `pane-basic.tsx` removed; the model never holds the key. Built on OpenRouter, handed off; the main thread fixed the view state's atom reads (the engine's state scan needs literal atom names) and Replace on a clash retiring its rule. 123 tests pass, validate passes. Rule-tab changes log no event (Q14). Next: 4.3, screenshots of every pane state on one review page.
+
+2026-12-06: Phase 4 shown, default taken overnight (layout B). 4.3 landed (5f8e32e): 16 pane states drawn by the plugin test kit at 60 columns, on one review page. Phase review (Opus high): 11 findings, none high; 9 fixed in a6debdb (one in-flight guard for every offer action, a retry-safe rule id taken from the offer, the pane redrawn when capture starts, offers and ends, the error line cleared after a later classifier success, keys masked in `addRule` and `updateRule`, Keep both on a note clash does nothing until Phase 5 and is dimmed, the view shortens "missed" lines, an empty edit says "A rule needs some text.", the edit field closes only on success). Deferred with reasons: the activity list drops "offered" lines once the offer is gone and "saved" lines for saves in other projects (needs event fields beyond the event shape in High-level design; low), and every render parses the whole `events.jsonl` while the first render can wait up to about 10 s on the key lookup (performance, for 6.1 or later; low). 135 tests pass, validate passes. For the morning review page: the layout B pick (`design/20261206-cmem-pane/review.html`), the 16 pane images, a live `/cmem` check in a real session at 110 columns or more, and Q14. Next: Phase 5, 5.1 auto-memory review job (Opus medium).
 
 ## Feedback
 
