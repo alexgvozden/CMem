@@ -1,16 +1,18 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CaptureEvent, CMemSettings } from '../src/capture'
+import type { CMemSettings } from '../src/capture'
 import { capturePrompt, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
+import { maskEvent, readEvents } from '../src/events'
+import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
-import { modFileSystem } from '../src/mod-fs'
+import { currentPlatform, modFileSystem } from '../src/mod-fs'
 import { renderPaneView } from '../src/pane'
 import {
   PANE_ID,
@@ -22,7 +24,7 @@ import {
   remainingNotes,
   setFirstRunOffer,
 } from '../src/pane-actions'
-import type { PaneEvent, PaneEventLine } from '../src/pane-actions'
+import type { PaneEventLine } from '../src/pane-actions'
 import { join, projectKey, storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
@@ -34,7 +36,8 @@ import {
   runReview,
   withReviewLock,
 } from '../src/review'
-import type { NoteClashEvent, ReviewDeps, ReviewEvent, ReviewFs } from '../src/review'
+import type { ReviewDeps, ReviewFs } from '../src/review'
+import { openArgv, renderStatsHtml, reportName, weeklyStats } from '../src/stats'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
 import type { CMemStatus, Rule } from '../types'
@@ -241,15 +244,11 @@ let eventWrites = 0
  * into place. Appends are serialised in this process; locking across sessions
  * is deferred.
  */
-function appendEvent(
-  $: EngineInterface,
-  root: string,
-  event: CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent,
-): Promise<void> {
+function appendEvent($: EngineInterface, root: string, event: CMemEvent): Promise<void> {
   const write = async (): Promise<void> => {
     const fs = fsOf($)
     const path = `${root}/events.jsonl`
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...event })
+    const line = JSON.stringify(maskEvent({ ts: new Date().toISOString(), ...event }))
     let prior = ''
     try {
       if (await fs.exists(path)) prior = await fs.read(path)
@@ -264,28 +263,6 @@ function appendEvent(
   const run = eventChain.then(write, write)
   eventChain = run.catch(() => {})
   return run
-}
-
-/** Every line of `events.jsonl`, oldest first; a missing file or a bad line is skipped. */
-async function readEvents(fs: FileSystem, root: string): Promise<PaneEventLine[]> {
-  const path = `${root}/events.jsonl`
-  try {
-    if (!(await fs.exists(path))) return []
-    const text = await fs.read(path)
-    const lines: PaneEventLine[] = []
-    for (const line of text.split('\n')) {
-      if (line.trim() === '') continue
-      try {
-        const parsed: unknown = JSON.parse(line)
-        if (typeof parsed === 'object' && parsed !== null) lines.push(parsed as PaneEventLine)
-      } catch {
-        // A corrupt line is skipped; the rest still read.
-      }
-    }
-    return lines
-  } catch {
-    return []
-  }
 }
 
 /** How many prompt captures, classifier calls included, are in flight. */
@@ -427,7 +404,7 @@ export const register: Register = on => {
       store,
       settings: await readSettings(fs, root),
       key: await key((argv, init) => $.process.run(argv, init), $.plugin.root),
-      events: await readEvents(fs, root),
+      events: (await readEvents(fs, root)) as PaneEventLine[],
       ...(project === undefined ? {} : { project }),
       ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
       captureRunning: capturesRunning > 0,
@@ -489,6 +466,10 @@ export const register: Register = on => {
     await $.command.register({
       name: 'cmem-review',
       description: 'Review auto-memory notes in stages: scan, fetch, classify, offers, clash',
+    })
+    await $.command.register({
+      name: 'cmem-stats',
+      description: 'Write the weekly stats report and open it in the browser',
     })
 
     // The start-up review work runs in the background, through the one review
@@ -657,6 +638,30 @@ export const register: Register = on => {
     const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
 
     return { text: `CMem loaded. Store folder: ${s.storeDir}\n${k.status === 'set' ? 'key set' : 'key not set'}` }
+  })
+
+  // The weekly stats (step 6.1): counts only, written under reports/ and opened.
+  on('command.run', { command: 'cmem-stats' }, async $ => {
+    try {
+      homePath ??= await resolveHome($)
+      const root = cmemRoot()
+      if (!root) return { text: 'CMem stats: the home folder is not known.' }
+
+      const now = new Date()
+      const stats = weeklyStats(await readEvents(fsOf($), root), now)
+      const path = `${root}/reports/${reportName(now)}`
+      await fsOf($).write(path, renderStatsHtml(stats))
+      try {
+        await $.process.run(openArgv(currentPlatform(), path), { timeoutMs: 5000 })
+      } catch {
+        // The report is written even when the host cannot open it.
+      }
+      const weeks = stats.weeks.length
+      const tail = stats.events === 0 ? 'no events yet' : `${weeks} week${weeks === 1 ? '' : 's'}`
+      return { text: `CMem stats: ${path} (${tail})` }
+    } catch (error) {
+      return { text: `CMem stats failed: ${maskKeys(String((error as Error)?.message ?? error)).slice(0, 300)}` }
+    }
   })
 
   // The auto-memory review (step 5.1): one stage per run, resumable. It only

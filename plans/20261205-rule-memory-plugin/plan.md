@@ -617,7 +617,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
   - The tests count a fixed event log correctly.
   - The log never holds the key or prompt text.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 6.2 Replay and model check
 

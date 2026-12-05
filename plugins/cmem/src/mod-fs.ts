@@ -25,7 +25,7 @@ export type ModProcess = {
 const WINDOWS_RENAME = 'Move-Item -LiteralPath $args[0] -Destination $args[1] -Force'
 
 /** The host platform, read defensively because the mod runtime is not always Node. */
-function currentPlatform(): string {
+export function currentPlatform(): string {
   try {
     const proc = (globalThis as { process?: { platform?: string; env?: Record<string, string | undefined> } }).process
     if (proc?.platform) return proc.platform
