@@ -778,7 +778,9 @@ Plan updated 2026-12-05 with /ag:plan: Q1–Q6 and Q8 answered; Q4 (delete after
 
 Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR as new Q10 decides) and moved to Context with OpenRouter's data-policy facts and live model prices; added step 1.4 (classifier model comparison, report and pick, Q9) to Phase 1; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models and the privacy settings; Q4 changed to A plus removal by hand, so step 5.3 became the clash check and removal moved from 5.3 to step 8.1 (was 6.4, new Phase 8); added step 7.1 CMem-only mode (backup, switch, restore) and the Phase 7 trial gate, with Q11 (trial length) and Q12 (every project or one); "proven" now means a passed replay and a kept trial; Context records Claude Code's `autoMemoryEnabled` switch; the Solution design follows all of these.
 
-2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium). Next: step 1.1.
+2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium).
+
+2026-12-05: 1.1 landed on main (8f34089): validate passes; after a local install (`claude plugin install cmem@cmem`) `/cmem-status` prints "CMem loaded. Store folder: ~/.claude/cmem/". Building: 1.2 (Opus medium) and 1.3 (OpenRouter) side by side. Next: 1.4.
 
 ## Feedback
 
