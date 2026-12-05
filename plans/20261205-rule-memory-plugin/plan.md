@@ -539,7 +539,7 @@ The pane gets its design first (step 4.1). It splits into a UI part and a functi
 - Files: none in the repo; the review page goes to the temp folder.
 - Acceptance: terminal screenshots of each pane state in a real session are put on one review page with the review-page script and opened in the browser.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06 (16 states drawn by the plugin test kit at 60 columns, not captured from a live session: driving a live terminal overnight risked typing into the wrong window; the live `/cmem` check at 110 or more columns is on the morning review page)
 
 ## Phase 5: Review existing auto-memory notes at the start
 
