@@ -1,0 +1,539 @@
+import type { EngineInterface } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+
+import { buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
+import type { PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
+import { offersPath, projectRulesPath, storeRoot, userRulesPath } from '../src/paths'
+import { openStore } from '../src/store'
+import type { FileSystem, RuleQuery } from '../src/store'
+import type { Offer, Rule } from '../types'
+
+const HOME = '/home/user'
+const ROOT = storeRoot(HOME)
+const NOW = new Date('2026-12-06T21:22:00')
+
+/** A path the host may spell with a drive letter, as one key. */
+function norm(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+}
+
+/** The store's file system over an in-memory map, with an atomic rename. */
+function memFs(files: Map<string, string>): FileSystem {
+  return {
+    read: async path => {
+      const text = files.get(norm(path))
+      if (text === undefined) throw new Error(`ENOENT: ${path}`)
+      return text
+    },
+    write: async (path, text) => {
+      files.set(norm(path), text)
+    },
+    exists: async path => files.has(norm(path)),
+    rename: async (from, to) => {
+      const text = files.get(norm(from))
+      if (text === undefined) throw new Error(`ENOENT: ${from}`)
+      files.delete(norm(from))
+      files.set(norm(to), text)
+    },
+  }
+}
+
+function readJson<T>(files: Map<string, string>, path: string): T {
+  return JSON.parse(files.get(norm(path)) ?? '[]') as T
+}
+
+function rule(over: Partial<Rule> = {}): Rule {
+  return {
+    id: 'r-old',
+    scope: 'user',
+    text: 'Use npm.',
+    hard: false,
+    source: 'manual',
+    supersedes: null,
+    status: 'active',
+    created: '2026-12-01T00:00:00Z',
+    updated: '2026-12-01T00:00:00Z',
+    stats: { injected: 0, denied: 0, lastFired: null },
+    ...over,
+  }
+}
+
+function offer(over: Partial<Offer> & Pick<Offer, 'id'>): Offer {
+  const draft: Offer['draft'] = { scope: over.draft?.scope ?? 'user', text: over.draft?.text ?? `text of ${over.id}` }
+  if (over.draft?.when !== undefined) draft.when = over.draft.when
+  if (over.draft?.hard !== undefined) draft.hard = over.draft.hard
+  if (over.draft?.instead !== undefined) draft.instead = over.draft.instead
+  const built: Offer = {
+    id: over.id,
+    kind: over.kind ?? 'new',
+    draft,
+    updates: over.updates ?? null,
+    note: over.note ?? null,
+    excerpt: `excerpt for ${over.id}`,
+    model: 'test-model',
+    created: '2026-12-06T10:00:00Z',
+  }
+  if (over.project !== undefined) built.project = over.project
+  return built
+}
+
+/** One collection of the events a handler logs. */
+function collect(): { events: PaneEvent[]; log: (event: PaneEvent) => Promise<void> } {
+  const events: PaneEvent[] = []
+  return {
+    events,
+    log: async event => {
+      events.push(event)
+    },
+  }
+}
+
+/** The store the model tests read, over fixed lists. */
+function lists(offers: Offer[], user: Rule[], project: Rule[] = []) {
+  return {
+    listOffers: async () => offers,
+    listRules: async (query: RuleQuery) => (query.scope === 'user' ? user : project),
+  }
+}
+
+/**
+ * An engine holding only what the handlers touch: the `$.state` map the
+ * `read`/`update` library calls go through, a toast and a redraw counter.
+ */
+function fakeEngine(): { engine: EngineInterface; toasts: string[]; invalidated: () => number } {
+  const values = new Map<string, unknown>()
+  const toasts: string[] = []
+  let invalidations = 0
+  let version = 0
+  const idOf = (ref: { plugin: string; key: string }): string => `${ref.plugin}/${ref.key}`
+  const state = {
+    get: async (ref: { plugin: string; key: string }) => ({ value: values.get(idOf(ref)), version }),
+    set: async (ref: { plugin: string; key: string }, value: unknown) => {
+      values.set(idOf(ref), value)
+      version += 1
+      return { isSet: true }
+    },
+  }
+  const ui = {
+    toast: async (text: string) => {
+      toasts.push(text)
+    },
+    invalidate: async () => {
+      invalidations += 1
+    },
+  }
+  return { engine: { state, ui } as unknown as EngineInterface, toasts, invalidated: () => invalidations }
+}
+
+const SETTINGS = { shadow: false, classifier: 'on' as const }
+const NOT_SET = { status: 'not set' as const }
+
+// The model: data with no engine, no store lock and no key value.
+
+test('the model holds no key value, only whether the key is set', async () => {
+  const key = 'sk-or-v1-' + 'a'.repeat(40)
+  const model = await buildPaneModel({
+    store: lists([], []),
+    settings: SETTINGS,
+    key: { status: 'set', source: 'env', key },
+    events: [],
+    now: NOW,
+  })
+
+  expect(model.status.keySet).toBe(true)
+  expect(JSON.stringify(model)).not.toContain(key)
+  expect(JSON.stringify(model)).not.toContain('a'.repeat(40))
+})
+
+test('status: listening while a capture runs, and the newest classifier error in words', async () => {
+  const running = await buildPaneModel({
+    store: lists([], []),
+    settings: SETTINGS,
+    key: { status: 'set', source: 'env', key: 'k' },
+    events: [],
+    captureRunning: true,
+    now: NOW,
+  })
+  expect(running.status.classifier).toBe('listening')
+
+  const events: PaneEventLine[] = [
+    { ts: '2026-12-06T21:05:00', type: 'offer_shown', offerId: 'o-1' },
+    { ts: '2026-12-06T21:07:00', type: 'classify_error', reason: 'network' },
+  ]
+  const failed = await buildPaneModel({
+    store: lists([], []),
+    settings: SETTINGS,
+    key: { status: 'set', source: 'env', key: 'k' },
+    events,
+    now: NOW,
+  })
+  expect(failed.status.classifier).toBe('error')
+  expect(failed.status.lastError).toEqual({ text: 'openrouter.ai did not answer.', time: '21:07' })
+
+  const off = await buildPaneModel({
+    store: lists([], []),
+    settings: { shadow: false, classifier: 'off' },
+    key: { status: 'set', source: 'env', key: 'k' },
+    events,
+    now: NOW,
+  })
+  expect(off.status.classifier).toBe('off')
+})
+
+test('offers carry the scope override, when in words, can be hard and the old rule line', async () => {
+  const old = rule({ id: 'r-old', text: 'Write in the past tense', stats: { injected: 30, denied: 1, lastFired: null } })
+  const model = await buildPaneModel({
+    store: lists(
+      [
+        offer({
+          id: 'o-1',
+          kind: 'update',
+          updates: 'r-old',
+          draft: { text: 'Write in the imperative', when: { tools: ['Bash'], match: 'npm' } },
+        }),
+      ],
+      [old],
+    ),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    scopeOverrides: { 'o-1': 'project' },
+    hardPreviews: { 'o-1': { total: 3, count: 1, calls: ['Bash: npm i'] } },
+  })
+
+  const item = model.offers[0]!
+  expect(item.scope).toBe('project')
+  expect(item.when).toBe('Bash commands that mention npm')
+  expect(item.canBeHard).toBe(true)
+  expect(item.hardPreview).toEqual({ total: 3, count: 1, calls: ['Bash: npm i'] })
+  expect(item.old).toEqual({ text: 'Write in the past tense', source: 'yours · fired 31' })
+  expect(model.status.keySet).toBe(false)
+})
+
+test('rules list active ones only, with fired = injected + denied', async () => {
+  const model = await buildPaneModel({
+    store: lists(
+      [],
+      [rule({ id: 'r-1', stats: { injected: 5, denied: 1, lastFired: null } }), rule({ id: 'r-2', status: 'retired' })],
+      [rule({ id: 'r-3', scope: 'project', project: 'proj-a', hard: true })],
+    ),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    project: 'proj-a',
+    projectName: 'my-app',
+    now: NOW,
+  })
+
+  expect(model.rules.map(item => [item.id, item.fired])).toEqual([
+    ['r-1', 6],
+    ['r-3', 0],
+  ])
+  expect(model.status.yours).toBe(1)
+  expect(model.status.thisProject).toBe(1)
+  expect(model.status.projectName).toBe('my-app')
+})
+
+test('activity maps events to verbs, newest first, and skips a missing rule', async () => {
+  const events: PaneEventLine[] = [
+    { ts: '2026-12-06T21:18:00', type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-1' },
+    { ts: '2026-12-06T21:20:00', type: 'offer_shown', offerId: 'o-1' },
+    { ts: '2026-12-06T21:21:00', type: 'rule_denied', ruleId: 'r-gone' },
+    { ts: '2026-12-06T21:22:00', type: 'rule_denied', ruleId: 'r-1' },
+    { ts: '2026-12-06T21:23:00', type: 'rule_injected', ruleIds: ['r-1', 'r-2'] },
+    { ts: '2026-12-06T21:24:00', type: 'classify_timeout' },
+    { ts: '2026-12-06T21:25:00', type: 'guard_error', reason: 'invalid_regex', ruleId: 'r-1' },
+    { ts: '2026-12-06T21:26:00', type: 'classify_error', reason: 'bad_json' },
+  ]
+  const model = await buildPaneModel({
+    store: lists([offer({ id: 'o-1', draft: { text: 'Use pnpm.' } })], [rule({ id: 'r-1', text: 'Run tests on CI' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events,
+    now: NOW,
+  })
+
+  expect(model.activity.map(line => `${line.time} ${line.verb} ${line.text}`)).toEqual([
+    '21:26 missed OpenRouter sent an answer that could not be read. Nothing was blocked.',
+    '21:25 missed The guard could not check a call. Nothing was blocked.',
+    '21:24 missed The classifier timed out. Nothing was blocked.',
+    '21:23 added 2 rules to your prompt',
+    '21:22 refused Run tests on CI',
+    '21:20 offered Use pnpm.',
+    '21:18 saved Run tests on CI',
+  ])
+})
+
+// The handlers: one store change and one event per button.
+
+test('Save writes one rule, removes the offer and logs offer_accepted', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', draft: { text: 'Use pnpm, not npm.' } })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine, invalidated } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onSave('o-1')
+
+  const rules = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(rules).toHaveLength(1)
+  expect(rules[0]?.text).toBe('Use pnpm, not npm.')
+  expect(rules[0]?.source).toBe('prompt')
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: rules[0]?.id }])
+  expect(invalidated()).toBeGreaterThan(0)
+})
+
+test('Save as hard writes the rule as hard with its when', async () => {
+  const files = new Map<string, string>()
+  const when = { tools: ['Bash'], match: '\\btest\\b' }
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', draft: { text: 'Do not run tests.', when } })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onSaveAsHard('o-1')
+
+  const rules = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(rules[0]?.hard).toBe(true)
+  expect(rules[0]?.when).toEqual(when)
+  expect(log.events[0]?.type).toBe('offer_accepted')
+})
+
+test('Edit saves the edited text instead of the draft', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', draft: { text: 'Use npm.' } })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onEdit('o-1', 'Use pnpm.')
+
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.text).toBe('Use pnpm.')
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: expect.any(String) }])
+})
+
+test('Replace retires the old rule; Keep both leaves both active', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-old-1' }), rule({ id: 'r-old-2', text: 'Use yarn.' })]))
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([
+      offer({ id: 'o-rep', kind: 'update', updates: 'r-old-1', draft: { text: 'Use pnpm.' } }),
+      offer({ id: 'o-keep', kind: 'update', updates: 'r-old-2', draft: { text: 'Use bun.' } }),
+    ]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onReplace('o-rep')
+  await handlers.onKeepBoth('o-keep')
+
+  const rules = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(rules.find(item => item.id === 'r-old-1')?.status).toBe('retired')
+  expect(rules.find(item => item.id === 'r-old-2')?.status).toBe('active')
+  expect(rules.find(item => item.text === 'Use pnpm.')?.supersedes).toBe('r-old-1')
+  expect(rules.find(item => item.text === 'Use bun.')?.supersedes ?? null).toBeNull()
+  expect(log.events.map(event => event.type)).toEqual(['offer_accepted', 'offer_accepted'])
+})
+
+test('Keep old removes the offer and logs offer_dismissed', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-old' })]))
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', kind: 'update', updates: 'r-old' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onKeepOld('o-1')
+
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.status).toBe('active')
+  expect(log.events).toEqual([{ type: 'offer_dismissed', offerId: 'o-1' }])
+})
+
+test('Not a rule logs offer_not_rule; Not now logs offer_dismissed', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1' }), offer({ id: 'o-2' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onDismiss('o-1', 'not_rule')
+  await handlers.onDismiss('o-2', 'not_now')
+
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
+  expect(log.events).toEqual([
+    { type: 'offer_not_rule', offerId: 'o-1' },
+    { type: 'offer_dismissed', offerId: 'o-2' },
+  ])
+})
+
+test('Change scope then Save uses the offer project and retires the old rule where it lives', async () => {
+  const files = new Map<string, string>()
+  const oldPath = projectRulesPath(ROOT, 'proj-x')
+  files.set(norm(oldPath), JSON.stringify([rule({ id: 'r-old', scope: 'project', project: 'proj-x' })]))
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([offer({ id: 'o-1', kind: 'update', updates: 'r-old', project: 'proj-x', draft: { text: 'Use pnpm.' } })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onChangeScope('o-1', 'project')
+  await handlers.onSave('o-1')
+
+  const rules = readJson<Rule[]>(files, oldPath)
+  expect(rules.find(item => item.id === 'r-old')?.status).toBe('retired')
+  expect(rules.find(item => item.text === 'Use pnpm.')?.scope).toBe('project')
+  expect(rules.find(item => item.text === 'Use pnpm.')?.project).toBe('proj-x')
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: expect.any(String) }])
+})
+
+test('an update whose old rule is gone saves nothing, shows a toast and stays', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', kind: 'update', updates: 'r-gone' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine, toasts } = fakeEngine()
+
+  const handlers = paneHandlers(engine, { store, log: log.log })
+  await handlers.onSave('o-1')
+
+  expect(toasts.some(text => /gone/.test(text))).toBe(true)
+  expect(readJson<Offer[]>(files, offersPath(ROOT)).map(item => item.id)).toEqual(['o-1'])
+  expect(files.has(norm(userRulesPath(ROOT)))).toBe(false)
+  expect(log.events).toHaveLength(0)
+})
+
+test('Make hard previews the dry match and saves nothing until Save as hard', async () => {
+  const files = new Map<string, string>()
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([
+      offer({ id: 'o-1', draft: { text: 'Do not run tests.', when: { tools: ['Bash'], match: '\\btest\\b' } } }),
+    ]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+  const calls = [
+    { tool: 'Bash', input: 'pnpm test' },
+    { tool: 'Bash', input: 'ls' },
+    { tool: 'Read', input: 'src/a.ts' },
+  ]
+
+  const handlers = paneHandlers(engine, { store, log: log.log, recentCalls: () => calls })
+  await handlers.onMakeHard('o-1')
+
+  expect(files.has(norm(userRulesPath(ROOT)))).toBe(false)
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(1)
+  expect(log.events).toHaveLength(0)
+
+  // The preview lives in the pane's own atom, which the model reads.
+  const state = await readPaneState(engine)
+  expect(state.hardPreviews['o-1']).toEqual({ total: 3, count: 1, calls: ['Bash: pnpm test'] })
+})
+
+test('a second Save while the first runs does nothing', async () => {
+  let release = (): void => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let writes = 0
+  const store: PaneActionStore = {
+    listOffers: async () => [offer({ id: 'o-1' })],
+    addRule: async () => {
+      writes += 1
+      await gate
+      return rule({ id: 'r-new' })
+    },
+    removeOffer: async () => true,
+    listRules: async () => [],
+    updateRule: async () => undefined,
+    retireRule: async () => undefined,
+  }
+  const log = collect()
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: log.log })
+
+  const first = handlers.onSave('o-1')
+  const second = handlers.onSave('o-1')
+  release()
+  await Promise.all([first, second])
+
+  expect(writes).toBe(1)
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-new' }])
+})
+
+test('rules: Edit updates the text, Make hard refuses a rule with no tool condition, Retire retires', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-1', text: 'Use npm.' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine, toasts } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: log.log })
+
+  await handlers.onRuleEdit('r-1', 'Use pnpm.')
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.text).toBe('Use pnpm.')
+
+  await handlers.onRuleSetHard('r-1', true)
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.hard).toBe(false)
+  expect(toasts.some(text => /no tool condition/.test(text))).toBe(true)
+
+  await handlers.onRuleRetire('r-1')
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.status).toBe('retired')
+  expect(log.events).toHaveLength(0)
+})
+
+test('Make hard on a rule with a tool condition sets it hard', async () => {
+  const files = new Map<string, string>()
+  files.set(
+    norm(userRulesPath(ROOT)),
+    JSON.stringify([rule({ id: 'r-1', text: 'Do not run tests.', when: { tools: ['Bash'], match: 'test' } })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: async () => {} })
+
+  await handlers.onRuleSetHard('r-1', true)
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.hard).toBe(true)
+
+  await handlers.onRuleSetHard('r-1', false)
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.hard).toBe(false)
+})
+
+test('the Phase 5 handlers change nothing', async () => {
+  const deps: PaneActionDeps = {
+    store: {
+      listOffers: async () => [],
+      addRule: async () => rule(),
+      removeOffer: async () => true,
+      listRules: async () => [],
+      updateRule: async () => undefined,
+      retireRule: async () => undefined,
+    },
+    log: async () => {},
+  }
+  const { engine, invalidated } = fakeEngine()
+  const handlers = paneHandlers(engine, deps)
+
+  await handlers.onEditRule('o-1', 'text')
+  await handlers.onRetireRule('o-1')
+  await handlers.onRestore('r-1')
+  await handlers.onRemoveAllProven()
+  await handlers.onReview()
+  await handlers.onNotNow()
+
+  expect(invalidated()).toBe(0)
+})

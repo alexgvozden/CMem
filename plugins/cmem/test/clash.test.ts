@@ -81,6 +81,8 @@ type On = Parameters<typeof mock.clock>[0]
 function sandbox(on: On, files: Map<string, string>) {
   const toasts: string[] = []
   const seen: { tool?: string }[] = []
+  // The pane reads the clock for its activity and error times.
+  mock.clock(on)
   mock.env(on, { HOME: '/home/user' })
   on('command.register', () => ({ value: { command: 'cmem' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -143,7 +145,7 @@ test('an update saved with Replace retires the old rule; Keep both leaves both a
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   // Replace: the old rule is retired and the new one names it.
-  await ui.press({ key: 'save-o-rep' })
+  await ui.press({ key: 'replace-o-rep' })
   const afterReplace = stored(files, rulesPath)
   expect(afterReplace.find(item => item.id === 'r-old-1')?.status).toBe('retired')
   const replaced = afterReplace.find(item => item.text === 'Use pnpm.')
@@ -151,7 +153,7 @@ test('an update saved with Replace retires the old rule; Keep both leaves both a
   expect(replaced?.supersedes).toBe('r-old-1')
 
   // Keep both: the old rule stays active and the new one supersedes nothing.
-  await ui.press({ key: 'keep-o-keep' })
+  await ui.press({ key: 'keep-both-o-keep' })
   const afterKeep = stored(files, rulesPath)
   expect(afterKeep.find(item => item.id === 'r-old-2')?.status).toBe('active')
   const kept = afterKeep.find(item => item.text === 'Use bun.')
@@ -221,7 +223,9 @@ test('Make hard is not offered for a draft with no tool or pattern', async ($, o
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The pane draws one offer at a time: the first has no Make hard, the next does.
   expect(await ui.find({ key: 'hard-o-words' })).toBeUndefined()
+  await ui.press({ key: 'offer-next' })
   expect(await ui.find({ key: 'hard-o-tool' })).toBeDefined()
   await ui.unmount()
 })

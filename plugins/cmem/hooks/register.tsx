@@ -11,7 +11,9 @@ import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
-import { PANE_ID, PANE_TITLE, renderPane } from '../src/pane-basic'
+import { renderPaneView } from '../src/pane'
+import { PANE_ID, PANE_TITLE, buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
+import type { PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { projectKey, storeRoot } from '../src/paths'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
@@ -178,7 +180,7 @@ let eventWrites = 0
  * into place. Appends are serialised in this process; locking across sessions
  * is deferred.
  */
-function appendEvent($: EngineInterface, root: string, event: CaptureEvent): Promise<void> {
+function appendEvent($: EngineInterface, root: string, event: CaptureEvent | PaneEvent): Promise<void> {
   const write = async (): Promise<void> => {
     const fs = fsOf($)
     const path = `${root}/events.jsonl`
@@ -197,6 +199,38 @@ function appendEvent($: EngineInterface, root: string, event: CaptureEvent): Pro
   const run = eventChain.then(write, write)
   eventChain = run.catch(() => {})
   return run
+}
+
+/** Every line of `events.jsonl`, oldest first; a missing file or a bad line is skipped. */
+async function readEvents(fs: FileSystem, root: string): Promise<PaneEventLine[]> {
+  const path = `${root}/events.jsonl`
+  try {
+    if (!(await fs.exists(path))) return []
+    const text = await fs.read(path)
+    const lines: PaneEventLine[] = []
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue
+      try {
+        const parsed: unknown = JSON.parse(line)
+        if (typeof parsed === 'object' && parsed !== null) lines.push(parsed as PaneEventLine)
+      } catch {
+        // A corrupt line is skipped; the rest still read.
+      }
+    }
+    return lines
+  } catch {
+    return []
+  }
+}
+
+/** How many prompt captures, classifier calls included, are in flight. */
+let capturesRunning = 0
+
+/** The last folder of the session's path, as the pane's project name. */
+function projectNameOf(cwd: string | undefined): string | undefined {
+  if (cwd === undefined) return undefined
+  const parts = cwd.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
+  return parts[parts.length - 1] || undefined
 }
 
 /**
@@ -298,8 +332,27 @@ export const register: Register = on => {
     const root = cmemRoot()
     if (!root) return next(e)
 
-    const store = await storeFor(root, fsOf($))
-    return renderPane($, e, { store, recentCalls: () => sessionCalls })
+    const fs = fsOf($)
+    const store = await storeFor(root, fs)
+    const project = await projectFor($, sessionCwd)
+    const model = await buildPaneModel({
+      store,
+      settings: await readSettings(fs, root),
+      key: await key((argv, init) => $.process.run(argv, init), $.plugin.root),
+      events: await readEvents(fs, root),
+      ...(project === undefined ? {} : { project }),
+      ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
+      captureRunning: capturesRunning > 0,
+      now: new Date(await $.clock.now()),
+      ...(await readPaneState($)),
+    })
+    const handlers = paneHandlers($, {
+      store,
+      log: event => appendEvent($, root, event),
+      recentCalls: () => sessionCalls,
+      ...(project === undefined ? {} : { project }),
+    })
+    return renderPaneView($, e, model, handlers)
   })
 
   on('session.start', async ($, e, next) => {
@@ -373,16 +426,22 @@ export const register: Register = on => {
       void recordInjection($, root, injected).catch(() => {})
     }
 
-    void runCapture($, { text: e.text, isMeta: e.isMeta }).catch(error => {
-      const root = cmemRoot()
-      if (!root) return
-      const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
-      try {
-        appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
-      } catch {
-        // Never throw into the prompt's path.
-      }
-    })
+    // The pane reads `capturesRunning` to show `listening…` while a call is out.
+    capturesRunning += 1
+    void runCapture($, { text: e.text, isMeta: e.isMeta })
+      .catch(error => {
+        const root = cmemRoot()
+        if (!root) return
+        const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
+        try {
+          appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
+        } catch {
+          // Never throw into the prompt's path.
+        }
+      })
+      .finally(() => {
+        capturesRunning -= 1
+      })
 
     return result
   })

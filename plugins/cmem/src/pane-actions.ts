@@ -1,0 +1,529 @@
+/**
+ * The pane's data and its actions. `buildPaneModel` turns the store, the
+ * settings, the key state, the event log and the clock into the `PaneModel`
+ * that `pane.tsx` draws, with every dependency injected so a test needs no
+ * engine. `paneHandlers` returns one callback per button the design names:
+ * each writes through the store and asks the surface to redraw, and a failure
+ * shows a toast instead of escaping.
+ *
+ * The key's value never enters the model; the pane only learns whether it is
+ * set. The state a person flips or previews on an offer lives in this pane's
+ * own atoms, because the store has no offer patch.
+ */
+
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface } from 'claude-code'
+
+import type { CaptureEvent, CMemSettings } from './capture'
+import type { KeyState } from './key'
+import { hasToolCondition, matchTool } from './match'
+import type { ToolCall } from './match'
+import type {
+  ClassifierState,
+  DismissReason,
+  PaneActivity,
+  PaneHandlers,
+  PaneHardPreview,
+  PaneModel,
+  PaneOffer,
+  PaneRule,
+} from './pane'
+import { RuleNotFoundError } from './store'
+import type { AddRuleInput, Store } from './store'
+import type { Offer, Rule, RuleScope, RuleWhen } from '../types'
+
+/** The pane's id, opened by `/cmem` and drawn by the `ui.render` hook. */
+export const PANE_ID = 'cmem'
+export const PANE_TITLE = 'CMem'
+
+/** The rule source for an offer, which came from an entered prompt. */
+const SOURCE: AddRuleInput['source'] = 'prompt'
+
+/** What the pane itself writes to `events.jsonl`; the hook adds `ts`. */
+export type PaneEvent =
+  | { type: 'offer_accepted'; offerId: string; ruleId?: string }
+  | { type: 'offer_dismissed'; offerId: string }
+  | { type: 'offer_not_rule'; offerId: string }
+
+/** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
+export type PaneEventLine = (CaptureEvent | PaneEvent) & { ts?: string }
+
+/** A scope the person flipped on an offer, kept here until it is saved. */
+const scopes = atom({ plugin: 'cmem', key: 'scopeOverrides' } as const, {} as Record<string, RuleScope>)
+
+/** The dry match by offer id, until the offer is saved or dismissed. */
+const hardPreviews = atom({ plugin: 'cmem', key: 'hardPreviews' } as const, {} as Record<string, PaneHardPreview>)
+
+/** The pane's own atoms, read for a model build. */
+export async function readPaneState(
+  $: EngineInterface,
+): Promise<{ scopeOverrides: Record<string, RuleScope>; hardPreviews: Record<string, PaneHardPreview> }> {
+  return {
+    scopeOverrides: (await read($, scopes)) ?? {},
+    hardPreviews: (await read($, hardPreviews)) ?? {},
+  }
+}
+
+/** The store calls `buildPaneModel` makes. */
+export type PaneModelStore = Pick<Store, 'listOffers' | 'listRules'>
+
+export type PaneModelDeps = {
+  store: PaneModelStore
+  settings: CMemSettings
+  /** Only `status` is read; the key's value never enters the model. */
+  key: KeyState
+  /** Every line of `events.jsonl`, oldest first. */
+  events: PaneEventLine[]
+  /** This session's project key, for its rules. */
+  project?: string
+  /** The project's name as shown, as in "my-app". */
+  projectName?: string
+  /** True while a prompt's capture, classifier call included, is running. */
+  captureRunning?: boolean
+  now: Date
+  /** A scope flipped on an offer, by offer id. */
+  scopeOverrides?: Record<string, RuleScope>
+  /** Make hard's dry match, by offer id. */
+  hardPreviews?: Record<string, PaneHardPreview>
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** The time as the pane shows it (`21:22`), local, with the clock as a fallback. */
+function hhmm(iso: string | undefined, fallback: Date): string {
+  const date = iso === undefined ? fallback : new Date(iso)
+  const when = Number.isNaN(date.getTime()) ? fallback : date
+  return `${pad2(when.getHours())}:${pad2(when.getMinutes())}`
+}
+
+function fired(rule: Rule): number {
+  return rule.stats.injected + rule.stats.denied
+}
+
+/** The rule's words in the classifier's error line, never the key or a prompt. */
+function errorWords(reason: string | undefined): string {
+  if (reason === undefined || reason === '') return 'The classifier could not be reached'
+  if (reason === 'network') return 'openrouter.ai did not answer'
+  if (reason === 'no_endpoints') return 'OpenRouter has no endpoint that allows this request'
+  if (reason === 'bad_json') return 'OpenRouter sent an answer that could not be read'
+  if (reason === 'timeout') return 'The classifier timed out'
+  if (reason.startsWith('http_')) return `OpenRouter answered ${reason.slice(5)}`
+  return `The classifier failed (${reason})`
+}
+
+/** `when` in words, such as "Bash commands that mention npm". */
+export function whenWords(when: RuleWhen | undefined): string | undefined {
+  if (when === undefined) return undefined
+  const tools = when.tools ?? []
+  const pattern = typeof when.match === 'string' && when.match.length > 0 ? when.match : undefined
+  const words = when.words ?? []
+
+  let toolPart: string | undefined
+  if (tools.length === 1 && tools[0] === 'Bash') toolPart = 'Bash commands'
+  else if (tools.length > 0) toolPart = `${tools.join(' and ')} calls`
+
+  if (toolPart !== undefined) return pattern === undefined ? toolPart : `${toolPart} that mention ${pattern}`
+  if (pattern !== undefined) return `Tool calls that mention ${pattern}`
+  if (words.length > 0) return `Prompts that mention ${words.join(', ')}`
+  if (when.always === true) return 'Every prompt'
+  return undefined
+}
+
+/** True when a draft could be made hard: not already hard, with a tool or pattern. */
+function canBeHard(offer: Offer): boolean {
+  if (offer.draft.hard === true) return false
+  return hasToolCondition(offer.draft.when)
+}
+
+/** The source line of a rule an offer updates or clashes with: "yours · fired 31". */
+function sourceLine(rule: Rule): string {
+  return `${rule.scope === 'user' ? 'yours' : 'this project'} · fired ${fired(rule)}`
+}
+
+/** The newest classifier event; the log is append order, so scan from the end. */
+function newestClassifierEvent(events: PaneEventLine[]): PaneEventLine | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (
+      event?.type === 'offer_shown' ||
+      event?.type === 'rule_repeated' ||
+      event?.type === 'classify_timeout' ||
+      event?.type === 'classify_error'
+    ) {
+      return event
+    }
+  }
+  return undefined
+}
+
+/**
+ * Draws the pane's data from injected dependencies: no engine, no store lock
+ * and no key value. The four sections are built from active rules only, the
+ * newest twenty events, and the offers still pending.
+ */
+export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
+  const offers = await deps.store.listOffers()
+  const userRules = await deps.store.listRules({ scope: 'user' }, true)
+  const projectRules =
+    deps.project === undefined ? [] : await deps.store.listRules({ scope: 'project', project: deps.project }, true)
+  const activeUser = userRules.filter(rule => rule.status !== 'retired')
+  const activeProject = projectRules.filter(rule => rule.status !== 'retired')
+
+  const newest = newestClassifierEvent(deps.events)
+  let classifier: ClassifierState = 'on'
+  let lastError: { text: string; time: string } | null = null
+  if (deps.settings.classifier === 'off') classifier = 'off'
+  else if (deps.captureRunning === true) classifier = 'listening'
+  else if (newest?.type === 'classify_timeout' || newest?.type === 'classify_error') {
+    classifier = 'error'
+    const words =
+      newest.type === 'classify_timeout' ? 'The classifier timed out' : errorWords(newest.reason)
+    lastError = { text: `${words}.`, time: hhmm(newest.ts, deps.now) }
+  }
+
+  const userById = new Map(userRules.map(rule => [rule.id, rule]))
+  const projectById = new Map(projectRules.map(rule => [rule.id, rule]))
+  const offerById = new Map(offers.map(offer => [offer.id, offer]))
+  const overrides = deps.scopeOverrides ?? {}
+  const previews = deps.hardPreviews ?? {}
+
+  /** The rule an offer names, in this session's files or its capture-time project's. */
+  const findNamed = async (id: string, captureProject?: string): Promise<Rule | undefined> => {
+    const found = userById.get(id) ?? projectById.get(id)
+    if (found !== undefined) return found
+    if (captureProject === undefined || captureProject === deps.project) return undefined
+    const other = await deps.store.listRules({ scope: 'project', project: captureProject }, true)
+    return other.find(rule => rule.id === id)
+  }
+
+  const paneOffers: PaneOffer[] = []
+  for (const offer of offers) {
+    const scope = overrides[offer.id] ?? offer.draft.scope ?? 'user'
+    const captured = offer.project ?? offer.draft.project
+    const item: PaneOffer = { id: offer.id, kind: offer.kind, text: offer.draft.text, scope, canBeHard: canBeHard(offer) }
+    if (captured !== undefined) item.project = captured
+    const when = whenWords(offer.draft.when)
+    if (when !== undefined) item.when = when
+    const preview = previews[offer.id]
+    if (preview !== undefined) item.hardPreview = preview
+    if ((offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null) {
+      const old = await findNamed(offer.updates, captured)
+      if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }
+    }
+    paneOffers.push(item)
+  }
+
+  const paneRules: PaneRule[] = [...activeUser, ...activeProject].map(rule => ({
+    id: rule.id,
+    group: rule.scope,
+    hard: rule.hard,
+    text: rule.text,
+    fired: fired(rule),
+  }))
+
+  const rulesById = new Map([...userRules, ...projectRules].map(rule => [rule.id, rule]))
+  const activity: PaneActivity[] = []
+  for (const event of deps.events.slice(-20).reverse()) {
+    const time = hhmm(event.ts, deps.now)
+    if (event.type === 'rule_denied') {
+      const rule = rulesById.get(event.ruleId)
+      if (rule !== undefined) activity.push({ time, verb: 'refused', text: rule.text })
+    } else if (event.type === 'rule_injected') {
+      const n = event.ruleIds.length
+      activity.push({ time, verb: 'added', text: `${n} ${n === 1 ? 'rule' : 'rules'} to your prompt` })
+    } else if (event.type === 'offer_shown') {
+      const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
+      if (offer !== undefined) activity.push({ time, verb: 'offered', text: offer.draft.text })
+    } else if (event.type === 'offer_accepted') {
+      const rule = event.ruleId === undefined ? undefined : rulesById.get(event.ruleId)
+      const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
+      const text = rule?.text ?? offer?.draft.text
+      if (text !== undefined) activity.push({ time, verb: 'saved', text })
+    } else if (event.type === 'classify_timeout') {
+      activity.push({ time, verb: 'missed', text: 'The classifier timed out. Nothing was blocked.' })
+    } else if (event.type === 'classify_error') {
+      activity.push({ time, verb: 'missed', text: `${errorWords(event.reason)}. Nothing was blocked.` })
+    } else if (event.type === 'guard_error') {
+      activity.push({ time, verb: 'missed', text: 'The guard could not check a call. Nothing was blocked.' })
+    }
+  }
+
+  return {
+    status: {
+      keySet: deps.key.status === 'set',
+      classifier,
+      shadow: deps.settings.shadow,
+      yours: activeUser.length,
+      thisProject: activeProject.length,
+      ...(deps.projectName === undefined ? {} : { projectName: deps.projectName }),
+      review: null,
+      lastError,
+    },
+    offers: paneOffers,
+    rules: paneRules,
+    activity,
+    firstRun: null,
+  }
+}
+
+function cut(text: string, max = 80): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** A recorded call as one line: the tool name and its command or path. */
+function callLabel(call: ToolCall): string {
+  const input = typeof call.input === 'string' ? call.input : undefined
+  return input === undefined ? call.tool : `${call.tool}: ${input}`
+}
+
+/** The offer's draft as the active rule `matchTool` is run against. */
+function draftRule(offer: Offer, scope: RuleScope, project?: string): Rule {
+  const rule: Rule = {
+    id: `draft-${offer.id}`,
+    scope,
+    text: offer.draft.text,
+    hard: true,
+    source: SOURCE,
+    supersedes: null,
+    status: 'active',
+    created: '',
+    updated: '',
+    stats: { injected: 0, denied: 0, lastFired: null },
+  }
+  if (project !== undefined) rule.project = project
+  if (offer.draft.when !== undefined) rule.when = offer.draft.when
+  if (offer.draft.instead !== undefined) rule.instead = offer.draft.instead
+  return rule
+}
+
+/** The store calls `paneHandlers` makes. */
+export type PaneActionStore = Pick<
+  Store,
+  'listOffers' | 'addRule' | 'removeOffer' | 'listRules' | 'updateRule' | 'retireRule'
+>
+
+export type PaneActionDeps = {
+  store: PaneActionStore
+  /** Writes one pane event to `events.jsonl`. */
+  log: (event: PaneEvent) => Promise<void>
+  /** This session's project key, for its rules. */
+  project?: string
+  /** The session's last tool calls, newest last, for Make hard's dry match. */
+  recentCalls?: () => ToolCall[]
+}
+
+/** Runs a button's action; a failure shows a toast instead of escaping. */
+async function guarded($: EngineInterface, action: () => Promise<void>): Promise<void> {
+  try {
+    await action()
+  } catch {    try {
+      await $.ui.toast('CMem could not do that; please try again.')
+    } catch {
+      // Nothing more to tell; never throw out of a button.
+    }
+  }
+}
+
+function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope {
+  return overrides[offer.id] ?? offer.draft.scope ?? 'user'
+}
+
+/**
+ * The handlers behind every button. Each takes an id, reads the offer or rule
+ * afresh, writes through the store, logs the pane events the plan names and
+ * redraws. Note and first-run actions belong to Phase 5 and change nothing.
+ */
+export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHandlers {
+  /** Offers whose Save is running: a second press on the same offer does nothing. */
+  const saving = new Set<string>()
+
+  const offerById = async (id: string): Promise<Offer | undefined> =>
+    (await deps.store.listOffers()).find(offer => offer.id === id)
+
+  /** Clears an offer's own state after it leaves the list. */
+  const forget = async (id: string): Promise<void> => {
+    await update($, scopes, map => {
+      const next = { ...map }
+      delete next[id]
+      return next
+    })
+    await update($, hardPreviews, map => {
+      const next = { ...map }
+      delete next[id]
+      return next
+    })
+  }
+
+  const toast = async (text: string): Promise<void> => {
+    await $.ui.toast(text)
+  }
+
+  const redraw = async (): Promise<void> => {
+    await $.ui.invalidate('ui.render')
+  }
+
+  type SaveOptions = {
+    /** Save the rule as hard, whatever the draft says (Save as hard). */
+    hard?: boolean
+    /** Add the new rule without retiring the one an update names (Keep both). */
+    keep?: boolean
+    /** The text to save instead of the draft's (Edit). */
+    text?: string
+  }
+
+  /**
+   * Saves the offer under the scope flipped last (read afresh, not the one
+   * drawn) and the project the offer was captured in, never the current
+   * session's. An update retires its old rule where that rule lives, unless
+   * Keep both was chosen; if the old rule is gone, nothing is saved and the
+   * offer stays.
+   */
+  const save = async (id: string, options: SaveOptions = {}): Promise<void> => {
+    if (saving.has(id)) return
+    saving.add(id)
+    try {
+      const offer = await offerById(id)
+      if (offer === undefined) {
+        await toast('That offer is no longer here.')
+        return
+      }
+      const scope = scopeOf(offer, (await read($, scopes)) ?? {})
+      const captured = offer.project ?? offer.draft.project
+      const project = scope === 'project' ? captured : undefined
+      if (scope === 'project' && project === undefined) {
+        await toast('No project key, so the rule was not saved.')
+        return
+      }
+
+      const replace = offer.kind === 'update' && options.keep !== true
+      let rule: Rule
+      try {
+        rule = await deps.store.addRule({
+          scope,
+          ...(project === undefined ? {} : { project }),
+          text: options.text ?? offer.draft.text,
+          ...(offer.draft.when === undefined ? {} : { when: offer.draft.when }),
+          hard: options.hard ?? offer.draft.hard,
+          ...(offer.draft.instead === undefined ? {} : { instead: offer.draft.instead }),
+          source: SOURCE,
+          ...(replace ? { supersedes: offer.updates } : {}),
+          ...(captured === undefined ? {} : { supersedesProject: captured }),
+        })
+      } catch (error) {
+        if (!(error instanceof RuleNotFoundError)) throw error
+        await toast('The rule this offer updates is gone, so the offer was not saved.')
+        return
+      }
+      await deps.store.removeOffer(id)
+      await forget(id)
+      await deps.log({ type: 'offer_accepted', offerId: id, ruleId: rule.id })
+      await redraw()
+    } finally {
+      saving.delete(id)
+    }
+  }
+
+  /** Removes a dismissed or kept-old offer and logs why it went. */
+  const dismiss = async (id: string, type: PaneEvent['type']): Promise<void> => {
+    await deps.store.removeOffer(id)
+    await forget(id)
+    if (type === 'offer_not_rule') await deps.log({ type: 'offer_not_rule', offerId: id })
+    else await deps.log({ type: 'offer_dismissed', offerId: id })
+    await redraw()
+  }
+
+  const changeScope = async (id: string, scope: RuleScope): Promise<void> => {
+    await update($, scopes, map => ({ ...map, [id]: scope }))
+    await redraw()
+  }
+
+  /**
+   * The dry match: runs the draft as an active rule against the session's last
+   * tool calls in its scope and project, and keeps the count and up to three
+   * matching calls for the pane. Nothing is saved.
+   */
+  const previewHard = async (id: string): Promise<void> => {
+    const offer = await offerById(id)
+    if (offer === undefined) return
+    const scope = scopeOf(offer, (await read($, scopes)) ?? {})
+    const captured = offer.project ?? offer.draft.project
+    const project = scope === 'project' ? captured : undefined
+    const calls = deps.recentCalls?.() ?? []
+    const rule = draftRule(offer, scope, project)
+    const matched = calls.filter(call => matchTool([rule], call, project).length > 0)
+    const preview: PaneHardPreview = {
+      total: calls.length,
+      count: matched.length,
+      calls: matched.slice(0, 3).map(call => cut(callLabel(call))),
+    }
+    await update($, hardPreviews, map => ({ ...map, [id]: preview }))
+    await redraw()
+  }
+
+  /** The rule an id names, in the user file or this project's, with its query. */
+  const ruleWithQuery = async (id: string): Promise<Rule | undefined> => {
+    const user = await deps.store.listRules({ scope: 'user' }, true)
+    const inUser = user.find(rule => rule.id === id)
+    if (inUser !== undefined) return inUser
+    if (deps.project === undefined) return undefined
+    const project = await deps.store.listRules({ scope: 'project', project: deps.project }, true)
+    return project.find(rule => rule.id === id)
+  }
+
+  /** The store query for a rule: the user file, or its project's file. */
+  const queryOf = (rule: Rule) =>
+    rule.scope === 'project' && rule.project !== undefined
+      ? { scope: 'project' as const, project: rule.project }
+      : { scope: 'user' as const }
+
+  /** A rule change in its own scope and project, then a redraw. */
+  const updateRule = async (id: string, patch: { text?: string; hard?: boolean }): Promise<void> => {
+    const rule = await ruleWithQuery(id)
+    if (rule === undefined) return
+    await deps.store.updateRule(queryOf(rule), id, patch)
+    await redraw()
+  }
+
+  const retireRule = async (id: string): Promise<void> => {
+    const rule = await ruleWithQuery(id)
+    if (rule === undefined) return
+    await deps.store.retireRule(queryOf(rule), id)
+    await redraw()
+  }
+
+  const noop = async (): Promise<void> => {}
+
+  return {
+    onSave: id => guarded($, () => save(id)),
+    onEdit: (id, text) => guarded($, () => save(id, { text })),
+    onChangeScope: (id, scope) => guarded($, () => changeScope(id, scope)),
+    onMakeHard: id => guarded($, () => previewHard(id)),
+    onSaveAsHard: id => guarded($, () => save(id, { hard: true })),
+    onDismiss: (id, reason: DismissReason) =>
+      guarded($, () => dismiss(id, reason === 'not_rule' ? 'offer_not_rule' : 'offer_dismissed')),
+    onReplace: id => guarded($, () => save(id)),
+    onKeepBoth: id => guarded($, () => save(id, { keep: true })),
+    onKeepOld: id => guarded($, () => dismiss(id, 'offer_dismissed')),
+    onEditRule: () => guarded($, noop),
+    onRetireRule: () => guarded($, noop),
+    onRuleEdit: (id, text) => guarded($, () => updateRule(id, { text })),
+    onRuleSetHard: (id, hard) =>
+      guarded($, async () => {
+        const rule = await ruleWithQuery(id)
+        if (rule === undefined) return
+        if (hard && !hasToolCondition(rule.when)) {
+          await toast('This rule has no tool condition, so it cannot be made hard.')
+          return
+        }
+        await deps.store.updateRule(queryOf(rule), id, { hard })
+        await redraw()
+      }),
+    onRuleRetire: id => guarded($, () => retireRule(id)),
+    onRestore: () => guarded($, noop),
+    onRemoveAllProven: () => guarded($, noop),
+    onReview: () => guarded($, noop),
+    onNotNow: () => guarded($, noop),
+  }
+}
