@@ -605,7 +605,7 @@ Removing notes moved to step 8.1 (Q4 changed). This step only checks and offers;
 
 ## Phase 6: Measure success
 
-Status: todo
+Status: shown 2026-12-06
 Gate: the user reads the first weekly stats report and the replay report, and agrees the measures are counted right.
 
 ### 6.1 Event log and stats
@@ -800,6 +800,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - Writing accepted rules back into CLAUDE.md or `.claude/rules/`.
 - A public marketplace listing.
 - A review lock across two Claude sessions running at once (the Phase 5 review; one session is single-flight from step 5-fix2).
+- One meaning for `--reprocess` in `model-compare.ts` and `replay.ts`, and failed answers kept raw in `replay.ts` (Phase 6 review; `replay.ts` follows long-jobs.md, and `model-compare.ts` is a done step).
 
 ## Where the run stands
 
@@ -832,6 +833,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: Phase 5 shown, default taken overnight (Q15 A: keep the offers). Phase review (Opus high): 9 findings plus the 5 known items; all fixed in 33fe43b (5-fix2, Opus medium): the start-up clash run needs a record from a run the user started and sees only classified rules; reprocessing keeps clash offers; one review lock for the pane's Review, every `/cmem-review` stage, the start-up runs and the progress writes ("A review is already running."); a changed note goes back through every stage; the first-run card is set from the notes left after a restart; batch 0 picks round-robin by project; the start-up dry scan runs in the background without project lookups; clash prompt `c2` (same situation, opposite instructions, if unsure no clash); a clash between two notes draws no rule buttons; the clash record is written before its offer, notes over the cap are skipped as too long, and a test shows the $0.50 cap stopping a run. Deferred: a review lock across two Claude sessions at once (Later). 171 tests pass, validate passes, the key scan finds nothing. Step 6.2 was split into 6.2a (the two sets, written locally on Claude, Q16) and 6.2b (replay.ts, OpenRouter); 6.2a is done (7 replay cases, 100 messages, local only). For the morning page: Q15, the 88 auto-memory offers, the first-run card on a fresh profile, the 6 clash offers (now rerun with `c2` only when the user runs `/cmem-review clash`), and Q16. Next: 6.1 stats (OpenRouter) and 6.2b (OpenRouter, building).
 
 2026-12-06: 6.2b landed (2ddc2f9, OpenRouter): `scripts/replay.ts` (cases, `--migrated` with raw answers and `proof.json`), with false offers per 100, missed rules and worst latency in `model-compare.ts`; 174 tests pass. 6.2 done: model check over the 100 messages (qwen 2 false offers per 100, 0 missed, 98 valid; deepseek 3, 0, 100 valid; $0.0145), replay 7 of 7 passed, migrated 0 rules (none saved from notes yet; on an empty run it exits 1). Reports are local in `data/`. Q17 added (default A: keep qwen). For the morning page: the model check and replay reports, Q16 and Q17. Building: 6.1 (OpenRouter), 6.3 README (Opus high).
+
+2026-12-06: Phase 6 shown, default taken overnight (the measures as built; Q17 A: keep qwen). 6.1 landed (2d3cfbb, OpenRouter): `/cmem-stats` writes and opens a weekly HTML report from `events.jsonl`; 6.3 landed (ab17298, Opus high): the README. Phase review (Opus high): 8 findings; 7 fixed in e4b9033 (README: shadow mode makes no offers and only logs them; the data table lists `replay/raw/` and `proof.json`) and b8a79bf (OpenRouter: replay builds a tool call only for a hard rule with a tool condition, as the guard refuses, and a prompt for every other rule; `proof.json` keeps each checked rule's pass or fail and drops rules no longer in the store; `--migrated` with no rules prints "0 migrated rules" and exits 0; stats count accepted, dismissed and not-a-rule only for offers the pane showed, so note and clash offers no longer count; the model bars live once in `model-score.ts`). Deferred: the two meanings of `--reprocess` (Later). 182 tests pass, validate passes, the key scan finds nothing. For the morning page: the stats report (`~/.claude/cmem/reports/stats-20261206.html`), the model check and replay reports in `data/`, Q16 and Q17. Next: 7.1 CMem-only mode (Opus medium, 7.1a building).
 
 ## Feedback
 
