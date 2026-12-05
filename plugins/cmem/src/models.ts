@@ -18,7 +18,7 @@ export type ModelsConfig = {
 }
 
 export const MODELS_CONFIG: ModelsConfig = {
-  "note": "Classifier candidates for step 1.4's comparison. Settings are merged into the request body after the privacy settings. `dropTemperature` means the model's endpoints reject temperature; keep it out of the body. `picked` holds the research's picks until the user chooses at the Phase 1 gate (Q9).",
+  "note": "Classifier candidates for step 1.4's comparison. Settings are merged into the request body after the privacy settings. `dropTemperature` means the model's endpoints reject temperature; keep it out of the body. `reasoning` turns hidden reasoning off or to its minimum (probed 2026-12-06), so the JSON answer fits in max_tokens 300. `picked` holds the research's picks until the user chooses at the Phase 1 gate (Q9).",
   "candidates": [
     {
       "id": "google/gemini-3.5-flash-lite",
@@ -26,13 +26,18 @@ export const MODELS_CONFIG: ModelsConfig = {
       "settings": {
         "reasoning": {
           "effort": "minimal"
-        }
+        },
+        "dropTemperature": true
       }
     },
     {
       "id": "qwen/qwen4-35b-a3b",
       "family": "qwen",
-      "settings": {}
+      "settings": {
+        "reasoning": {
+          "enabled": false
+        }
+      }
     },
     {
       "id": "google/gemini-3.1-flash-lite",
@@ -46,22 +51,38 @@ export const MODELS_CONFIG: ModelsConfig = {
     {
       "id": "openai/gpt-oss-20b",
       "family": "openai",
-      "settings": {}
+      "settings": {
+        "reasoning": {
+          "effort": "low"
+        }
+      }
     },
     {
       "id": "openai/gpt-oss-120b",
       "family": "openai",
-      "settings": {}
+      "settings": {
+        "reasoning": {
+          "effort": "low"
+        }
+      }
     },
     {
       "id": "deepseek/deepseek-v4.1-flash",
       "family": "deepseek",
-      "settings": {}
+      "settings": {
+        "reasoning": {
+          "enabled": false
+        }
+      }
     },
     {
       "id": "z-ai/glm-5.3-flash",
       "family": "z-ai",
-      "settings": {}
+      "settings": {
+        "reasoning": {
+          "effort": "minimal"
+        }
+      }
     },
     {
       "id": "mistralai/ministral-8b-2512",
@@ -89,6 +110,9 @@ export const MODELS_CONFIG: ModelsConfig = {
       "id": "anthropic/claude-haiku-5.5",
       "family": "anthropic",
       "settings": {
+        "reasoning": {
+          "enabled": false
+        },
         "dropTemperature": true
       }
     },
