@@ -657,7 +657,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
 
 ## Phase 7: CMem-only trial
 
-Status: todo
+Status: shown 2026-12-06
 Gate: the user turns CMem-only mode on, then works on CMem alone for the trial's length (Q11). At its end the user reads the 6.1 stats report for the trial weeks and either keeps CMem-only (`/cmem-only keep`) or restores auto memory (`/cmem-only off`). Before the trial starts, a restore is shown working once on the real machine.
 
 ### 7.1 CMem-only mode: backup, switch and restore
@@ -789,6 +789,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q17.** In step 6.2's model check the primary, qwen/qwen4-35b-a3b, met the target (2 false offers per 100, 0 missed) but gave no valid answer for 2 of 100 messages, so `score` marks it not qualified and would pick deepseek/deepseek-v4.1-flash (3 false offers per 100, scope right 0.80, worst latency 1343 ms against 3046 ms). Default: A.
   - A. Keep qwen as primary; a message with no valid answer goes to the deepseek fallback, as it does now (recommended)
   - B. Swap them: deepseek primary, qwen fallback
+- **Q18.** The pane's **Restore** runs `off` in one click, with no confirm (the Phase 7 review). Step 7.1 allows one click; **Turn on CMem-only** asks once first. Default: A.
+  - A. No confirm, as step 7.1 says (recommended)
+  - B. Ask once before Restore, as Turn on does (fix step)
 
 ## Later
 
@@ -801,6 +804,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - A public marketplace listing.
 - A review lock across two Claude sessions running at once (the Phase 5 review; one session is single-flight from step 5-fix2).
 - One meaning for `--reprocess` in `model-compare.ts` and `replay.ts`, and failed answers kept raw in `replay.ts` (Phase 6 review; `replay.ts` follows long-jobs.md, and `model-compare.ts` is a done step).
+- A spawned real-Node test of `cmem-only.mjs` against a temp home, covering the realpath check, the real file I/O and Windows paths (Phase 7 review; the tests use the in-memory seams).
 
 ## Where the run stands
 
@@ -837,6 +841,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: Phase 6 shown, default taken overnight (the measures as built; Q17 A: keep qwen). 6.1 landed (2d3cfbb, OpenRouter): `/cmem-stats` writes and opens a weekly HTML report from `events.jsonl`; 6.3 landed (ab17298, Opus high): the README. Phase review (Opus high): 8 findings; 7 fixed in e4b9033 (README: shadow mode makes no offers and only logs them; the data table lists `replay/raw/` and `proof.json`) and b8a79bf (OpenRouter: replay builds a tool call only for a hard rule with a tool condition, as the guard refuses, and a prompt for every other rule; `proof.json` keeps each checked rule's pass or fail and drops rules no longer in the store; `--migrated` with no rules prints "0 migrated rules" and exits 0; stats count accepted, dismissed and not-a-rule only for offers the pane showed, so note and clash offers no longer count; the model bars live once in `model-score.ts`). Deferred: the two meanings of `--reprocess` (Later). 182 tests pass, validate passes, the key scan finds nothing. For the morning page: the stats report (`~/.claude/cmem/reports/stats-20261206.html`), the model check and replay reports in `data/`, Q16 and Q17. Next: 7.1 CMem-only mode (Opus medium, 7.1a building).
 
 2026-12-06: 7.1 landed (814e6d3 the script, backup and restore; 689b439 `/cmem-only`, the pane's CMem-only line and the README; 201fa8e and 8198f27 README lines mended; Opus medium). 196 tests pass, validate passes, the key scan finds nothing. Real-machine round trip by the main thread: `on` backed up 118 files from 12 projects, printed "all 118 hashes equal" and set `autoMemoryEnabled` to false (it was absent); a new headless session had no auto memory section; `off` put every file back ("all 118 hashes equal"), removed the key, and left `settings.json` byte for byte as before (same hash, same 16 keys); a new headless session had auto memory again; `status` says off. CMem-only is OFF: starting the trial is the user's. For the morning page: `/memory` and the pane's status line in a real interactive session, the three CMem-only pane states, and the README section. Next: Phase 7 review, then the gate question.
+
+2026-12-06: Phase 7 shown. Phase review (Opus high): 3 medium, 7 low findings; 9 fixed in eb8d214 (7-fix, Opus high): `off` twice says already off, state written through a temp file and before the settings switch, the old value taken from the newest manifest, `CLAUDE_CONFIG_DIR` then the home folder, the script's start check by realpath, strict restore timestamps and manifest paths kept under `projects/*/memory/`, a partial restore keeps the state on with `restore-failed` and shows it on the pane's status line, one local-calendar trial day in the script and the pane with "Trial ended on <date>: keep or restore" after day 7, quoted restore paths. Deferred: a confirm on the pane's Restore (Q18) and a spawned real-Node test (Later). 204 tests pass, validate passes, the key scan finds nothing. CMem-only is OFF. Next: the Phase 7 gate, asked of the user; Phase 8 follows the answer.
 
 ## Feedback
 
