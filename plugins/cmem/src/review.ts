@@ -131,6 +131,9 @@ export type ReviewSummary = {
   stage: Stage
   dryRun: boolean
   selected: number
+  /** For `scan`: the notes it would add, and the projects they come from. */
+  notes: number
+  projects: number
   done: number
   skipped: number
   failed: number
@@ -165,6 +168,34 @@ export function rawPath(root: string, item: Pick<ManifestItem, 'dir' | 'file'>):
 }
 export function cachePath(root: string, key: string): string {
   return join(reviewDir(root), 'cache', `${key}.json`)
+}
+/** The first-run offer's answer: `{"declined": "<ISO time>"}` once the person says Not now. */
+export function firstRunPath(root: string): string {
+  return join(reviewDir(root), 'first-run.json')
+}
+
+/** True when the person declined the first-run offer; a missing or bad file is not a decline. */
+export async function readFirstRunDecline(
+  fs: Pick<FileSystem, 'read' | 'exists'>,
+  root: string,
+): Promise<boolean> {
+  try {
+    const path = firstRunPath(root)
+    if (!(await fs.exists(path))) return false
+    const parsed = JSON.parse(await fs.read(path)) as { declined?: unknown }
+    return typeof parsed?.declined === 'string' && parsed.declined.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Records a decline of the first-run offer, so it never comes back. */
+export async function writeFirstRunDecline(
+  fs: Pick<FileSystem, 'write'>,
+  root: string,
+  iso: string,
+): Promise<void> {
+  await fs.write(firstRunPath(root), JSON.stringify({ declined: iso }) + '\n')
 }
 
 // SHA-256, pure TS ----------------------------------------------------------
@@ -437,6 +468,8 @@ function emptySummary(stage: Stage, dryRun: boolean): ReviewSummary {
     stage,
     dryRun,
     selected: 0,
+    notes: 0,
+    projects: 0,
     done: 0,
     skipped: 0,
     failed: 0,
@@ -555,6 +588,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     }
     const added = flags.limit === undefined ? found : found.slice(0, flags.limit)
     summary.selected = added.length
+    summary.notes = added.length
+    summary.projects = new Set(added.map((item) => item.dir)).size
     summary.done = added.length
     summary.batches = 1
     if (!flags.dryRun) {

@@ -16,12 +16,14 @@ import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
 import type { KeyState } from './key'
-import type { ReviewEvent } from './review'
+import { DEFAULT_FLAGS, readManifest, writeFirstRunDecline } from './review'
+import type { ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
 import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
 import type {
   ClassifierState,
   DismissReason,
+  FirstRunOffer,
   PaneActivity,
   PaneHandlers,
   PaneHardPreview,
@@ -30,7 +32,7 @@ import type {
   PaneRule,
 } from './pane'
 import { RuleNotFoundError } from './store'
-import type { AddRuleInput, Store } from './store'
+import type { AddRuleInput, FileSystem, Store } from './store'
 import type { Offer, Rule, RuleScope, RuleWhen } from '../types'
 
 /** The pane's id, opened by `/cmem` and drawn by the `ui.render` hook. */
@@ -55,14 +57,34 @@ const scopes = atom({ plugin: 'cmem', key: 'scopeOverrides' } as const, {} as Re
 /** The dry match by offer id, until the offer is saved or dismissed. */
 const hardPreviews = atom({ plugin: 'cmem', key: 'hardPreviews' } as const, {} as Record<string, PaneHardPreview>)
 
+/** The first-run offer the session start or a review press left for the pane. */
+const firstRunOffer = atom({ plugin: 'cmem', key: 'firstRunOffer' } as const, null as FirstRunOffer | null)
+
+/** The notes the first-run offer counts: those the review has not classified yet. */
+export function remainingNotes(items: { stage: Stage; dir: string }[]): FirstRunOffer | null {
+  const left = items.filter(item => item.stage !== 'classify' && item.stage !== 'offers')
+  if (left.length === 0) return null
+  return { notes: left.length, projects: new Set(left.map(item => item.dir)).size }
+}
+
 /** The pane's own atoms, read for a model build. */
 export async function readPaneState(
   $: EngineInterface,
-): Promise<{ scopeOverrides: Record<string, RuleScope>; hardPreviews: Record<string, PaneHardPreview> }> {
+): Promise<{
+  scopeOverrides: Record<string, RuleScope>
+  hardPreviews: Record<string, PaneHardPreview>
+  firstRun: FirstRunOffer | null
+}> {
   return {
     scopeOverrides: (await read($, scopes)) ?? {},
     hardPreviews: (await read($, hardPreviews)) ?? {},
+    firstRun: (await read($, firstRunOffer)) ?? null,
   }
+}
+
+/** Sets the first-run offer the next render shows; `null` takes it away. */
+export async function setFirstRunOffer($: EngineInterface, offer: FirstRunOffer | null): Promise<void> {
+  await update($, firstRunOffer, () => offer)
 }
 
 /** The store calls `buildPaneModel` makes. */
@@ -91,6 +113,8 @@ export type PaneModelDeps = {
   scopeOverrides?: Record<string, RuleScope>
   /** Make hard's dry match, by offer id. */
   hardPreviews?: Record<string, PaneHardPreview>
+  /** The first-run offer's counts, or `null` when there is nothing to offer. */
+  firstRun?: FirstRunOffer | null
 }
 
 function pad2(n: number): string {
@@ -289,7 +313,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     offers: paneOffers,
     rules: paneRules,
     activity,
-    firstRun: null,
+    firstRun: deps.firstRun ?? null,
   }
 }
 
@@ -329,6 +353,18 @@ export type PaneActionStore = Pick<
   'listOffers' | 'addRule' | 'removeOffer' | 'listRules' | 'updateRule' | 'retireRule'
 >
 
+/** The first-run offer's review (step 5.2): the job's runner and where its state lives. */
+export type FirstRunDeps = {
+  /** Runs one review stage with the same deps `/cmem-review` uses. */
+  review: (stage: Stage, flags: ReviewFlags) => Promise<ReviewSummary>
+  /** The store's file system, for the manifest and `review/first-run.json`. */
+  fs: Pick<FileSystem, 'read' | 'write' | 'exists'>
+  /** The store root, `<home>/.claude/cmem`. */
+  root: string
+  /** The clock, in epoch milliseconds. */
+  now: () => number
+}
+
 export type PaneActionDeps = {
   store: PaneActionStore
   /** Writes one pane event to `events.jsonl`. */
@@ -337,7 +373,12 @@ export type PaneActionDeps = {
   project?: string
   /** The session's last tool calls, newest last, for Make hard's dry match. */
   recentCalls?: () => ToolCall[]
+  /** When set, the first-run card's Review and Not now act; without it they do nothing. */
+  firstRun?: FirstRunDeps
 }
+
+/** How many notes the first press of Review classifies before it pauses for approval. */
+export const FIRST_RUN_BATCH = 25
 
 /**
  * Runs a button's action; a failure shows a toast instead of escaping. It
@@ -587,6 +628,43 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
 
   const noop = async (): Promise<void> => {}
 
+  /**
+   * The first press runs batch 0 (scan, fetch, classify the first 25, then
+   * offers) and pauses; once classify has started, a press runs the rest with
+   * no limit. After every stage the pane redraws, and the card is left asking
+   * for the notes still not classified. A missing key stops after classify's
+   * summary says so, with nothing offered (the pane's status line says it too).
+   */
+  const reviewFirstRun = async (): Promise<void> => {
+    const dep = deps.firstRun
+    if (dep === undefined) return
+    const before = await readManifest(dep.fs, dep.root)
+    const started = before.some(item => item.stage === 'classify' || item.stage === 'offers')
+    if (!started) {
+      await dep.review('scan', DEFAULT_FLAGS)
+      await redraw()
+      await dep.review('fetch', DEFAULT_FLAGS)
+      await redraw()
+    }
+    const classify = await dep.review('classify', started ? DEFAULT_FLAGS : { ...DEFAULT_FLAGS, limit: FIRST_RUN_BATCH })
+    await redraw()
+    if (classify.stopped === undefined) {
+      await dep.review('offers', DEFAULT_FLAGS)
+      await redraw()
+    }
+    await setFirstRunOffer($, remainingNotes(await readManifest(dep.fs, dep.root)))
+    await redraw()
+  }
+
+  /** Not now: records the decline so the offer never comes back. */
+  const declineFirstRun = async (): Promise<void> => {
+    const dep = deps.firstRun
+    if (dep === undefined) return
+    await writeFirstRunDecline(dep.fs, dep.root, new Date(dep.now()).toISOString())
+    await setFirstRunOffer($, null)
+    await redraw()
+  }
+
   return {
     onSave: id => guarded($, () => oneAtATime(id, () => save(id))),
     onEdit: (id, text) => guarded($, () => oneAtATime(id, () => save(id, { text }))),
@@ -617,7 +695,7 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onRuleRetire: id => guarded($, () => retireRule(id)),
     onRestore: () => guarded($, noop),
     onRemoveAllProven: () => guarded($, noop),
-    onReview: () => guarded($, noop),
-    onNotNow: () => guarded($, noop),
+    onReview: () => guarded($, reviewFirstRun),
+    onNotNow: () => guarded($, declineFirstRun),
   }
 }

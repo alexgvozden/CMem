@@ -12,11 +12,19 @@ import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
 import { renderPaneView } from '../src/pane'
-import { PANE_ID, PANE_TITLE, buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
+import { PANE_ID, PANE_TITLE, buildPaneModel, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
 import type { PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { join, projectKey, storeRoot } from '../src/paths'
-import { formatReviewSummary, parseReviewArgs, resolveProjectDir, runReview } from '../src/review'
-import type { ReviewEvent, ReviewFs } from '../src/review'
+import {
+  DEFAULT_FLAGS,
+  formatReviewSummary,
+  parseReviewArgs,
+  readFirstRunDecline,
+  readManifest,
+  resolveProjectDir,
+  runReview,
+} from '../src/review'
+import type { ReviewDeps, ReviewEvent, ReviewFs } from '../src/review'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
 import type { CMemStatus, Rule } from '../types'
@@ -163,6 +171,46 @@ let projectState: Promise<string | undefined> | undefined
 function storeFor(root: string, fs: FileSystem): Promise<Store> {
   storeState ??= Promise.resolve(openStore({ fs, root }))
   return storeState
+}
+
+/**
+ * The review job's deps, shared by `/cmem-review` and the first-run offer
+ * (step 5.2) so both run the same job. The key is optional: `scan` and `fetch`
+ * need none, and `classify` says so in its summary when it is missing.
+ */
+async function reviewDepsFor(
+  $: EngineInterface,
+  homePath: string,
+  root: string,
+  apiKey?: string,
+): Promise<ReviewDeps> {
+  const base = fsOf($)
+  const fs: ReviewFs = {
+    ...base,
+    list: async path => (await $.fs.list(path)).map(entry => ({ name: entry.name, kind: entry.kind, mtimeMs: entry.mtimeMs })),
+  }
+  const exists = (path: string) => $.fs.exists(path)
+  return {
+    fs,
+    projectsDir: join(homePath, '.claude/projects'),
+    root,
+    ...(apiKey === undefined ? {} : { key: apiKey }),
+    fetch: async (url, init) => {
+      const response = await $.http.fetch(url, { method: init.method, headers: init.headers, body: init.body })
+      return { status: response.status, headers: response.headers, text: async () => response.text }
+    },
+    store: await storeFor(root, base),
+    resolveProject: dir => resolveProjectDir(dir, exists),
+    now: () => Date.now(),
+    sleep: ms => $.clock.sleep(ms),
+    log: event => appendEvent($, root, event).catch(() => {}),
+  }
+}
+
+/** The key for a review that calls out, looked up at the press; never logged. */
+async function reviewKey($: EngineInterface): Promise<string | undefined> {
+  const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
+  return k.status === 'set' ? k.key : undefined
 }
 
 /** The project key, looked up once; a failure leaves the rule scope user-only. */
@@ -351,8 +399,9 @@ async function recordInjection($: EngineInterface, root: string, rules: Rule[]):
 export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {
     homePath ??= await resolveHome($)
+    const home = homePath
     const root = cmemRoot()
-    if (!root) return next(e)
+    if (!home || !root) return next(e)
 
     const fs = fsOf($)
     const store = await storeFor(root, fs)
@@ -374,6 +423,28 @@ export const register: Register = on => {
       log: event => appendEvent($, root, event),
       recentCalls: () => sessionCalls,
       ...(project === undefined ? {} : { project }),
+      // The first-run card's Review runs the same job `/cmem-review` runs.
+      firstRun: {
+        review: async (stage, flags) => {
+          const apiKey = stage === 'classify' && !flags.dryRun ? await reviewKey($) : undefined
+          const summary = await runReview(stage, flags, await reviewDepsFor($, home, root, apiKey))
+          if (summary.stopped !== undefined) {
+            await appendEvent($, root, {
+              type: 'review_batch',
+              stage,
+              batch: 0,
+              done: 0,
+              skipped: 0,
+              failed: 0,
+              stopped: summary.stopped,
+            }).catch(() => {})
+          }
+          return summary
+        },
+        fs,
+        root,
+        now: () => Date.now(),
+      },
     })
     return renderPaneView($, e, model, handlers)
   })
@@ -400,6 +471,32 @@ export const register: Register = on => {
       name: 'cmem-review',
       description: 'Review auto-memory notes in stages: scan, fetch, classify, offers',
     })
+
+    // Step 5.2: the first-run offer. A dry scan counts the notes when no review
+    // has run and the person has not declined; the scan writes nothing.
+    try {
+      homePath ??= await resolveHome($)
+      const root = cmemRoot()
+      const home = homePath
+      if (home && root) {
+        const fs = fsOf($)
+        const manifest = await readManifest(fs, root)
+        const declined = await readFirstRunDecline(fs, root)
+        if (manifest.length === 0 && !declined) {
+          const summary = await runReview('scan', { ...DEFAULT_FLAGS, dryRun: true }, await reviewDepsFor($, home, root))
+          if (summary.notes > 0) {
+            await setFirstRunOffer($, { notes: summary.notes, projects: summary.projects })
+            redrawPane($)
+          } else {
+            await setFirstRunOffer($, null)
+          }
+        } else {
+          await setFirstRunOffer($, null)
+        }
+      }
+    } catch {
+      // The offer is optional; a session start must never fail for it.
+    }
 
     return next(e)
   })
@@ -546,27 +643,7 @@ export const register: Register = on => {
         apiKey = k.key
       }
 
-      const base = fsOf($)
-      const fs: ReviewFs = {
-        ...base,
-        list: async path => (await $.fs.list(path)).map(entry => ({ name: entry.name, kind: entry.kind, mtimeMs: entry.mtimeMs })),
-      }
-      const exists = (path: string) => $.fs.exists(path)
-      const summary = await runReview(parsed.stage, parsed.flags, {
-        fs,
-        projectsDir: join(homePath, '.claude/projects'),
-        root,
-        key: apiKey,
-        fetch: async (url, init) => {
-          const response = await $.http.fetch(url, { method: init.method, headers: init.headers, body: init.body })
-          return { status: response.status, headers: response.headers, text: async () => response.text }
-        },
-        store: await storeFor(root, base),
-        resolveProject: dir => resolveProjectDir(dir, exists),
-        now: () => Date.now(),
-        sleep: ms => $.clock.sleep(ms),
-        log: event => appendEvent($, root, event).catch(() => {}),
-      })
+      const summary = await runReview(parsed.stage, parsed.flags, await reviewDepsFor($, homePath, root, apiKey))
       redrawPane($)
       return { text: formatReviewSummary(summary) }
     } catch (error) {

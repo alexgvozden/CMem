@@ -201,6 +201,39 @@ test('scan lists every note but MEMORY.md, and writes nothing under the projects
   expect(events).toHaveLength(1)
 })
 
+test('a dry scan writes no manifest and counts the notes and their projects', async () => {
+  const files = notes()
+  files.set(`${PROJECTS}/-home-user-two/memory/other.md`, USER)
+  const { deps } = setup(files)
+  const dry = await runReview('scan', flags({ dryRun: true }), deps)
+
+  expect(dry.selected).toBe(4)
+  expect(dry.notes).toBe(4)
+  expect(dry.projects).toBe(2)
+  expect(files.has(norm(manifestPath(ROOT)))).toBe(false)
+})
+
+test('a second scan adds only the new note and leaves the manifest entries as they were', async () => {
+  const files = notes()
+  const { deps } = setup(files)
+  await runReview('scan', flags(), deps)
+  const first = await readManifest(deps.fs, ROOT)
+  const before = new Map(first.map(item => [item.key, JSON.stringify(item)]))
+
+  files.set(`${MEMORY}/new.md`, USER)
+  const again = await runReview('scan', flags(), deps)
+  expect(again.selected).toBe(1)
+  expect(again.notes).toBe(1)
+
+  const after = await readManifest(deps.fs, ROOT)
+  expect(after).toHaveLength(4)
+  for (const [key, json] of before) {
+    expect(JSON.stringify(after.find(item => item.key === key))).toBe(json)
+  }
+  // The new one waits for fetch and classify; the ones already there stay as they were.
+  expect(after.find(item => item.file === 'new.md')?.stage).toBe('scan')
+})
+
 test('fetch keeps raw copies byte-equal; all four stages leave every note unchanged', async () => {
   const files = notes()
   const before = snapshot(files)

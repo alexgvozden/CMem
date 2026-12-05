@@ -1,8 +1,10 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
+import { buildPaneModel, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
 import type { PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
+import { firstRunPath, manifestPath, readFirstRunDecline } from '../src/review'
+import type { ReviewSummary } from '../src/review'
 import { offersPath, projectRulesPath, storeRoot, userRulesPath } from '../src/paths'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery } from '../src/store'
@@ -713,4 +715,94 @@ test('9: the edit handlers say whether they worked', async () => {
     log: async () => {},
   })
   expect(await failing.onRuleEdit('r-1', 'Use bun.')).toBe(false)
+})
+
+// The first-run offer (step 5.2).
+
+test('10: the model shows the first-run offer from the counts it is passed', async () => {
+  const base = { store: lists([], []), settings: SETTINGS, key: NOT_SET, events: [], now: NOW }
+  const counting = await buildPaneModel({ ...base, firstRun: { notes: 12, projects: 3 } })
+  expect(counting.firstRun).toEqual({ notes: 12, projects: 3 })
+
+  const none = await buildPaneModel({ ...base, firstRun: null })
+  expect(none.firstRun).toBeNull()
+  const absent = await buildPaneModel(base)
+  expect(absent.firstRun).toBeNull()
+})
+
+test('11: Not now writes review/first-run.json and takes the card away', async () => {
+  const files = new Map<string, string>()
+  const fs = memFs(files)
+  const { engine, invalidated } = fakeEngine()
+  await setFirstRunOffer(engine, { notes: 3, projects: 1 })
+  const handlers = paneHandlers(engine, {
+    store: lists([], []),
+    log: async () => {},
+    firstRun: {
+      review: async () => ({}) as ReviewSummary,
+      fs,
+      root: ROOT,
+      now: () => Date.parse('2026-12-06T21:22:00Z'),
+    },
+  })
+
+  await handlers.onNotNow()
+
+  const saved = JSON.parse(files.get(norm(firstRunPath(ROOT))) ?? '{}') as { declined?: string }
+  expect(saved).toEqual({ declined: '2026-12-06T21:22:00.000Z' })
+  expect(await readFirstRunDecline(fs, ROOT)).toBe(true)
+  expect((await readPaneState(engine)).firstRun).toBeNull()
+  expect(invalidated()).toBeGreaterThan(0)
+})
+
+test('12: Review runs batch 0 in order, classify limited to 25, then asks for the rest', async () => {
+  const files = new Map<string, string>()
+  const fs = memFs(files)
+  const calls: { stage: string; limit?: number }[] = []
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, {
+    store: lists([], []),
+    log: async () => {},
+    firstRun: {
+      review: async (stage, flags) => {
+        calls.push({ stage, limit: flags.limit })
+        if (stage === 'classify') {
+          const done = Array.from({ length: 25 }, (_, i) => ({
+            key: `done-${i}/n.md`,
+            dir: `done-${i}`,
+            file: 'n.md',
+            stage: 'classify',
+            status: 'done',
+            attempts: 1,
+            lastError: null,
+            created: 't',
+            updated: 't',
+          }))
+          const left = Array.from({ length: 5 }, (_, i) => ({
+            key: `left-${i % 2}/m${i}.md`,
+            dir: `left-${i % 2}`,
+            file: `m${i}.md`,
+            stage: 'scan',
+            status: 'done',
+            attempts: 1,
+            lastError: null,
+            created: 't',
+            updated: 't',
+          }))
+          await fs.write(manifestPath(ROOT), [...done, ...left].map(item => JSON.stringify(item)).join('\n') + '\n')
+        }
+        return {} as ReviewSummary
+      },
+      fs,
+      root: ROOT,
+      now: () => NOW.getTime(),
+    },
+  })
+
+  await handlers.onReview()
+
+  expect(calls.map(call => call.stage)).toEqual(['scan', 'fetch', 'classify', 'offers'])
+  expect(calls[2]?.limit).toBe(25)
+  expect(calls[0]?.limit).toBeUndefined()
+  expect((await readPaneState(engine)).firstRun).toEqual({ notes: 5, projects: 2 })
 })

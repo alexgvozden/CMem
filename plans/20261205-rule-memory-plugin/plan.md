@@ -585,7 +585,7 @@ Gate: the user looks at batch 0's offers in the pane and approves the full run, 
   - Declining is remembered and the offer does not come back.
   - A later `/cmem-review scan` picks up notes that are new since the last run.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ### 5.3 Clash check between notes and rules
 
