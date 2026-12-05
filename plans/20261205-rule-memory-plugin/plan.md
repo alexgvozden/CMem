@@ -765,6 +765,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q13.** Should CMem listen to prompts in headless `claude -p` sessions? Found at the 2.4 landing: a builder's brief, sent through `claude -p` with CMem installed, was classified and became an offer. Each such prompt is a paid classifier call, and the offer is not the user's rule. Default: A.
   - A. Yes, as built: every session is heard and stray offers are dismissed in the pane (the plan as written)
   - B. No: skip prompts from non-interactive sessions, as a `fix` step (recommended)
+- **Q14.** Should the Rules tab's Edit, Make hard or soft, and Retire log an event? The plan's event list has no type for them (found at the 4.2-fn landing). Default: A.
+  - A. No event, as built: the rule file shows the change (the plan as written)
+  - B. Add `rule_edited` and `rule_retired` events, as a `fix` step
 
 ## Later
 
@@ -793,6 +796,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: 4.1 done: `design/20261206-cmem-pane/` has the design plan, 13 Gemini images (all exit 0) and `review.html`; layout B (tabs) taken as the default overnight, the pick goes on the morning page. Next: 4.2-ui (Opus high), then 4.2-fn (OpenRouter), 4.3.
 
 2026-12-06: 4.2-ui landed (a5c045f, Opus high): `src/pane.tsx` draws layout B (status line, tabs, every state) from a `PaneModel` with one `PaneHandlers` callback per button, view state in `$.state`, cut to 24 rows; 106 tests pass. A "missed" activity line at 60 columns shortens its reason and keeps "Nothing was blocked." Next: 4.2-fn (OpenRouter) wires the data and actions and removes `pane-basic.tsx`.
+
+2026-12-06: 4.2-fn landed (9dab678, 1df8b80): `src/pane-actions.ts` builds the pane model from the store, settings, key state and events, and wires every button (Save with an in-flight guard, Edit, Save as hard, Replace, Keep both, Keep old, Dismiss, Change scope, Make hard, the Rules tab's Edit, Make hard or soft and Retire); `pane-basic.tsx` removed; the model never holds the key. Built on OpenRouter, handed off; the main thread fixed the view state's atom reads (the engine's state scan needs literal atom names) and Replace on a clash retiring its rule. 123 tests pass, validate passes. Rule-tab changes log no event (Q14). Next: 4.3, screenshots of every pane state on one review page.
 
 ## Feedback
 
