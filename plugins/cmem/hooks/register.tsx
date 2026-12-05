@@ -284,6 +284,14 @@ function redrawPane($: EngineInterface): void {
 }
 
 /** The last folder of the session's path, as the pane's project name. */
+/** The one line `/cmem-only` answers with no args or a wrong one. */
+const CMEM_ONLY_USAGE = 'usage: /cmem-only on | off | keep | status | restore <timestamp>'
+
+/** Runs `scripts/cmem-only.mjs` with these args, as `/cmem-only` and the pane's CMem-only line do. */
+function runCmemOnlyScript($: EngineInterface, args: string[]) {
+  return $.process.run(['node', `${$.plugin.root}/scripts/cmem-only.mjs`, ...args], { timeoutMs: 60_000 })
+}
+
 function projectNameOf(cwd: string | undefined): string | undefined {
   if (cwd === undefined) return undefined
   const parts = cwd.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
@@ -413,12 +421,15 @@ export const register: Register = on => {
       ...(await readPaneState($)),
       // Migrated or differs: notes are only read; a differs gets one clash offer.
       notes: { fs, root, store, now: () => new Date(), log: event => appendEvent($, root, event).catch(() => {}) },
+      cmemOnlyFile: { fs, root },
     })
     const handlers = paneHandlers($, {
       store,
       log: event => appendEvent($, root, event),
       recentCalls: () => sessionCalls,
       ...(project === undefined ? {} : { project }),
+      // The CMem-only line runs the same script `/cmem-only` runs.
+      cmemOnly: { run: args => runCmemOnlyScript($, args), fs, root },
       // The first-run card's Review runs the same job `/cmem-review` runs.
       firstRun: {
         review: async (stage, flags) => {
@@ -470,6 +481,10 @@ export const register: Register = on => {
     await $.command.register({
       name: 'cmem-stats',
       description: 'Write the weekly stats report and open it in the browser',
+    })
+    await $.command.register({
+      name: 'cmem-only',
+      description: 'CMem-only mode: on, off, keep, status, or restore <timestamp>',
     })
 
     // The start-up review work runs in the background, through the one review
@@ -661,6 +676,26 @@ export const register: Register = on => {
       return { text: `CMem stats: ${path} (${tail})` }
     } catch (error) {
       return { text: `CMem stats failed: ${maskKeys(String((error as Error)?.message ?? error)).slice(0, 300)}` }
+    }
+  })
+
+  // CMem-only (step 7.1): only this command and the pane's Turn on run `on`.
+  on('command.run', { command: 'cmem-only' }, async ($, e) => {
+    const args = String((e as { args?: unknown }).args ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+    const [verb, ts, ...extra] = args
+    const plain = ['on', 'off', 'keep', 'status'].includes(verb ?? '') && ts === undefined
+    const restore = verb === 'restore' && ts !== undefined && /^[\w.-]+$/.test(ts) && extra.length === 0
+    if (!plain && !restore) return { text: CMEM_ONLY_USAGE }
+    try {
+      const result = await runCmemOnlyScript($, args)
+      redrawPane($)
+      const out = `${result.stdout}${result.exitCode !== 0 && result.stderr ? `\n${result.stderr}` : ''}`.trim()
+      return { text: maskKeys(out || `cmem-only exited ${result.exitCode}`).slice(0, 2000) }
+    } catch (error) {
+      return { text: `CMem-only failed: ${maskKeys(String((error as Error)?.message ?? error)).slice(0, 300)}` }
     }
   })
 

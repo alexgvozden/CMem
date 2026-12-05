@@ -148,6 +148,9 @@ test('on: the backup holds every note and MEMORY.md with matching hashes; only a
   expect(status).toContain(`backup: 2026-12-06T10-00-00-000Z at ${dir}`)
   expect(status).toContain('trial day: 1')
   expect(status).toContain('notes counted: 5 (5 in the backup)')
+  // The pane's Turn on question reads these two.
+  expect(status).toContain('projects counted: ')
+  expect(status).toContain('backups go to: ')
 })
 
 test('a copy that fails its read-back check stops on before the switch, with the file and reason', () => {

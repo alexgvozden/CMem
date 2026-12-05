@@ -1,7 +1,7 @@
 import type { Atom } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { renderPaneView } from '../src/pane'
+import { PANE_ROWS, renderPaneView } from '../src/pane'
 import type { PaneHandlers, PaneModel, PaneOffer, PaneRule, PaneViewStore } from '../src/pane'
 
 const VIEW = 'cmem-view'
@@ -48,6 +48,11 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onRemoveAllProven',
     'onReview',
     'onNotNow',
+    'onCmemOnlyAsk',
+    'onCmemOnlyOn',
+    'onCmemOnlyCancel',
+    'onCmemOnlyKeep',
+    'onCmemOnlyRestore',
   ]
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),
@@ -309,6 +314,79 @@ test('rules: filter, two groups, marks, the action row and the note tags', async
   expect(drawn).toContain('○  Use tabs in Go files   note removed 20 Dec ·[ Restore ]')
   expect(drawn).toContain('[ Remove all proven (1) ]')
   expect(drawn).toContain('Selected: [ Edit ][ Make hard ][ Retire ]')
+  await ui.unmount()
+})
+
+test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 7, trialDays: 7, kept: false } },
+    rules: RULES,
+    cmemOnly: { confirm: null, notice: null },
+  }
+  const { ui, calls, box } = await mountView($, on, model)
+  const drawn = await lines(ui)
+  show('cmem-only on', drawn)
+  expect(drawn[0]).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, day 7 of 7 · 6 yours · 4 this project')
+  expect(drawn).toContain('Trial ends today: open the stats, then Keep or Restore')
+  expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'cmem-only-restore' })
+  await ui.press({ plugin: OWNER, key: 'cmem-only-keep' })
+  expect(calls).toEqual([['onCmemOnlyRestore'], ['onCmemOnlyKeep']])
+
+  // After Restore: auto memory on, and the command that works outside the pane.
+  box.model = {
+    ...model,
+    status: { ...baseModel().status, cmemOnly: null },
+    cmemOnly: {
+      confirm: null,
+      notice: {
+        text: 'Auto memory is back on in new sessions. The same from a terminal:',
+        command: 'node ~/.claude/cmem/backup/20261130-090000/restore.mjs off',
+      },
+    },
+  }
+  await ui.redraw()
+  const after = await lines(ui)
+  expect(after[0]).toBe('CMem · key set · classifier on · auto memory on · 6 yours · 4 this project')
+  expect(after).toContain('node ~/.claude/cmem/backup/20261130-090000/restore.mjs off')
+  expect(after).toContain('[ Turn on CMem-only ]')
+  await ui.unmount()
+})
+
+test('cmem-only confirm: counts, folder and new sessions, then Turn on or Cancel', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    status: { ...baseModel().status, cmemOnly: null },
+    rules: RULES,
+    cmemOnly: { confirm: { notes: 12, projects: 3, folder: '~/.claude/cmem/backup' }, notice: null },
+  }
+  const { ui, calls } = await mountView($, on, model)
+  const drawn = await lines(ui)
+  show('cmem-only confirm', drawn)
+  expect(drawn).toContain(
+    'Back up 12 notes from 3 projects to ~/.claude/cmem/backup. Applies to new sessions. [ Turn on ][ Cancel ]',
+  )
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'cmem-only-on' })
+  await ui.press({ plugin: OWNER, key: 'cmem-only-cancel' })
+  expect(calls).toEqual([['onCmemOnlyOn'], ['onCmemOnlyCancel']])
+  await ui.unmount()
+})
+
+test('cmem-only failed: the reason shows under the notices on every tab', async ($, on) => {
+  const failed = "CMem-only failed: projects/p1/memory/a.md: the copy's SHA-256 does not match the original; nothing was switched"
+  const model: PaneModel = {
+    ...baseModel(),
+    status: { ...baseModel().status, cmemOnly: null },
+    offers: [NEW_OFFER],
+    cmemOnly: { confirm: null, notice: { text: failed } },
+  }
+  const { ui } = await mountView($, on, model)
+  const drawn = await lines(ui)
+  show('cmem-only failed', drawn)
+  expect(drawn[2]).toBe(failed)
   await ui.unmount()
 })
 

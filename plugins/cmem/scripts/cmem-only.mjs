@@ -391,8 +391,11 @@ export function cmemOnlyStatus(opts = {}) {
   const io = ioOf(opts)
   const paths = cmemOnlyPaths({ ...opts, io })
   const state = readJsonOrNull(io, paths.state)
-  const notes = memoryFiles(io, paths).length
-  if (!state) return { code: 0, lines: ['CMem-only: off (never turned on)', `notes counted: ${notes}`] }
+  const files = memoryFiles(io, paths)
+  const notes = files.length
+  // The pane's Turn on shows these two lines before it asks.
+  const counted = [`projects counted: ${new Set(files.map((f) => f.key)).size}`, `backups go to: ${paths.backups}`]
+  if (!state) return { code: 0, lines: ['CMem-only: off (never turned on)', `notes counted: ${notes}`, ...counted] }
   const lines = [`CMem-only: ${state.state}${state.outcome ? ` (outcome ${state.outcome})` : ''}`]
   if (state.backup) lines.push(`backup: ${state.backup} at ${io.path.join(paths.backups, state.backup)}`)
   if (state.state === 'on' && state.started) {
@@ -402,6 +405,7 @@ export function cmemOnlyStatus(opts = {}) {
   const manifestPath = state.backup ? io.path.join(paths.backups, state.backup, 'manifest.json') : null
   const manifest = manifestPath && io.exists(manifestPath) ? readJsonOrNull(io, manifestPath) : null
   lines.push(`notes counted: ${notes}${manifest && Array.isArray(manifest.files) ? ` (${manifest.files.length} in the backup)` : ''}`)
+  lines.push(...counted)
   return { code: 0, lines }
 }
 

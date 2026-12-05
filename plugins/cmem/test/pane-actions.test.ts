@@ -806,3 +806,121 @@ test('12: Review runs batch 0 in order, classify limited to 25, then asks for th
   expect(calls[0]?.limit).toBeUndefined()
   expect((await readPaneState(engine)).firstRun).toEqual({ notes: 5, projects: 2 })
 })
+
+// CMem-only (step 7.1): the script runs only through the injected runner.
+
+const ONLY_PATH = `${ROOT}/cmem-only.json`
+
+/** A runner that records its args and answers with what `answer` gives. */
+function fakeRunner(answer: (args: string[]) => { exitCode: number; stdout: string; stderr?: string }) {
+  const calls: string[][] = []
+  return { calls, run: async (args: string[]) => (calls.push(args), answer(args)) }
+}
+
+async function onlyModel(fs: FileSystem, over: Record<string, unknown> = {}) {
+  return buildPaneModel({
+    store: lists([], []),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    cmemOnlyFile: { fs, root: ROOT },
+    ...over,
+  })
+}
+
+test('13: the CMem-only status part: auto memory on, on since its day, day 7, a bad file', async () => {
+  const fs = memFs(new Map())
+  expect((await onlyModel(fs)).status.cmemOnly).toBeNull()
+
+  await fs.write(ONLY_PATH, JSON.stringify({ state: 'on', backup: 't1', started: '2026-12-06T09:00:00', outcome: null }))
+  expect((await onlyModel(fs)).status.cmemOnly).toEqual({ since: '6 Dec', day: 1, trialDays: 7, kept: false })
+
+  await fs.write(ONLY_PATH, JSON.stringify({ state: 'on', backup: 't1', started: '2026-11-30T23:50:00', outcome: null }))
+  expect((await onlyModel(fs)).status.cmemOnly).toEqual({ since: '30 Nov', day: 7, trialDays: 7, kept: false })
+
+  await fs.write(ONLY_PATH, JSON.stringify({ state: 'off', backup: 't1', started: '2026-11-30T09:00:00', outcome: 'restored' }))
+  expect((await onlyModel(fs)).status.cmemOnly).toBeNull()
+
+  await fs.write(ONLY_PATH, '{ not json')
+  expect((await onlyModel(fs)).status.cmemOnly).toBeNull()
+
+  // Without the file's deps the pane has no CMem-only part or line.
+  const without = await buildPaneModel({ store: lists([], []), settings: SETTINGS, key: NOT_SET, events: [], now: NOW })
+  expect(without.status.cmemOnly).toBeUndefined()
+  expect(without.cmemOnly).toBeUndefined()
+})
+
+test('14: Turn on CMem-only asks with the counts, then Turn on runs the script with on', async () => {
+  const fs = memFs(new Map())
+  const { engine, toasts } = fakeEngine()
+  const runner = fakeRunner(args =>
+    args[0] === 'status'
+      ? {
+          exitCode: 0,
+          stdout: `CMem-only: off (never turned on)\nnotes counted: 12\nprojects counted: 3\nbackups go to: ${ROOT}/backup\n`,
+        }
+      : { exitCode: 0, stdout: 'Backed up 12 files from 3 projects\n' },
+  )
+  const handlers = paneHandlers(engine, { store: lists([], []), log: async () => {}, cmemOnly: { run: runner.run, fs, root: ROOT } })
+
+  await handlers.onCmemOnlyAsk()
+  const asked = await readPaneState(engine)
+  expect(asked.cmemOnlyAsk).toEqual({ notes: 12, projects: 3, folder: `${ROOT}/backup` })
+  expect((await onlyModel(fs, asked)).cmemOnly?.confirm).toEqual({ notes: 12, projects: 3, folder: `${ROOT}/backup` })
+  expect(runner.calls).toEqual([['status']])
+
+  await handlers.onCmemOnlyOn()
+  expect(runner.calls).toEqual([['status'], ['on']])
+  expect((await readPaneState(engine)).cmemOnlyAsk).toBeNull()
+  expect(toasts).toContain('CMem-only is on. It applies to new sessions.')
+
+  // Cancel closes the question and runs nothing.
+  await handlers.onCmemOnlyAsk()
+  await handlers.onCmemOnlyCancel()
+  expect((await readPaneState(engine)).cmemOnlyAsk).toBeNull()
+  expect(runner.calls).toEqual([['status'], ['on'], ['status']])
+})
+
+test('15: a failed on shows the file and reason until the next try', async () => {
+  const fs = memFs(new Map())
+  const { engine } = fakeEngine()
+  let fail = true
+  const runner = fakeRunner(() =>
+    fail
+      ? {
+          exitCode: 1,
+          stdout: "Backing up...\nCMem-only failed: projects/p1/memory/a.md: the copy's SHA-256 does not match the original. Nothing was switched.\n",
+        }
+      : { exitCode: 0, stdout: 'ok\n' },
+  )
+  const handlers = paneHandlers(engine, { store: lists([], []), log: async () => {}, cmemOnly: { run: runner.run, fs, root: ROOT } })
+
+  await handlers.onCmemOnlyOn()
+  const failed = 'CMem-only failed: projects/p1/memory/a.md: the copy\'s SHA-256 does not match the original; nothing was switched'
+  expect((await readPaneState(engine)).cmemOnlyNotice).toEqual({ text: failed })
+  expect((await onlyModel(fs, await readPaneState(engine))).cmemOnly?.notice).toEqual({ text: failed })
+
+  fail = false
+  await handlers.onCmemOnlyOn()
+  expect((await readPaneState(engine)).cmemOnlyNotice).toBeNull()
+})
+
+test('16: Restore runs off and shows the command that works outside the pane', async () => {
+  const fs = memFs(new Map())
+  await fs.write(ONLY_PATH, JSON.stringify({ state: 'on', backup: '20261206-090000', started: '2026-12-06T09:00:00', outcome: null }))
+  const { engine } = fakeEngine()
+  const runner = fakeRunner(() => ({ exitCode: 0, stdout: 'Restored 12 files\n' }))
+  const handlers = paneHandlers(engine, { store: lists([], []), log: async () => {}, cmemOnly: { run: runner.run, fs, root: ROOT } })
+
+  await handlers.onCmemOnlyRestore()
+
+  expect(runner.calls).toEqual([['off']])
+  expect((await readPaneState(engine)).cmemOnlyNotice).toEqual({
+    text: 'Auto memory is back on in new sessions. The same from a terminal:',
+    command: `node ${ROOT}/backup/20261206-090000/restore.mjs off`,
+  })
+
+  await handlers.onCmemOnlyKeep()
+  expect(runner.calls).toEqual([['off'], ['keep']])
+})

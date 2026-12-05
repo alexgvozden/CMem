@@ -47,6 +47,18 @@ export type PaneStatus = {
   lastError: { text: string; time: string } | null
   /** The command that sets the key, shown when it is not set. */
   keyCommand?: string
+  /** CMem-only while it is on; `null` when auto memory is on; absent, no part is drawn. */
+  cmemOnly?: CmemOnlyStatus | null
+}
+
+/** CMem-only while it is on: since when (`6 Dec`), the trial day, and whether it was kept. */
+export type CmemOnlyStatus = { since: string; day: number; trialDays: number; kept: boolean }
+
+/** The pane's CMem-only line: the open Turn on question, and a failure or the restore command. */
+export type PaneCmemOnly = {
+  confirm: { notes: number; projects: number; folder: string } | null
+  /** Shown under the notices until the next try; `command` on a line of its own. */
+  notice: { text: string; command?: string } | null
 }
 
 /** Make hard's dry match: how many of the last calls the rule would refuse. */
@@ -104,6 +116,8 @@ export type PaneModel = {
   /** Newest first. */
   activity: PaneActivity[]
   firstRun: FirstRunOffer | null
+  /** The CMem-only line on the Rules tab; absent, it is not drawn. */
+  cmemOnly?: PaneCmemOnly
 }
 
 export type DismissReason = 'not_rule' | 'not_now'
@@ -151,6 +165,16 @@ export type PaneHandlers = {
   onReview: () => Act
   /** First run: Not now. */
   onNotNow: () => Act
+  /** CMem-only: Turn on CMem-only, which asks first. */
+  onCmemOnlyAsk: () => Act
+  /** CMem-only: the question's Turn on. */
+  onCmemOnlyOn: () => Act
+  /** CMem-only: the question's Cancel. */
+  onCmemOnlyCancel: () => Act
+  /** CMem-only: Keep, which ends the trial and keeps it on. */
+  onCmemOnlyKeep: () => Act
+  /** CMem-only: Restore, which turns auto memory back on. */
+  onCmemOnlyRestore: () => Act
 }
 
 export type PaneTab = 'offers' | 'rules' | 'activity'
@@ -229,8 +253,35 @@ function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean 
     else parts.push({ text: `classifier ${status.classifier}` })
   }
   if (status.review) parts.push({ text: `review ${status.review.done} of ${status.review.total}` })
+  const only = status.cmemOnly
+  if (only === null) parts.push({ text: 'auto memory on' })
+  else if (only !== undefined) {
+    parts.push({
+      text: only.kept
+        ? `CMem-only: on since ${only.since}, kept`
+        : `CMem-only: on since ${only.since}, day ${only.day} of ${only.trialDays}`,
+      alert: trialEnds(only),
+    })
+  }
   parts.push({ text: `${status.yours} yours` }, { text: `${status.thisProject} this project` })
   return parts
+}
+
+/** The trial's last day or later, while it was not kept. */
+function trialEnds(only: CmemOnlyStatus | null | undefined): boolean {
+  return only != null && !only.kept && only.day >= only.trialDays
+}
+
+/** The CMem-only lines under the notices: the trial's end, a failure, the restore command. */
+function cmemOnlyLines(model: PaneModel): NoticeLine[] {
+  const lines: NoticeLine[] = []
+  if (trialEnds(model.status.cmemOnly)) lines.push({ text: 'Trial ends today: open the stats, then Keep or Restore' })
+  const notice = model.cmemOnly?.notice
+  if (notice) {
+    lines.push({ text: shown(notice.text), dim: notice.command !== undefined })
+    if (notice.command !== undefined) lines.push({ text: shown(notice.command) })
+  }
+  return lines
 }
 
 /** The line a notice block shows: the first plain, the rest dim. */
@@ -376,7 +427,7 @@ export async function renderPaneView(
   used += 1
 
   // A notice block under the tabs on every tab: no key, or the last error.
-  const notice = noticeLines(status)
+  const notice = [...noticeLines(status), ...cmemOnlyLines(model)]
   notice.forEach((line, index) => {
     body.push(
       <Text key={`notice-${index}`} dimColor={line.dim === true}>
@@ -741,7 +792,57 @@ export async function renderPaneView(
     used += 1
   }
 
+  /** One row: Turn on, its question, or Keep and Restore while it is on. */
+  function drawCmemOnly(): void {
+    const only = model.cmemOnly
+    if (only === undefined) return
+    const on = status.cmemOnly != null
+    const confirm = on ? null : only.confirm
+    let words = ''
+    if (confirm) {
+      words =
+        `Back up ${plural(confirm.notes, 'note')} from ${plural(confirm.projects, 'project')} ` +
+        `to ${confirm.folder}. Applies to new sessions. `
+      body.push(
+        <Box key="cmem-only-row" flexDirection="row">
+          <Text>{`${shown(words)} `}</Text>
+          <Button key="cmem-only-on" variant="primary" onPress={() => handlers.onCmemOnlyOn()}>
+            Turn on
+          </Button>
+          <Button key="cmem-only-cancel" onPress={() => handlers.onCmemOnlyCancel()}>
+            Cancel
+          </Button>
+        </Box>,
+      )
+    } else if (on) {
+      words = 'CMem-only: '
+      body.push(
+        <Box key="cmem-only-row" flexDirection="row">
+          <Text dimColor>{`${shown(words)} `}</Text>
+          {status.cmemOnly?.kept ? null : (
+            <Button key="cmem-only-keep" onPress={() => handlers.onCmemOnlyKeep()}>
+              Keep
+            </Button>
+          )}
+          <Button key="cmem-only-restore" onPress={() => handlers.onCmemOnlyRestore()}>
+            Restore
+          </Button>
+        </Box>,
+      )
+    } else {
+      body.push(
+        <Box key="cmem-only-row" flexDirection="row">
+          <Button key="cmem-only-ask" onPress={() => handlers.onCmemOnlyAsk()}>
+            Turn on CMem-only
+          </Button>
+        </Box>,
+      )
+    }
+    used += rowsOf(`${words}[ Turn on ] [ Cancel ]`)
+  }
+
   function drawRules(): void {
+    drawCmemOnly()
     if (rules.length === 0) {
       body.push(
         <Text key="rules-empty">No rules yet.</Text>,

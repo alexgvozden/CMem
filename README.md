@@ -68,6 +68,7 @@ Without a key, CMem does not listen for new rules. Rules you have already saved 
 | `/cmem-status` | Shows whether CMem loaded, where your rules are kept, and whether your key is set. |
 | `/cmem-review <stage>` | Reviews your auto-memory notes in stages. See [Your auto-memory notes](#your-auto-memory-notes). |
 | `/cmem-stats` | Writes a weekly report and opens it in your browser. |
+| `/cmem-only on \| off \| keep \| status` | Turns CMem-only mode on or off. See [CMem-only mode](#cmem-only-mode). |
 
 ### `/cmem-stats`
 
@@ -188,6 +189,30 @@ A clash offer shows a note and a rule that disagree, with the note's path. You c
 When two notes disagree and no rule is involved, the only choice is **Keep both**. You can then edit the notes yourself.
 
 Once you have run `/cmem-review clash`, CMem runs the clash check again at the start of a session when a note or a rule has changed.
+
+## CMem-only mode
+
+In CMem-only mode, CMem's rules take the place of Claude's auto memory. While it is on, Claude writes no new auto-memory notes. Your old notes stay where they are, and a copy is kept.
+
+CMem never turns this on by itself. Only you do, with `/cmem-only on` or **Turn on CMem-only** on the pane's Rules tab. The pane first shows how many notes and projects it will back up, and where. The change applies to new sessions.
+
+### The one-week trial
+
+The pane's status line shows `CMem-only: on since <date>, day N of 7`. On day 7 it says the trial ends today. To decide:
+
+1. Run `/cmem-stats` and look at the report.
+2. Run `/cmem-only keep` to keep it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** and **Restore** buttons do the same.
+
+`/cmem-only status` shows where things stand.
+
+### The backup and how to restore
+
+Before it switches anything, CMem copies your auto-memory notes and your settings to `~/.claude/cmem/backup/<timestamp>/` and checks each copy. If a copy does not match, nothing is switched, and the pane names the file and the reason.
+
+To turn auto memory back on:
+
+- `/cmem-only off`, or **Restore** in the pane;
+- or, in a terminal, `node ~/.claude/cmem/backup/<timestamp>/restore.mjs off`. This works even when CMem is uninstalled.
 
 ## Turn the classifier off, or try shadow mode
 

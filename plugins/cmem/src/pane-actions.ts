@@ -15,7 +15,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
+import { maskKeys } from './key'
 import type { KeyState } from './key'
+import type { RunResult } from './mod-fs'
 import { checkNotes, shownNotePath } from './note-check'
 import type { NoteCheckDeps, NoteCheckState } from './note-check'
 import {
@@ -32,9 +34,11 @@ import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
 import type {
   ClassifierState,
+  CmemOnlyStatus,
   DismissReason,
   FirstRunOffer,
   PaneActivity,
+  PaneCmemOnly,
   PaneHandlers,
   PaneHardPreview,
   PaneModel,
@@ -70,6 +74,54 @@ const hardPreviews = atom({ plugin: 'cmem', key: 'hardPreviews' } as const, {} a
 /** The first-run offer the session start or a review press left for the pane. */
 const firstRunOffer = atom({ plugin: 'cmem', key: 'firstRunOffer' } as const, null as FirstRunOffer | null)
 
+/** CMem-only's Turn on question, open until Turn on or Cancel. */
+const cmemOnlyAsk = atom({ plugin: 'cmem', key: 'cmemOnlyAsk' } as const, null as PaneCmemOnly['confirm'])
+
+/** CMem-only's failure or restore command, shown until the next try. */
+const cmemOnlyNotice = atom({ plugin: 'cmem', key: 'cmemOnlyNotice' } as const, null as PaneCmemOnly['notice'])
+
+/** The trial's length in days (Q11: one week). */
+export const TRIAL_DAYS = 7
+
+/** What `<root>/cmem-only.json` holds, as `scripts/cmem-only.mjs` writes it. */
+export type CmemOnlyFile = {
+  state: 'on' | 'off'
+  backup?: string
+  started?: string
+  outcome?: 'kept' | 'restored' | null
+}
+
+/** Reads `<root>/cmem-only.json`; a missing or bad file gives null (auto memory on). */
+export async function readCmemOnly(fs: Pick<FileSystem, 'read' | 'exists'>, root: string): Promise<CmemOnlyFile | null> {
+  try {
+    const path = `${root}/cmem-only.json`
+    if (!(await fs.exists(path))) return null
+    const parsed = JSON.parse(await fs.read(path)) as unknown
+    if (parsed === null || typeof parsed !== 'object') return null
+    const file = parsed as CmemOnlyFile
+    return file.state === 'on' || file.state === 'off' ? file : null
+  } catch {
+    return null
+  }
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** The status line's CMem-only part: null unless it is on; day 1 is the start day, in local days. */
+export function cmemOnlyStatus(file: CmemOnlyFile | null, now: Date): CmemOnlyStatus | null {
+  if (file?.state !== 'on') return null
+  const started = new Date(file.started ?? '')
+  if (Number.isNaN(started.getTime())) return { since: '?', day: 1, trialDays: TRIAL_DAYS, kept: file.outcome === 'kept' }
+  const dayOf = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  const day = Math.max(1, Math.round((dayOf(now) - dayOf(started)) / 86_400_000) + 1)
+  return {
+    since: `${started.getDate()} ${MONTHS[started.getMonth()]}`,
+    day,
+    trialDays: TRIAL_DAYS,
+    kept: file.outcome === 'kept',
+  }
+}
+
 /** The notes the first-run offer counts: those the review has not classified yet. */
 export function remainingNotes(items: { stage: Stage; dir: string }[]): FirstRunOffer | null {
   const left = items.filter(item => item.stage !== 'classify' && item.stage !== 'offers')
@@ -101,11 +153,15 @@ export async function readPaneState(
   scopeOverrides: Record<string, RuleScope>
   hardPreviews: Record<string, PaneHardPreview>
   firstRun: FirstRunOffer | null
+  cmemOnlyAsk: PaneCmemOnly['confirm']
+  cmemOnlyNotice: PaneCmemOnly['notice']
 }> {
   return {
     scopeOverrides: (await read($, scopes)) ?? {},
     hardPreviews: (await read($, hardPreviews)) ?? {},
     firstRun: (await read($, firstRunOffer)) ?? null,
+    cmemOnlyAsk: (await read($, cmemOnlyAsk)) ?? null,
+    cmemOnlyNotice: (await read($, cmemOnlyNotice)) ?? null,
   }
 }
 
@@ -144,6 +200,12 @@ export type PaneModelDeps = {
   firstRun?: FirstRunOffer | null
   /** Where the review keeps its notes' drafts, for migrated or differs (step 5.3). */
   notes?: NoteCheckDeps
+  /** Where `cmem-only.json` is read from; without it the pane has no CMem-only line. */
+  cmemOnlyFile?: { fs: Pick<FileSystem, 'read' | 'exists'>; root: string }
+  /** CMem-only's open Turn on question, from `readPaneState`. */
+  cmemOnlyAsk?: PaneCmemOnly['confirm']
+  /** CMem-only's failure or restore command, from `readPaneState`. */
+  cmemOnlyNotice?: PaneCmemOnly['notice']
 }
 
 function pad2(n: number): string {
@@ -348,7 +410,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     }
   }
 
-  return {
+  const model: PaneModel = {
     status: {
       keySet: deps.key.status === 'set',
       classifier,
@@ -364,6 +426,12 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     activity,
     firstRun: deps.firstRun ?? null,
   }
+  if (deps.cmemOnlyFile !== undefined) {
+    const file = await readCmemOnly(deps.cmemOnlyFile.fs, deps.cmemOnlyFile.root)
+    model.status.cmemOnly = cmemOnlyStatus(file, deps.now)
+    model.cmemOnly = { confirm: deps.cmemOnlyAsk ?? null, notice: deps.cmemOnlyNotice ?? null }
+  }
+  return model
 }
 
 function cut(text: string, max = 80): string {
@@ -424,6 +492,25 @@ export type PaneActionDeps = {
   recentCalls?: () => ToolCall[]
   /** When set, the first-run card's Review and Not now act; without it they do nothing. */
   firstRun?: FirstRunDeps
+  /** When set, the CMem-only line's buttons act; without it they do nothing. */
+  cmemOnly?: CmemOnlyDeps
+}
+
+/** The CMem-only line's script runner, and where `cmem-only.json` is read from. */
+export type CmemOnlyDeps = {
+  /** Runs `scripts/cmem-only.mjs` with these args; a test hands in a fake. */
+  run: (args: string[]) => Promise<RunResult>
+  fs: Pick<FileSystem, 'read' | 'exists'>
+  /** The store root, `<home>/.claude/cmem`. */
+  root: string
+}
+
+/** The script's failure line in the pane's words: `CMem-only failed: <file and reason>; nothing was switched`. */
+export function cmemOnlyFailure(result: RunResult): string {
+  const lines = `${result.stdout}\n${result.stderr ?? ''}`.split(/\r?\n/).map(line => line.trim())
+  const line = lines.find(l => l.startsWith('CMem-only failed:')) ?? lines.find(l => l.length > 0) ?? ''
+  const reason = maskKeys(line.replace(/^CMem-only failed:\s*/, '').replace(/\.?\s*Nothing was (switched|changed)\.?$/, ''))
+  return `CMem-only failed: ${cut(reason || `exit ${result.exitCode}`, 200)}; nothing was switched`
 }
 
 /** How many notes the first press of Review classifies before it pauses for approval. */
@@ -769,6 +856,72 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await redraw()
   }
 
+  /** Turn on CMem-only: asks the script what a backup would hold, then opens the question. */
+  const askCmemOnly = async (): Promise<void> => {
+    const dep = deps.cmemOnly
+    if (dep === undefined) return
+    const result = await dep.run(['status'])
+    const find = (label: string) => new RegExp(`^${label}: (.+)$`, 'm').exec(result.stdout)?.[1]?.trim()
+    const notes = Number.parseInt(find('notes counted') ?? '', 10)
+    const projects = Number.parseInt(find('projects counted') ?? '', 10)
+    const folder = find('backups go to')
+    if (result.exitCode !== 0 || Number.isNaN(notes) || Number.isNaN(projects) || folder === undefined) {
+      await toast('CMem could not count the notes to back up; please try again.')
+      return
+    }
+    await update($, cmemOnlyAsk, () => ({ notes, projects, folder }))
+    await redraw()
+  }
+
+  /** The question's Turn on: runs `on`; a failure stays in the pane until the next try. */
+  const turnOnCmemOnly = async (): Promise<void> => {
+    const dep = deps.cmemOnly
+    if (dep === undefined) return
+    const result = await dep.run(['on'])
+    await update($, cmemOnlyAsk, () => null)
+    if (result.exitCode !== 0) {
+      await update($, cmemOnlyNotice, () => ({ text: cmemOnlyFailure(result) }))
+    } else {
+      await update($, cmemOnlyNotice, () => null)
+      await toast('CMem-only is on. It applies to new sessions.')
+    }
+    await redraw()
+  }
+
+  const cancelCmemOnly = async (): Promise<void> => {
+    await update($, cmemOnlyAsk, () => null)
+    await redraw()
+  }
+
+  /** Keep: ends the trial and keeps CMem-only on. */
+  const keepCmemOnly = async (): Promise<void> => {
+    const dep = deps.cmemOnly
+    if (dep === undefined) return
+    const result = await dep.run(['keep'])
+    if (result.exitCode !== 0) {
+      await toast(cut(maskKeys(result.stdout.trim().split(/\r?\n/)[0] || 'CMem-only could not be kept.'), 200))
+      return
+    }
+    await update($, cmemOnlyNotice, () => null)
+    await toast('CMem-only kept. Auto memory stays off.')
+    await redraw()
+  }
+
+  /** Restore: runs `off`, then shows the command that does the same outside the pane. */
+  const restoreCmemOnly = async (): Promise<void> => {
+    const dep = deps.cmemOnly
+    if (dep === undefined) return
+    const backup = (await readCmemOnly(dep.fs, dep.root))?.backup
+    const result = await dep.run(['off'])
+    const command = backup ? `node ${dep.root}/backup/${backup}/restore.mjs off` : undefined
+    const text =
+      result.exitCode === 0
+        ? 'Auto memory is back on in new sessions. The same from a terminal:'
+        : `CMem-only could not restore: ${cut(maskKeys(result.stdout.trim().split(/\r?\n/)[0] || `exit ${result.exitCode}`), 200)}`
+    await update($, cmemOnlyNotice, () => (command === undefined ? { text } : { text, command }))
+    await redraw()
+  }
+
   return {
     onSave: id => guarded($, () => oneAtATime(id, () => save(id))),
     onEdit: (id, text) => guarded($, () => oneAtATime(id, () => save(id, { text }))),
@@ -801,5 +954,10 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onRemoveAllProven: () => guarded($, noop),
     onReview: () => guarded($, reviewFirstRun),
     onNotNow: () => guarded($, declineFirstRun),
+    onCmemOnlyAsk: () => guarded($, askCmemOnly),
+    onCmemOnlyOn: () => guarded($, turnOnCmemOnly),
+    onCmemOnlyCancel: () => guarded($, cancelCmemOnly),
+    onCmemOnlyKeep: () => guarded($, keepCmemOnly),
+    onCmemOnlyRestore: () => guarded($, restoreCmemOnly),
   }
 }

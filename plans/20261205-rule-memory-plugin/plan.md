@@ -680,7 +680,7 @@ This sits after Phase 6 rather than right after steps 5.1 and 5.2, because the t
   - `/cmem-only status` prints the state, the backup's timestamp and path, the trial day, and the notes counted.
   - The README section says what CMem-only does, that Claude writes no new auto-memory notes during it, where the backup is, and the restore commands, including the one that works with CMem uninstalled.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06 (real-machine round trip by the main thread)
 
 ## Phase 8: Remove migrated notes when the user chooses
 

@@ -102,6 +102,10 @@ declare module 'claude-code' {
       paneEdit: { kind: 'offer' | 'clash' | 'rule'; id: string } | null
       /** The first-run card's counts: notes still to review and their projects, or null. */
       firstRunOffer: { notes: number; projects: number } | null
+      /** The CMem-only confirmation's counts and backup folder, or null when closed. */
+      cmemOnlyAsk: { notes: number; projects: number; folder: string } | null
+      /** The CMem-only notice: a failure, or the restore line with its command, or null. */
+      cmemOnlyNotice: { text: string; command?: string } | null
     }
   }
 }
