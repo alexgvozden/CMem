@@ -470,7 +470,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
   - Each injected rule's count goes up and a `rule_injected` event is written.
   - No block is added when nothing matches.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 3.3 Hard rules refuse the tool call
 

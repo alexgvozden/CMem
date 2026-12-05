@@ -4,14 +4,16 @@ import type { CaptureEvent, CMemSettings } from '../src/capture'
 import { capturePrompt, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
+import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
+import { matchPrompt } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
 import { PANE_ID, PANE_TITLE, renderPane } from '../src/pane-basic'
 import { projectKey, storeRoot } from '../src/paths'
 import { openStore } from '../src/store'
-import type { FileSystem, Store } from '../src/store'
-import type { CMemStatus } from '../types'
+import type { FileSystem, RuleQuery, Store } from '../src/store'
+import type { CMemStatus, Rule } from '../types'
 
 /** The store folder, shown as `~/.claude/cmem/` until the real home path is known. */
 const STORE = '.claude/cmem/'
@@ -218,6 +220,35 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
   )
 }
 
+/** The store query for a rule: the user file, or its project's file. */
+function queryFor(rule: Rule): RuleQuery {
+  if (rule.scope === 'project' && rule.project !== undefined) return { scope: 'project', project: rule.project }
+  return { scope: 'user' }
+}
+
+/**
+ * Runs after the prompt has entered: each injected rule's count goes up, and
+ * one event names the ids. A failure logs one error event and changes nothing
+ * else; it never reaches the prompt.
+ */
+async function recordInjection($: EngineInterface, root: string, rules: Rule[]): Promise<void> {
+  try {
+    const store = await storeFor(root, fsOf($))
+    const now = new Date().toISOString()
+    for (const rule of rules) {
+      const stats = { ...rule.stats, injected: rule.stats.injected + 1, lastFired: now }
+      await store.updateRule(queryFor(rule), rule.id, { stats })
+    }
+    await appendEvent($, root, { type: 'rule_injected', ruleIds: rules.map(rule => rule.id) })
+  } catch {
+    try {
+      await appendEvent($, root, { type: 'inject_error', reason: 'stats_failed' })
+    } catch {
+      // Never throw into the prompt's path.
+    }
+  }
+}
+
 export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {
     homePath ??= await resolveHome($)
@@ -249,8 +280,54 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    const input = e as typeof e & { command?: string; context?: readonly string[] }
+    // A slash command carries no prompt of its own to match.
+    if (input.command) return next(e)
+
+    // The soft rules are found before the prompt enters, so they can ride down
+    // with it; a failure here lets the prompt through untouched.
+    let entered: typeof e = e
+    let injected: Rule[] = []
+    let root: string | undefined
+    try {
+      homePath ??= await resolveHome($)
+      root = cmemRoot()
+      if (root) {
+        const fs = fsOf($)
+        const project = await projectFor($, sessionCwd)
+        const store = await storeFor(root, fs)
+        const rules = [
+          ...(await store.listRules({ scope: 'user' })),
+          ...(project ? await store.listRules({ scope: 'project', project }) : []),
+        ]
+        const matched = matchPrompt(rules, input.text, project)
+        const built = buildRuleBlock(matched)
+        if (built) {
+          const byId = new Map(matched.map(rule => [rule.id, rule]))
+          injected = built.ruleIds.map(id => byId.get(id)).filter((rule): rule is Rule => rule !== undefined)
+          entered = { ...input, context: [...(input.context ?? []), built.block] } as typeof e
+        }
+      }
+    } catch {
+      const fallback = root ?? cmemRoot()
+      if (fallback) {
+        try {
+          appendEvent($, fallback, { type: 'inject_error', reason: 'inject_failed' }).catch(() => {})
+        } catch {
+          // Never throw into the prompt's path.
+        }
+      }
+      entered = e
+      injected = []
+    }
+
     // The prompt enters first; the listener never holds it back.
-    const result = await next(e)
+    const result = await next(entered)
+
+    if (injected.length > 0 && root !== undefined) {
+      void recordInjection($, root, injected).catch(() => {})
+    }
+
     void runCapture($, { text: e.text, isMeta: e.isMeta }).catch(error => {
       const root = cmemRoot()
       if (!root) return
