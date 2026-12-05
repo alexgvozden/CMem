@@ -4,7 +4,7 @@
  * prompt hook and step 3.3's tool hook share it, and its tests need no fakes.
  */
 
-import type { Rule } from '../types'
+import type { Rule, RuleWhen } from '../types'
 
 /** The tool call a rule is matched against. */
 export type ToolCall = {
@@ -13,7 +13,7 @@ export type ToolCall = {
   input?: string | Record<string, unknown>
 }
 
-/** A rule whose `when.match` is not a valid regular expression. */
+/** A rule whose `when.match` is not a valid regular expression, or is unsafe (`isUnsafePattern`). */
 export type MatchError = { rule: Rule; pattern: string }
 
 export type MatchOptions = {
@@ -59,10 +59,66 @@ function inScope(rule: Rule, projectKey: string | undefined): boolean {
   return rule.project !== undefined && rule.project === projectKey
 }
 
-/** True when `word` appears in `text` as a whole word, ignoring case. */
-function wordMatches(word: string, text: string): boolean {
-  const regex = compileRegex(`\\b${escapeRegex(word)}\\b`, 'i')
+/**
+ * True when `word` appears in `text` as a whole word, ignoring case. The edges
+ * are "no word character next to it" rather than `\b`, so a word that starts or
+ * ends with a symbol (`.env`, `C++`) still matches; a blank word never does.
+ */
+function wordMatches(word: unknown, text: string): boolean {
+  if (typeof word !== 'string') return false
+  const trimmed = word.trim()
+  if (trimmed === '') return false
+  const regex = compileRegex(`(?<!\\w)${escapeRegex(trimmed)}(?!\\w)`, 'i')
   return regex !== null && regex.test(text)
+}
+
+/**
+ * True when a pattern repeats a group that itself holds `*`, `+` or `{n,}`,
+ * such as `(a+)+` or `(\w*)*`: the shape that can backtrack for ever on a long
+ * command. Such a pattern is treated as invalid. Escapes and `[...]` classes
+ * are skipped; a group's own `(?:`, `(?=`, `(?<name>` prefix is not a quantifier.
+ */
+export function isUnsafePattern(pattern: string): boolean {
+  // One flag per open group: does it hold a quantifier? The first is the top level.
+  const groups: boolean[] = [false]
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]
+    if (char === '\\') {
+      i++
+      continue
+    }
+    if (char === '[') {
+      i++
+      while (i < pattern.length && pattern[i] !== ']') {
+        if (pattern[i] === '\\') i++
+        i++
+      }
+      continue
+    }
+    if (char === '(') {
+      groups.push(false)
+      const prefix = /^\?(?:<[=!]|<[^>]*>|[:=!])/.exec(pattern.slice(i + 1))
+      if (prefix) i += prefix[0].length
+      continue
+    }
+    if (char === ')') {
+      const inner = groups.length > 1 ? groups.pop() === true : false
+      const next = pattern[i + 1]
+      if (inner && (next === '*' || next === '+' || next === '{')) return true
+      if (inner) groups[groups.length - 1] = true
+      continue
+    }
+    if (char === '*' || char === '+' || char === '{') groups[groups.length - 1] = true
+  }
+  return false
+}
+
+/**
+ * True when a `when` names a tool or a non-empty pattern. A rule without one
+ * matches every tool call, so it must never be hard.
+ */
+export function hasToolCondition(when: RuleWhen | undefined): boolean {
+  return (when?.tools?.length ?? 0) > 0 || (typeof when?.match === 'string' && when.match.length > 0)
 }
 
 /** The text a `when.match` pattern is tested against: the command or the path. */
@@ -82,7 +138,7 @@ function toolMatches(rule: Rule, call: ToolCall, text: string | undefined, optio
   if (!when) return false
   if (when.tools && when.tools.length > 0 && !when.tools.includes(call.tool)) return false
   if (when.match !== undefined) {
-    const regex = compileRegex(when.match, '')
+    const regex = isUnsafePattern(when.match) ? null : compileRegex(when.match, '')
     if (regex === null) {
       reportInvalid(rule, when.match, options)
       return false

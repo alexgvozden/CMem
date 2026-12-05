@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { EVAL_SET } from './fixtures/eval-data'
-import { matchPrompt, matchTool } from '../src/match'
+import { isUnsafePattern, matchPrompt, matchTool } from '../src/match'
 import type { Rule, RuleScope, RuleWhen } from '../types'
 
 const PROJECT = 'shopfront'
@@ -117,4 +117,33 @@ test('an invalid regex makes no match, logs one error and does not throw', () =>
   expect(first).toEqual([])
   expect(matchTool(rules, { tool: 'Bash', input: 'npm test' }, PROJECT, { onError })).toEqual([])
   expect(errors).toEqual(['('])
+})
+
+test('a pattern that can backtrack for ever is treated as invalid, and a safe one is not', () => {
+  const rules = [makeRule({ id: 'redos', when: { tools: ['Bash'], match: '(a+)+$' } })]
+  const errors: string[] = []
+  const onError = (error: { pattern: string }) => errors.push(error.pattern)
+
+  expect(matchTool(rules, { tool: 'Bash', input: `${'a'.repeat(40)}!` }, PROJECT, { onError })).toEqual([])
+  expect(matchTool(rules, { tool: 'Bash', input: 'aaa' }, PROJECT, { onError })).toEqual([])
+  expect(errors).toEqual(['(a+)+$'])
+
+  expect(isUnsafePattern('(\\w*)*x')).toBe(true)
+  expect(isUnsafePattern('(?:a|b+){2,}')).toBe(true)
+  for (const when of Object.values(SAVED_WHEN)) expect(isUnsafePattern(when.match ?? '')).toBe(false)
+  expect(isUnsafePattern('\\b(pnpm|npm) (run )?test\\b')).toBe(false)
+  expect(isUnsafePattern('[(a+)]+')).toBe(false)
+})
+
+test('a word with symbol edges matches, and a blank word never does', () => {
+  const rules = [
+    makeRule({ id: 'env', when: { words: ['.env'] } }),
+    makeRule({ id: 'cpp', when: { words: ['C++'] } }),
+    makeRule({ id: 'blank', when: { words: ['', '  '] } }),
+    makeRule({ id: 'test', when: { words: ['test'] } }),
+  ]
+
+  expect(matchPrompt(rules, 'edit the .env file', PROJECT).map((rule) => rule.id)).toEqual(['env'])
+  expect(matchPrompt(rules, 'use C++ here', PROJECT).map((rule) => rule.id)).toEqual(['cpp'])
+  expect(matchPrompt(rules, 'attest the result', PROJECT)).toEqual([])
 })

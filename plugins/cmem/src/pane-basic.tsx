@@ -12,7 +12,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, RenderInput } from 'claude-code'
 
 import { maskKeys } from './key'
-import { matchTool } from './match'
+import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
 import { RuleNotFoundError } from './store'
 import type { AddRuleInput, Store } from './store'
@@ -51,11 +51,13 @@ function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope 
   return overrides[offer.id] ?? offer.draft.scope ?? 'user'
 }
 
-/** True when a draft could be made hard: not already hard, with tools or a pattern. */
+/**
+ * True when a draft could be made hard: not already hard, with tools or a
+ * non-empty pattern. A draft without one would refuse every tool call.
+ */
 function canBeHard(offer: Offer): boolean {
-  const when = offer.draft.when
-  if (offer.draft.hard === true || when === undefined) return false
-  return (when.tools?.length ?? 0) > 0 || typeof when.match === 'string'
+  if (offer.draft.hard === true) return false
+  return hasToolCondition(offer.draft.when)
 }
 
 /** The offer's draft as the active rule `matchTool` is run against. */

@@ -34,6 +34,18 @@ test('a soft rule with the same when never refuses a call', () => {
   expect(guardCall([rule({ hard: false })], { tool: 'Bash', input: { command: 'npm test' } })).toBeUndefined()
 })
 
+test('a hard rule with no tool or pattern never refuses a call', () => {
+  const call = { tool: 'Bash', input: { command: 'pnpm test' } }
+  expect(guardCall([rule({ when: { words: ['test'] } })], call)).toBeUndefined()
+  expect(guardCall([rule({ when: { tools: [], match: '', words: ['test'], always: false } })], call)).toBeUndefined()
+  expect(guardCall([rule({ when: { always: true } })], call)).toBeUndefined()
+})
+
+test('the deny text never doubles the rule text\'s own full stop', () => {
+  const match = guardCall([rule({ text: 'Run tests on CI.' })], { tool: 'Bash', input: { command: 'pnpm test' } })
+  expect(match?.deny).toBe('CMem rule r1: Run tests on CI. Do instead: push and read the CI result')
+})
+
 test('guardCall gives undefined when no rule matches', () => {
   expect(guardCall([rule()], { tool: 'Bash', input: { command: 'ls' } })).toBeUndefined()
   expect(guardCall([rule()], { tool: 'Edit', input: { file_path: 'a.ts' } })).toBeUndefined()
@@ -174,5 +186,27 @@ test('a guard whose store read throws lets the call run and logs an error event'
   const errors = events(files).filter(event => event.type === 'guard_error')
   expect(errors).toHaveLength(1)
   expect(typeof errors[0]?.reason).toBe('string')
+  expect(JSON.stringify(errors[0])).not.toContain('pnpm test')
+})
+
+test('a hard rule with a bad pattern lets the call run and logs its id once', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = new Map<string, string>()
+  files.set(USER_FILE, JSON.stringify([rule({ id: 'r-bad-hook', when: { tools: ['Bash'], match: '(' } })]))
+  const { seen } = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await $.tool.call({ tool: 'Bash', command: 'pnpm test' })
+  await $.tool.call({ tool: 'Bash', command: 'pnpm test' })
+  for (let i = 0; i < 40 && events(files).every(event => event.type !== 'guard_error'); i++) {
+    await clock.settle()
+  }
+
+  expect(result.deny).toBeUndefined()
+  expect(seen).toHaveLength(2)
+  const errors = events(files).filter(event => event.type === 'guard_error')
+  expect(errors).toHaveLength(1)
+  expect(errors[0]?.reason).toBe('invalid_regex')
+  expect(errors[0]?.ruleId).toBe('r-bad-hook')
   expect(JSON.stringify(errors[0])).not.toContain('pnpm test')
 })

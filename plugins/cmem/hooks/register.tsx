@@ -9,7 +9,7 @@ import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
-import type { ToolCall } from '../src/match'
+import type { MatchError, ToolCall } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
 import { PANE_ID, PANE_TITLE, renderPane } from '../src/pane-basic'
 import { projectKey, storeRoot } from '../src/paths'
@@ -263,7 +263,7 @@ function queryFor(rule: Rule): RuleQuery {
  */
 async function recordDenial($: EngineInterface, root: string, rule: Rule): Promise<void> {
   const store = await storeFor(root, fsOf($))
-  const now = new Date().toISOString()
+  const now = new Date(await $.clock.now()).toISOString()
   const stats = { ...rule.stats, denied: rule.stats.denied + 1, lastFired: now }
   await store.updateRule(queryFor(rule), rule.id, { stats })
   await appendEvent($, root, { type: 'rule_denied', ruleId: rule.id })
@@ -277,7 +277,7 @@ async function recordDenial($: EngineInterface, root: string, rule: Rule): Promi
 async function recordInjection($: EngineInterface, root: string, rules: Rule[]): Promise<void> {
   try {
     const store = await storeFor(root, fsOf($))
-    const now = new Date().toISOString()
+    const now = new Date(await $.clock.now()).toISOString()
     for (const rule of rules) {
       const stats = { ...rule.stats, injected: rule.stats.injected + 1, lastFired: now }
       await store.updateRule(queryFor(rule), rule.id, { stats })
@@ -396,12 +396,20 @@ export const register: Register = on => {
 
     const fs = fsOf($)
     const project = await projectFor($, sessionCwd)
-    const store = await storeFor(root, fs)
+    // A read-only store of its own, so the guard never queues behind the
+    // session store's stats writes (one process spawn each on Windows). Reads
+    // are safe without that lock because every write is an atomic rename.
+    const store = openStore({ fs, root })
     const rules = [
       ...(await store.listRules({ scope: 'user' })),
       ...(project ? await store.listRules({ scope: 'project', project }) : []),
     ]
-    const match = guardCall(rules, { tool: e.tool, input: e as unknown as Record<string, unknown> }, project)
+    const onError = ({ rule }: MatchError) => {
+      appendEvent($, root, { type: 'guard_error', reason: 'invalid_regex', ruleId: rule.id }).catch(() => {})
+    }
+    const match = guardCall(rules, { tool: e.tool, input: e as unknown as Record<string, unknown> }, project, {
+      onError,
+    })
     if (!match) return next(e)
 
     // The refusal never waits for the toast, the stats or the event.

@@ -201,6 +201,31 @@ test('Make hard shows the dry match and saves nothing until Save as hard', async
   await ui.unmount()
 })
 
+test('Make hard is not offered for a draft with no tool or pattern', async ($, on) => {
+  const files = new Map<string, string>()
+  const root = storeRoot('/home/user')
+  sandbox(on, files)
+
+  files.set(
+    norm(`${root}/offers.json`),
+    JSON.stringify([
+      offer({
+        id: 'o-words',
+        kind: 'new',
+        text: 'Answer in short lines.',
+        when: { tools: [], match: '', words: ['answer'], always: false },
+      }),
+      offer({ id: 'o-tool', kind: 'new', text: 'Do not run tests locally.', when: { tools: ['Bash'], match: '' } }),
+    ]),
+  )
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'hard-o-words' })).toBeUndefined()
+  expect(await ui.find({ key: 'hard-o-tool' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('the dry match reads at most the last 20 tool calls', async ($, on) => {
   const files = new Map<string, string>()
   const root = storeRoot('/home/user')
