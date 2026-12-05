@@ -653,7 +653,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
   - It holds no personal details.
   - A clean install that follows it works on Windows.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ## Phase 7: CMem-only trial
 
