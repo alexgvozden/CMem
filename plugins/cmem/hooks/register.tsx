@@ -286,6 +286,8 @@ let capturesRunning = 0
  * only. The pane drops an error state older than this.
  */
 let lastClassifyOk: number | undefined
+/** The clash run started at session start; `/cmem-review clash` waits for it. Never rejects. */
+let backgroundClash: Promise<void> = Promise.resolve()
 
 /** Asks the pane to draw again; a pane that is not open, or a failure, is ignored. */
 function redrawPane($: EngineInterface): void {
@@ -507,7 +509,7 @@ export const register: Register = on => {
 
     // Step 5.3: the clash stage again, in the background. Its cache key covers
     // the note hashes and the rule texts, so only a change makes a call.
-    void (async () => {
+    backgroundClash = (async () => {
       homePath ??= await resolveHome($)
       const root = cmemRoot()
       const home = homePath
@@ -666,6 +668,8 @@ export const register: Register = on => {
         apiKey = k.key
       }
 
+      // The start-up clash run writes the same state files; let it finish first.
+      if (parsed.stage === 'clash') await backgroundClash
       const summary = await runReview(parsed.stage, parsed.flags, await reviewDepsFor($, homePath, root, apiKey))
       redrawPane($)
       return { text: formatReviewSummary(summary) }
