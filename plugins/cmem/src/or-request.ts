@@ -12,7 +12,7 @@ export type { ModelCandidate, ModelSettings, ModelsConfig } from './models.ts'
 export { MODELS_CONFIG } from './models.ts'
 
 /** Bump when the prompt or schema changes; the comparison caches on it. */
-export const PROMPT_VERSION = '1'
+export const PROMPT_VERSION = '2'
 
 /** The classifier prompt holds at most this many characters of the user's prompt. */
 export const PROMPT_MAX_CHARS = 2000
@@ -79,7 +79,7 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
     '',
     'is_memory=true when the message states a standing rule, a preference, or a lasting fact about the project or the user, or changes/removes a saved memory. A complaint that the agent broke a rule again counts (the rule is implied). is_memory=false for one-off instructions for right now, questions, thanks and chit-chat, even if they say "remember" or name a tool.',
     '',
-    'kind: rule for an instruction to do or avoid something; preference for how the user likes things; fact for a lasting detail; update when it replaces or removes a saved rule; clash when it contradicts a saved rule without clearly replacing it; none when is_memory is false. For update and clash, set updates to the id of the saved rule it concerns, otherwise null.',
+    'kind: rule for an instruction to do or avoid something; preference for how the user likes things; fact for a lasting detail; update when it replaces or removes a saved rule; clash when it contradicts a saved rule without clearly replacing it; none when is_memory is false. For update and clash, set updates to the id of the saved rule it concerns. If the message only restates a saved rule, set updates to the id of that saved rule. Otherwise null.',
     '',
     'scope: "project" when it is about this repository (its code, files, tools, CI, servers, team); "user" when it is about how the user works in every project (language, style, habits, OS) or says always/everywhere/all projects; "none" when is_memory is false.',
     '',

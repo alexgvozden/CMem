@@ -9,6 +9,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, RenderInput } from 'claude-code'
 
+import { maskKeys } from './key'
+import { RuleNotFoundError } from './store'
 import type { AddRuleInput, Store } from './store'
 import type { Offer, RuleScope } from '../types'
 
@@ -21,8 +23,6 @@ export type PaneStore = Pick<Store, 'listOffers' | 'addRule' | 'removeOffer'>
 
 export type PaneDeps = {
   store: PaneStore
-  /** The project key, when the working folder named one. */
-  project?: string
 }
 
 /** A scope the person flipped on an offer, kept here until it is saved. */
@@ -49,24 +49,57 @@ async function dismiss($: EngineInterface, deps: PaneDeps, id: string): Promise<
   await $.ui.invalidate('ui.render')
 }
 
-async function save($: EngineInterface, deps: PaneDeps, offer: Offer, scope: RuleScope): Promise<void> {
-  const project = scope === 'project' ? (offer.draft.project ?? deps.project) : undefined
+/**
+ * Saves the offer under the scope flipped last (read afresh, not the one drawn)
+ * and the project the offer was captured in, never the current session's. An
+ * update retires its old rule where that rule lives; if it is gone, nothing is
+ * saved and the offer stays.
+ */
+async function save($: EngineInterface, deps: PaneDeps, offer: Offer): Promise<void> {
+  const scope = scopeOf(offer, (await read($, scopes)) ?? {})
+  const captured = offer.project ?? offer.draft.project
+  const project = scope === 'project' ? captured : undefined
   if (scope === 'project' && !project) {
     await $.ui.toast('No project key, so the rule was not saved.')
     return
   }
 
-  await deps.store.addRule({
-    scope,
-    project,
-    text: offer.draft.text,
-    when: offer.draft.when,
-    hard: offer.draft.hard,
-    instead: offer.draft.instead,
-    source: SOURCE,
-    supersedes: offer.kind === 'update' ? offer.updates : undefined,
-  })
+  try {
+    await deps.store.addRule({
+      scope,
+      project,
+      text: offer.draft.text,
+      when: offer.draft.when,
+      hard: offer.draft.hard,
+      instead: offer.draft.instead,
+      source: SOURCE,
+      supersedes: offer.kind === 'update' ? offer.updates : undefined,
+      supersedesProject: captured,
+    })
+  } catch (error) {
+    if (!(error instanceof RuleNotFoundError)) throw error
+    await $.ui.toast('The rule this offer updates is gone, so the offer was not saved.')
+    return
+  }
   await dismiss($, deps, offer.id)
+}
+
+async function changeScope($: EngineInterface, id: string, to: RuleScope): Promise<void> {
+  await update($, scopes, map => ({ ...map, [id]: to }))
+  await $.ui.invalidate('ui.render')
+}
+
+/** Runs a button's action; a failure shows a toast instead of escaping. */
+async function guarded($: EngineInterface, action: () => Promise<void>): Promise<void> {
+  try {
+    await action()
+  } catch {
+    try {
+      await $.ui.toast('CMem could not do that; please try again.')
+    } catch {
+      // Nothing more to tell; never throw out of a button.
+    }
+  }
 }
 
 /**
@@ -88,20 +121,17 @@ export async function renderPane($: EngineInterface, e: RenderInput<'Pane'>, dep
         return (
           <Box key={offer.id} flexDirection="column">
             <Text>
-              {offer.kind} · {scope} · {offer.draft.text}
+              {offer.kind} · {scope} · {maskKeys(offer.draft.text)}
             </Text>
-            <Text dimColor>{cut(offer.excerpt)}</Text>
+            <Text dimColor>{cut(maskKeys(offer.excerpt))}</Text>
             <Box flexDirection="row">
-              <Button key={`save-${offer.id}`} onPress={() => save($, deps, offer, scope)}>
+              <Button key={`save-${offer.id}`} onPress={() => guarded($, () => save($, deps, offer))}>
                 Save
               </Button>
-              <Button
-                key={`scope-${offer.id}`}
-                onPress={() => update($, scopes, map => ({ ...map, [offer.id]: other }))}
-              >
+              <Button key={`scope-${offer.id}`} onPress={() => guarded($, () => changeScope($, offer.id, other))}>
                 Change scope
               </Button>
-              <Button key={`dismiss-${offer.id}`} onPress={() => dismiss($, deps, offer.id)}>
+              <Button key={`dismiss-${offer.id}`} onPress={() => guarded($, () => dismiss($, deps, offer.id))}>
                 Dismiss
               </Button>
             </Box>

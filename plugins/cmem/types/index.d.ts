@@ -76,6 +76,8 @@ export type Offer = {
   excerpt: string
   model: string
   created: string
+  /** The project key when the offer was captured, also for a user-scope draft. */
+  project?: string
 }
 
 /** The values the plugin keeps in the session's own state. */

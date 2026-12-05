@@ -135,7 +135,28 @@ test('bad JSON returns nothing, logs one event and does not retry', async () => 
   }
 })
 
-test('no request was sent without the privacy settings', () => {
-  expect(ALL_SENT.length).toBeGreaterThan(0)
+test('error events carry only the reason, status and length, never the body or content', async () => {
+  const body = 'secret upstream body text'
+  const content = 'model said something private'
+  for (const [answer, reason] of [
+    [async () => respond(500, body), 'http_500'],
+    [async () => respond(200, okEnvelope(content)), 'bad_json'],
+  ] as const) {
+    const { result, events } = run(answer)
+    expect(await result).toBe(undefined)
+    expect(events.length).toBe(1)
+    expect(events[0].reason).toBe(reason)
+    expect(events[0].detail ?? '').not.toContain('secret')
+    expect(events[0].detail ?? '').not.toContain('private')
+  }
+})
+
+test('no request was sent without the privacy settings', async () => {
+  // This test sends its own requests, so it does not depend on the order tests run in.
+  ALL_SENT.length = 0
+  await run(async () => respond(200, okEnvelope(JSON.stringify(GOOD_ANSWER)))).result
+  await run(async () => respond(503, 'down')).result
+  await run(never, async () => {}).result
+  expect(ALL_SENT.length).toBe(3)
   for (const { body } of ALL_SENT) expect(body.provider).toEqual(PRIVACY)
 })

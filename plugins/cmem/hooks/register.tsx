@@ -48,11 +48,12 @@ type Run = (
   init?: { timeoutMs?: number },
 ) => Promise<{ exitCode: number; stdout: string; stderr?: string }>
 
-/** True when the result says the command itself was not found. */
-function commandNotFound(result: { exitCode: number; stderr?: string }): boolean {
-  if (result.exitCode === 127 || result.exitCode === 9009) return true
-  if (result.exitCode === 0) return false
-  return /not recognized|command not found|is not recognized|no such file|not found/i.test(result.stderr ?? '')
+/**
+ * True when the exit code says the command itself was not found. Only exit
+ * codes count: the script's own "key not found" must not send it to pwsh.
+ */
+function commandNotFound(result: { exitCode: number }): boolean {
+  return result.exitCode === 127 || result.exitCode === 9009
 }
 
 /**
@@ -75,7 +76,7 @@ function storeRunner(run: Run, root: string) {
 }
 
 function key(run: Run, root: string): Promise<KeyState> {
-  keyState ??= resolveKey(hostEnv(), storeRunner(run, root))
+  keyState ??= resolveKey(hostEnv(), storeRunner(run, root)).catch((): KeyState => ({ status: 'not set' }))
   return keyState
 }
 
@@ -135,18 +136,35 @@ function projectFor($: EngineInterface, cwd: string | undefined): Promise<string
   return projectState
 }
 
-/** One JSON line per event in `<root>/events.jsonl`, `ts` added here. */
-async function appendEvent($: EngineInterface, root: string, event: CaptureEvent): Promise<void> {
-  const path = `${root}/events.jsonl`
-  const line = JSON.stringify({ ts: new Date().toISOString(), ...event })
-  let prior = ''
-  try {
-    if (await $.fs.exists(path)) prior = await $.fs.read(path)
-  } catch {
-    prior = ''
+/** Every append runs after the one before it, so two events never race. */
+let eventChain: Promise<void> = Promise.resolve()
+let eventWrites = 0
+
+/**
+ * One JSON line per event in `<root>/events.jsonl`, `ts` added here. `$.fs` has
+ * no append, so the file is read, written under a temporary name and renamed
+ * into place. Appends are serialised in this process; locking across sessions
+ * is deferred.
+ */
+function appendEvent($: EngineInterface, root: string, event: CaptureEvent): Promise<void> {
+  const write = async (): Promise<void> => {
+    const fs = fsOf($)
+    const path = `${root}/events.jsonl`
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...event })
+    let prior = ''
+    try {
+      if (await fs.exists(path)) prior = await fs.read(path)
+    } catch {
+      prior = ''
+    }
+    const text = prior === '' || prior.endsWith('\n') ? `${prior}${line}\n` : `${prior}\n${line}\n`
+    const tmp = `${path}.tmp-${Date.now()}-${eventWrites++}`
+    await fs.write(tmp, text)
+    await fs.rename(tmp, path)
   }
-  const text = prior === '' || prior.endsWith('\n') ? `${prior}${line}\n` : `${prior}\n${line}\n`
-  await $.fs.write(path, text)
+  const run = eventChain.then(write, write)
+  eventChain = run.catch(() => {})
+  return run
 }
 
 /**
@@ -186,8 +204,16 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
       project,
       settings,
       log: event => appendEvent($, root, event),
-      toast: text => $.ui.toast(text),
-      status: text => $.ui.status(text),
+      toast: text => {
+        Promise.resolve()
+          .then(() => $.ui.toast(text))
+          .catch(() => {})
+      },
+      status: text => {
+        Promise.resolve()
+          .then(() => $.ui.status(text))
+          .catch(() => {})
+      },
     },
   )
 }
@@ -199,12 +225,17 @@ export const register: Register = on => {
     if (!root) return next(e)
 
     const store = await storeFor(root, fsOf($))
-    const project = await projectFor($, sessionCwd)
-    return renderPane($, e, { store, project })
+    return renderPane($, e, { store })
   })
 
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
+    // A new session may name another folder: look the project and store up again.
+    projectState = undefined
+    storeState = undefined
+    // Start the key lookup now, without waiting, so the first prompt finds it ready.
+    keyState = undefined
+    void key((argv, init) => $.process.run(argv, init), $.plugin.root)
     await $.command.register({
       name: 'cmem-status',
       description: 'Show CMem status and where its rule store lives',
@@ -225,7 +256,7 @@ export const register: Register = on => {
       if (!root) return
       const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
       try {
-        void appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail })
+        appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
       } catch {
         // Never throw into the prompt's path.
       }

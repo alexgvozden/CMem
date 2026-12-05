@@ -1,5 +1,6 @@
 import type { Offer, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhen } from '../types'
 
+import { maskKeys } from './key'
 import { offersPath, projectRulesPath, userRulesPath } from './paths'
 
 /**
@@ -34,6 +35,11 @@ export type AddRuleInput = {
   source?: RuleSource
   sourceRef?: string
   supersedes?: string | null
+  /**
+   * The project the superseded rule may live in, when it differs from the new
+   * rule's (an offer's capture-time project). The user file is searched first.
+   */
+  supersedesProject?: string
   /** Fixed id, for a replay or a test. */
   id?: string
 }
@@ -45,6 +51,8 @@ export type AddOfferInput = {
   note?: string | null
   excerpt?: string
   model?: string
+  /** The project key when the offer was captured. */
+  project?: string
   /** Fixed id, for a test. */
   id?: string
 }
@@ -72,6 +80,14 @@ export type Store = {
 
 const MAX_EXCERPT = 200
 
+/** Thrown by `addRule` when the rule it supersedes is in neither file; nothing is written. */
+export class RuleNotFoundError extends Error {
+  constructor(id: string) {
+    super(`The rule ${id} to supersede was not found.`)
+    this.name = 'RuleNotFoundError'
+  }
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
@@ -97,6 +113,13 @@ function isNotFound(error: unknown): boolean {
   return /ENOENT|no such file|not found|does not exist/i.test(message)
 }
 
+/** The draft with every key-shaped string masked, so `offers.json` never holds one. */
+function maskDraft(draft: Offer['draft']): Offer['draft'] {
+  const masked = { ...draft, text: maskKeys(draft.text) }
+  if (draft.instead !== undefined) masked.instead = maskKeys(draft.instead)
+  return masked
+}
+
 export function openStore(options: StoreOptions): Store {
   const { fs, root } = options
   if (typeof fs.rename !== 'function') {
@@ -105,6 +128,18 @@ export function openStore(options: StoreOptions): Store {
   const clock = options.now ?? (() => new Date())
   const nextSuffix = options.suffix ?? randomSuffix
   let writes = 0
+
+  /**
+   * One in-process lock: every store operation runs after the one before it
+   * has finished, so a read-modify-write never loses another's change. Locking
+   * across sessions is deferred.
+   */
+  let chain: Promise<unknown> = Promise.resolve()
+  function locked<T>(fn: () => Promise<T>): Promise<T> {
+    const run = chain.then(fn, fn)
+    chain = run.catch(() => {})
+    return run
+  }
 
   const stamp = (): string => clock().toISOString().replace(/[:.]/g, '')
 
@@ -192,100 +227,118 @@ export function openStore(options: StoreOptions): Store {
   }
 
   return {
-    async addRule(input) {
-      if (input.scope === 'project' && !input.project) throw new Error('A project rule needs a project key.')
+    addRule(input) {
+      return locked(async () => {
+        if (input.scope === 'project' && !input.project) throw new Error('A project rule needs a project key.')
 
-      const path = rulesPath(input)
-      if (input.supersedes) await retireById(input.supersedes, input.project)
+        const path = rulesPath(input)
+        if (input.supersedes) {
+          const retired = await retireById(input.supersedes, input.supersedesProject ?? input.project)
+          if (!retired) throw new RuleNotFoundError(input.supersedes)
+        }
 
-      const time = clock().toISOString()
-      const stats: RuleStats = { injected: 0, denied: 0, lastFired: null }
-      const rule: Rule = {
-        id: input.id ?? newId('r'),
-        scope: input.scope,
-        text: input.text,
-        hard: input.hard ?? false,
-        source: input.source ?? 'manual',
-        supersedes: input.supersedes ?? null,
-        status: 'active',
-        created: time,
-        updated: time,
-        stats,
-      }
-      if (input.project) rule.project = input.project
-      if (input.when) rule.when = input.when
-      if (input.instead !== undefined) rule.instead = input.instead
-      if (input.sourceRef !== undefined) rule.sourceRef = input.sourceRef
+        const time = clock().toISOString()
+        const stats: RuleStats = { injected: 0, denied: 0, lastFired: null }
+        const rule: Rule = {
+          id: input.id ?? newId('r'),
+          scope: input.scope,
+          text: input.text,
+          hard: input.hard ?? false,
+          source: input.source ?? 'manual',
+          supersedes: input.supersedes ?? null,
+          status: 'active',
+          created: time,
+          updated: time,
+          stats,
+        }
+        if (input.project) rule.project = input.project
+        if (input.when) rule.when = input.when
+        if (input.instead !== undefined) rule.instead = input.instead
+        if (input.sourceRef !== undefined) rule.sourceRef = input.sourceRef
 
-      const list = await readList<Rule>(path)
-      list.push(rule)
-      await writeList(path, list)
-      return rule
+        const list = await readList<Rule>(path)
+        list.push(rule)
+        await writeList(path, list)
+        return rule
+      })
     },
 
-    async listRules(query, includeRetired = false) {
-      const path = rulesPath(query)
-      const list = await readList<Rule>(path)
-      return includeRetired ? list : list.filter(rule => rule.status !== 'retired')
+    listRules(query, includeRetired = false) {
+      return locked(async () => {
+        const path = rulesPath(query)
+        const list = await readList<Rule>(path)
+        return includeRetired ? list : list.filter(rule => rule.status !== 'retired')
+      })
     },
 
-    async updateRule(query, id, patch) {
-      const path = rulesPath(query)
-      const list = await readList<Rule>(path)
-      const index = list.findIndex(rule => rule.id === id)
-      const existing = index < 0 ? undefined : list[index]
-      if (!existing) return undefined
+    updateRule(query, id, patch) {
+      return locked(async () => {
+        const path = rulesPath(query)
+        const list = await readList<Rule>(path)
+        const index = list.findIndex(rule => rule.id === id)
+        const existing = index < 0 ? undefined : list[index]
+        if (!existing) return undefined
 
-      const updated: Rule = { ...existing, ...patch, updated: clock().toISOString() }
-      list[index] = updated
-      await writeList(path, list)
-      return updated
+        const updated: Rule = { ...existing, ...patch, updated: clock().toISOString() }
+        list[index] = updated
+        await writeList(path, list)
+        return updated
+      })
     },
 
-    async retireRule(query, id) {
-      const path = rulesPath(query)
-      const list = await readList<Rule>(path)
-      const index = list.findIndex(rule => rule.id === id)
-      const existing = index < 0 ? undefined : list[index]
-      if (!existing) return undefined
+    retireRule(query, id) {
+      return locked(async () => {
+        const path = rulesPath(query)
+        const list = await readList<Rule>(path)
+        const index = list.findIndex(rule => rule.id === id)
+        const existing = index < 0 ? undefined : list[index]
+        if (!existing) return undefined
 
-      const retired: Rule = { ...existing, status: 'retired', updated: clock().toISOString() }
-      list[index] = retired
-      await writeList(path, list)
-      return retired
+        const retired: Rule = { ...existing, status: 'retired', updated: clock().toISOString() }
+        list[index] = retired
+        await writeList(path, list)
+        return retired
+      })
     },
 
-    async addOffer(input) {
-      const time = clock().toISOString()
-      const offer: Offer = {
-        id: input.id ?? newId('o'),
-        kind: input.kind,
-        draft: input.draft,
-        updates: input.updates ?? null,
-        note: input.note ?? null,
-        excerpt: (input.excerpt ?? '').slice(0, MAX_EXCERPT),
-        model: input.model ?? '',
-        created: time,
-      }
+    addOffer(input) {
+      return locked(async () => {
+        const time = clock().toISOString()
+        const offer: Offer = {
+          id: input.id ?? newId('o'),
+          kind: input.kind,
+          draft: maskDraft(input.draft),
+          updates: input.updates ?? null,
+          note: input.note ?? null,
+          excerpt: maskKeys(input.excerpt ?? '').slice(0, MAX_EXCERPT),
+          model: input.model ?? '',
+          created: time,
+        }
+        if (input.project) offer.project = input.project
 
-      const path = offersPath(root)
-      const list = await readList<Offer>(path)
-      list.push(offer)
-      await writeList(path, list)
-      return offer
+        const path = offersPath(root)
+        const list = await readList<Offer>(path)
+        list.push(offer)
+        await writeList(path, list)
+        return offer
+      })
     },
 
-    async listOffers() {
-      return readList<Offer>(offersPath(root))
+    listOffers() {
+      return locked(async () => {
+        return readList<Offer>(offersPath(root))
+      })
     },
 
-    async removeOffer(id) {
-      const path = offersPath(root)
-      const list = await readList<Offer>(path)
-      const next = list.filter(offer => offer.id !== id)
-      if (next.length === list.length) return false
-      await writeList(path, next)
-      return true
+    removeOffer(id) {
+      return locked(async () => {
+        const path = offersPath(root)
+        const list = await readList<Offer>(path)
+        const next = list.filter(offer => offer.id !== id)
+        if (next.length === list.length) return false
+        await writeList(path, next)
+        return true
+      })
     },
   }
 }

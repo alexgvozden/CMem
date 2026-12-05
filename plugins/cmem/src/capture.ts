@@ -57,7 +57,15 @@ export async function readSettings(
 
 /** What the listener writes to `events.jsonl`; the hook adds `ts`. */
 export type CaptureEvent =
-  | { type: 'offer_shown'; offerId?: string; model?: string; shadow?: boolean }
+  | {
+      type: 'offer_shown'
+      offerId?: string
+      model?: string
+      shadow?: boolean
+      /** On a shadow event: the offer kind and the rule id it names, never text. */
+      kind?: OfferKind
+      updates?: string | null
+    }
   | { type: 'rule_repeated'; ruleId: string }
   | { type: 'classify_timeout' }
   | { type: 'classify_error'; reason?: string; detail?: string }
@@ -78,8 +86,15 @@ export type CaptureDeps = {
   project?: string
   settings: CMemSettings
   log: (event: CaptureEvent) => void | Promise<void>
-  toast: (text: string) => void
-  status: (text: string) => void
+  toast: (text: string) => void | Promise<void>
+  status: (text: string) => void | Promise<void>
+}
+
+/** Runs a call whose result nobody waits for, so a failure is never an unhandled rejection. */
+function quietly(call: () => void | Promise<void>): void {
+  Promise.resolve()
+    .then(call)
+    .catch(() => {})
 }
 
 /** The prompt fields the listener reads, from `prompt.submit`'s input. */
@@ -102,10 +117,14 @@ export function isRuleRepeated(answer: ClassifyAnswer, rule: Rule): boolean {
   return normalise(answer.text) === normalise(rule.text)
 }
 
-/** The offer kind the answer asks for. */
-export function offerKind(answer: ClassifyAnswer): OfferKind {
+/**
+ * The offer kind the answer asks for. `updates` must name an active rule;
+ * when it names none the caller passes null and the offer is a new rule.
+ */
+export function offerKind(answer: ClassifyAnswer, updates: string | null = answer.updates): OfferKind {
+  if (!updates) return 'new'
   if (answer.kind === 'clash') return 'clash'
-  return answer.updates ? 'update' : 'new'
+  return 'update'
 }
 
 /** The draft rule an accepted offer would add. */
@@ -139,7 +158,7 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
 
   const keyState = await deps.key()
   if (keyState.status !== 'set') {
-    deps.status('no key')
+    quietly(() => deps.status('no key'))
     return
   }
 
@@ -149,34 +168,40 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
     rules: rules.map(rule => ({ id: rule.id, scope: rule.scope, text: rule.text })),
     key: keyState.key,
     log: event => {
-      if (event.reason === 'timeout') deps.log({ type: 'classify_timeout' })
-      else deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail })
+      if (event.reason === 'timeout') quietly(() => deps.log({ type: 'classify_timeout' }))
+      else quietly(() => deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail }))
     },
   })
   if (!result || !result.answer.is_memory) return
 
   const answer = result.answer
+  if (answer.text.trim() === '') return
+
   const named = answer.updates ? rules.find(rule => rule.id === answer.updates) : undefined
-  if (named && isRuleRepeated(answer, named)) {
-    await deps.log({ type: 'rule_repeated', ruleId: named.id })
+  const same = named && isRuleRepeated(answer, named) ? named : rules.find(rule => normalise(rule.text) === normalise(answer.text))
+  if (same) {
+    await deps.log({ type: 'rule_repeated', ruleId: same.id })
     return
   }
 
-  const kind = offerKind(answer)
+  // An id that names no active rule is dropped: the offer is a new rule.
+  const updates = named ? named.id : null
+  const kind = offerKind(answer, updates)
   const offer: AddOfferInput = {
     kind,
     draft: draftFor(answer, deps.project),
-    updates: answer.updates ?? null,
+    updates,
     excerpt: prompt.text.slice(0, 200),
     model: result.model,
+    project: deps.project,
   }
 
   if (deps.settings.shadow) {
-    await deps.log({ type: 'offer_shown', model: result.model, shadow: true })
+    await deps.log({ type: 'offer_shown', model: result.model, shadow: true, kind, updates })
     return
   }
 
   const added = await deps.store.addOffer(offer)
   await deps.log({ type: 'offer_shown', offerId: added.id, model: result.model })
-  deps.toast(`CMem: ${kind} offer ready to review`)
+  quietly(() => deps.toast(`CMem: ${kind} offer ready to review`))
 }

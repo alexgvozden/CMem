@@ -53,6 +53,14 @@ const DETAIL_MAX = 200
 
 const TIMEOUT = Symbol('timeout')
 
+/**
+ * The only detail an error event carries: the HTTP status and a length, never
+ * the response body or the model's content.
+ */
+function sizeOf(text: string, status: number): string {
+  return `status ${status}, ${text.length} chars`
+}
+
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string')
 }
@@ -112,37 +120,39 @@ export async function classify({ prompt, rules, key, fetch, sleep, log }: Classi
     })
     return { status: res.status, text: await res.text() }
   })()
+  // A late failure after the race is decided must not be an unhandled rejection.
+  call.catch(() => {})
 
   let outcome: { status: number; text: string } | typeof TIMEOUT
   try {
     outcome = await Promise.race([call, sleep(CLASSIFY_TIMEOUT_MS).then(() => TIMEOUT)])
-  } catch (err) {
-    return fail('network', err instanceof Error ? err.message : String(err))
+  } catch {
+    controller?.abort()
+    return fail('network')
   }
   if (outcome === TIMEOUT) {
     controller?.abort()
-    call.catch(() => {})
     return fail('timeout')
   }
 
   const { status, text } = outcome
   if (status < 200 || status >= 300) {
-    if (isNoEndpoints(status, text)) return fail('no_endpoints', text)
-    return fail(`http_${status}`, text)
+    if (isNoEndpoints(status, text)) return fail('no_endpoints', sizeOf(text, status))
+    return fail(`http_${status}`, sizeOf(text, status))
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return fail('bad_json', text)
+    return fail('bad_json', sizeOf(text, status))
   }
   const envelope = parsed as { model?: unknown; choices?: { message?: { content?: unknown } }[]; error?: unknown }
   // OpenRouter may answer 200 with an error object when routing fails.
   if (envelope && typeof envelope === 'object' && envelope.error !== undefined && !envelope.choices) {
     const errText = JSON.stringify(envelope.error)
-    if (isNoEndpoints(0, errText)) return fail('no_endpoints', errText)
-    return fail('bad_json', errText)
+    if (isNoEndpoints(0, errText)) return fail('no_endpoints', sizeOf(text, status))
+    return fail('bad_json', sizeOf(text, status))
   }
   const content = Array.isArray(envelope?.choices) ? envelope.choices[0]?.message?.content : undefined
   if (typeof content !== 'string') return fail('bad_json', 'no message content')
@@ -150,9 +160,9 @@ export async function classify({ prompt, rules, key, fetch, sleep, log }: Classi
   try {
     answer = JSON.parse(content)
   } catch {
-    return fail('bad_json', content)
+    return fail('bad_json', sizeOf(content, status))
   }
-  if (!isClassifyAnswer(answer)) return fail('bad_json', content)
+  if (!isClassifyAnswer(answer)) return fail('bad_json', sizeOf(content, status))
 
   const model = typeof envelope.model === 'string' && envelope.model ? envelope.model : primary
   return { answer, model }

@@ -162,8 +162,11 @@ test('an answer with is_memory: false adds nothing', async () => {
 
 test('a restatement of an active rule logs rule_repeated and makes no offer', async () => {
   for (const reply of [
-    answer({ kind: 'rule', updates: 'r1', text: '  use PNPM, never npm. ' }),
+    // The prompt asks for the rule's id in `updates` when the message only restates it.
+    answer({ kind: 'rule', updates: 'r1', text: 'Use pnpm, never npm.' }),
     answer({ kind: 'update', updates: 'r1', text: 'use pnpm, never npm.' }),
+    // Without the id, the same text after trimming and case still counts.
+    answer({ kind: 'rule', updates: null, text: '  use PNPM, never npm. ' }),
   ]) {
     const run = harness({ rules: [activeRule()], reply })
     await capturePrompt({ text: PROMPT }, run.deps)
@@ -172,6 +175,32 @@ test('a restatement of an active rule logs rule_repeated and makes no offer', as
     expect(run.offers).toHaveLength(0)
     expect(run.toasts).toHaveLength(0)
   }
+})
+
+test('an updates id that names no active rule gives a new offer with updates null', async () => {
+  const run = harness({ rules: [activeRule()], reply: answer({ kind: 'update', updates: 'r-gone', text: 'Use yarn.' }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.offers).toHaveLength(1)
+  expect(run.offers[0]?.kind).toBe('new')
+  expect(run.offers[0]?.updates).toBe(null)
+})
+
+test('the offer keeps the capture-time project, also for a user-scope draft', async () => {
+  const run = harness({ project: 'proj-1', reply: answer({ scope: 'user' }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.offers[0]?.draft.scope).toBe('user')
+  expect(run.offers[0]?.project).toBe('proj-1')
+})
+
+test('an answer with empty text adds nothing', async () => {
+  const run = harness({ reply: answer({ text: '   ' }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.offers).toHaveLength(0)
+  expect(run.toasts).toHaveLength(0)
+  expect(run.events).toEqual([])
 })
 
 test('with no key nothing is sent and the status reads no key', async () => {
@@ -190,7 +219,17 @@ test('with shadow: true the offer is only logged as would have offered', async (
 
   expect(run.offers).toHaveLength(0)
   expect(run.toasts).toHaveLength(0)
-  expect(run.events).toEqual([{ type: 'offer_shown', model: 'test/model', shadow: true }])
+  expect(run.events).toEqual([{ type: 'offer_shown', model: 'test/model', shadow: true, kind: 'new', updates: null }])
+
+  const update = harness({
+    settings: { shadow: true },
+    rules: [activeRule()],
+    reply: answer({ kind: 'update', updates: 'r1', text: 'Use yarn, not pnpm.' }),
+  })
+  await capturePrompt({ text: PROMPT }, update.deps)
+  expect(update.events).toEqual([
+    { type: 'offer_shown', model: 'test/model', shadow: true, kind: 'update', updates: 'r1' },
+  ])
 })
 
 test('a classifier timeout logs one classify_timeout event and adds nothing', async () => {
@@ -230,8 +269,20 @@ test('the prompt enters before the classifier runs and passes through unchanged'
     writes++
     return { value: undefined }
   })
-  on('http.fetch', () => {
+  // The classifier hangs until the test lets it answer, after the prompt has entered.
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  on('http.fetch', async (_, e) => {
     order.push('classify')
+    const sent = e as { body?: unknown; init?: { body?: unknown } }
+    const body = String(sent.init?.body ?? sent.body)
+    const provider = (JSON.parse(body) as { provider?: Record<string, unknown> }).provider
+    expect(provider?.data_collection).toBe('deny')
+    expect(provider?.zdr).toBe(true)
+    await gate
+    order.push('answered')
     const content = JSON.stringify(answer())
     return {
       value: {
@@ -251,12 +302,19 @@ test('the prompt enters before the classifier runs and passes through unchanged'
   await $.session.start({ cwd: '/tmp/cmem-capture-test', surface: 'terminal', isInteractive: true })
   const typed = 'from now on, always run the tests before you commit'
   const result = await $.prompt.submit({ text: typed })
+  order.push('submitted')
+  // Let the listener reach the classifier, which is still waiting.
+  for (let i = 0; i < 10 && !order.includes('classify'); i++) await clock.settle()
+  expect(order).not.toContain('answered')
 
+  release()
+  await clock.advance(100)
   for (let i = 0; i < 10 && !order.includes('toast'); i++) await clock.settle()
   await clock.advance(1600)
 
   expect(order[0]).toBe('next')
-  expect(order.slice(0, 2)).toEqual(['next', 'classify'])
+  expect(order).toContain('classify')
+  expect(order.indexOf('submitted')).toBeLessThan(order.indexOf('answered'))
   expect(order).toContain('toast')
   expect(writes).toBeGreaterThan(0)
   expect(result.text).toBe(typed)

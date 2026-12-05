@@ -119,6 +119,45 @@ test('offers are added and removed', async () => {
   expect(await store.removeOffer('o-20261205-9999')).toBe(false)
 })
 
+test('an offer never stores a key-shaped string', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+  const key = `sk-or-${'v1-'}${'a1'.repeat(16)}`
+
+  await store.addOffer({ kind: 'new', draft: { text: `Use ${key} here.`, instead: key }, excerpt: `my key is ${key}` })
+  const text = fs.files.get('/store/offers.json') ?? ''
+  expect(text).not.toContain(key)
+  expect(text).toContain('sk-or-****')
+})
+
+test('a rule superseded in the capture-time project is retired there; a missing one saves nothing', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+  const old = await store.addRule({ scope: 'project', project: 'repo-a', text: 'Use npm.' })
+
+  // The new rule is user scope; the old one lives in repo-a.
+  await store.addRule({ scope: 'user', text: 'Use pnpm.', supersedes: old.id, supersedesProject: 'repo-a' })
+  const repo = await store.listRules({ scope: 'project', project: 'repo-a' }, true)
+  expect(repo[0]?.status).toBe('retired')
+
+  const before = fs.files.get(userRulesPath('/store'))
+  const error = await thrown(store.addRule({ scope: 'user', text: 'Use bun.', supersedes: 'r-gone' }))
+  expect(error).toContain('not found')
+  expect(fs.files.get(userRulesPath('/store'))).toBe(before)
+})
+
+test('an offer added while another is removed is not lost', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+  const first = await store.addOffer({ kind: 'new', draft: { text: 'One.' } })
+
+  const [, second] = await Promise.all([
+    store.removeOffer(first.id),
+    store.addOffer({ kind: 'new', draft: { text: 'Two.' } }),
+  ])
+  expect((await store.listOffers()).map(offer => offer.id)).toEqual([second.id])
+})
+
 test('writes are atomic: they go to a temporary name and are renamed', async () => {
   const fs = fakeFs()
   const store = openPinned(fs)
