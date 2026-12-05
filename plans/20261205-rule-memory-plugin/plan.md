@@ -375,7 +375,7 @@ This step needs the key from step 1.2 and nothing from step 1.3. It decides whic
   - The report is self-contained HTML. Built from the synthetic sets only, it holds no personal data. It is written to `~/.claude/cmem/reports/`, copied into the plan folder as `model-report.html` for the record, and opened for the user.
   - At the Phase 1 gate the user picks (Q9). The pick goes into `config/models.json`, which steps 2.2, 5.1, 5.3 and 6.2 read.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 - Stages and commands, all as `node --experimental-strip-types plugins/cmem/scripts/model-compare.ts <stage> [flags]`:
   - `prices` saves `/api/v1/models`, each candidate's endpoints and the ZDR list into the raw store, untouched.
   - `fetch` sends each item to each model and keeps the raw answer untouched, with HTTP status, latency, tokens and the provider that served it. Results are cached by a hash of the model, the request settings, the prompt version and the item.

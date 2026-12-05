@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CMem model report 20261206</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; margin: 0 auto; padding: 16px; max-width: 1100px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .sub { color: #666; margin-bottom: 16px; }
+  .rec { border: 1px solid #888; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+  .rec strong { font-size: 1.05rem; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #8884; vertical-align: top; }
+  th { font-weight: 600; background: #8881; }
+  tr.q td { font-weight: 600; }
+  .model { white-space: nowrap; }
+  .fam { color: #777; font-size: .8em; margin-left: 4px; }
+  .ok { color: #0a7a2f; }
+  .no { color: #a33; }
+  details { border: 1px solid #8884; border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  table.kv th { width: 22%; }
+  table.kv td { width: 28%; }
+  code { font-size: .85em; word-break: break-word; }
+  .card { border: 1px solid #8884; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .prompt { font-weight: 600; margin-bottom: 4px; }
+  .expect { color: #666; margin-bottom: 6px; }
+  .note { color: #666; font-size: .9em; }
+  @media (max-width: 600px) { body { padding: 10px; } th, td { padding: 4px 5px; font-size: .85em; } }
+</style>
+</head>
+<body>
+<h1>CMem classifier model report</h1>
+<div class="sub">Run 20261206 · prompt version 1 · 115 synthetic items · 82.6% pass the word pre-filter</div>
+
+<div class="rec">
+  <strong>Recommendation:</strong>
+  primary <code>qwen/qwen4-35b-a3b</code>,
+  fallback <code>deepseek/deepseek-v4.1-flash</code>.
+  <div class="note">4 model(s) met every bar; ranked by F1 on is_memory, then scope accuracy, then cost.</div>
+  <div class="note">Qualified: routed ≥ 98%, valid JSON ≥ 99%, p90 &lt; 1500 ms. Ranked by F1, then scope accuracy, then cost. Fallback comes from a different model family.</div>
+</div>
+
+<h2>Ranked models</h2>
+<div class="wrap"><table>
+  <tr><th>#</th><th>Model</th><th>Qualified</th><th>Routed</th><th>Valid JSON</th><th>F1</th><th>Scope</th><th>Median / p90 / max ms</th><th>Per 1000 calls</th><th>Per month</th><th>Once (103 notes)</th></tr>
+  <tr class="q">
+        <td>1</td>
+        <td class="model">qwen/qwen4-35b-a3b<span class="fam">qwen</span></td>
+        <td>yes</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>1</td>
+        <td>100.0%</td>
+        <td>759 / 1201 / 3885</td>
+        <td>$0.0650</td>
+        <td>$0.0730</td>
+        <td>$0.00669</td>
+      </tr>
+<tr class="q">
+        <td>2</td>
+        <td class="model">deepseek/deepseek-v4.1-flash<span class="fam">deepseek</span></td>
+        <td>yes</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>1</td>
+        <td>96.7%</td>
+        <td>845 / 1313 / 3533</td>
+        <td>$0.0688</td>
+        <td>$0.0773</td>
+        <td>$0.00709</td>
+      </tr>
+<tr class="q">
+        <td>3</td>
+        <td class="model">upstage/solar-mini-4-5<span class="fam">upstage</span></td>
+        <td>yes</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>1</td>
+        <td>95.6%</td>
+        <td>660 / 1046 / 4026</td>
+        <td>$0.0108</td>
+        <td>$0.0121</td>
+        <td>$0.00111</td>
+      </tr>
+<tr class="q">
+        <td>4</td>
+        <td class="model">google/gemma-4-26b-a4b-it<span class="fam">google</span></td>
+        <td>yes</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.9945</td>
+        <td>96.7%</td>
+        <td>811 / 1222 / 4598</td>
+        <td>$0.0566</td>
+        <td>$0.0636</td>
+        <td>$0.00583</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">google/gemini-3.5-flash-lite<span class="fam">google</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>1</td>
+        <td>97.8%</td>
+        <td>883 / 1509 / 1694</td>
+        <td>$0.4752</td>
+        <td>$0.5339</td>
+        <td>$0.0489</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">google/gemini-3.1-flash-lite<span class="fam">google</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.9945</td>
+        <td>95.6%</td>
+        <td>1156 / 1781 / 3440</td>
+        <td>$0.3693</td>
+        <td>$0.4149</td>
+        <td>$0.0380</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">openai/gpt-oss-20b<span class="fam">openai</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.9944</td>
+        <td>91.1%</td>
+        <td>1108 / 1736 / 3160</td>
+        <td>$0.0298</td>
+        <td>$0.0335</td>
+        <td>$0.00307</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">openai/gpt-oss-120b<span class="fam">openai</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>98.3%</td>
+        <td>0.9773</td>
+        <td>90.0%</td>
+        <td>1152 / 1554 / 8310</td>
+        <td>$0.1280</td>
+        <td>$0.1438</td>
+        <td>$0.0132</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">z-ai/glm-5.3-flash<span class="fam">z-ai</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>99.1%</td>
+        <td>0.9944</td>
+        <td>96.7%</td>
+        <td>1227 / 1835 / 2764</td>
+        <td>$0.1159</td>
+        <td>$0.1302</td>
+        <td>$0.0119</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">mistralai/ministral-8b-2512<span class="fam">mistral</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.978</td>
+        <td>95.6%</td>
+        <td>1304 / 2289 / 4916</td>
+        <td>$0.0850</td>
+        <td>$0.0955</td>
+        <td>$0.00875</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">mistralai/mistral-small-2603<span class="fam">mistral</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.9474</td>
+        <td>81.1%</td>
+        <td>1111 / 2003 / 4184</td>
+        <td>$0.1182</td>
+        <td>$0.1328</td>
+        <td>$0.0122</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">openai/gpt-6-luna<span class="fam">openai</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>98.3%</td>
+        <td>0.9888</td>
+        <td>92.2%</td>
+        <td>2058 / 2597 / 8802</td>
+        <td>$0.1378</td>
+        <td>$0.1548</td>
+        <td>$0.0142</td>
+      </tr>
+<tr class="">
+        <td>-</td>
+        <td class="model">anthropic/claude-haiku-5.5<span class="fam">anthropic</span></td>
+        <td>no</td>
+        <td>100.0%</td>
+        <td>100.0%</td>
+        <td>0.9944</td>
+        <td>95.6%</td>
+        <td>1304 / 1824 / 2450</td>
+        <td>$0.1760</td>
+        <td>$0.1978</td>
+        <td>$0.0181</td>
+      </tr>
+</table></div>
+<div class="note">Per month = 1,360 typed messages × 82.6% passing the pre-filter (upper bound). "Per 1000 calls" uses saved prices × measured tokens, falling back to measured usage cost. Synthetic data only.</div>
+
+<h2>Per-model detail</h2>
+<details>
+        <summary>google/gemini-3.5-flash-lite <span class="fam">google</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>1</td><th>Scope accuracy</th><td>97.8%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>66.0%</td></tr>
+          <tr><th>Instead given</th><td>94.4%</td><th>Providers</th><td>Google</td></tr>
+          <tr><th>Latency median/p90/max</th><td>883 / 1509 / 1694 ms</td><th>Cost</th><td>$0.0547</td></tr>
+          <tr><th>Tokens in/out per call</th><td>860.8 / 86.8</td><th>Per 1000 calls</th><td>$0.4752 by tokens, $0.4753 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>qwen/qwen4-35b-a3b <span class="fam">qwen</span> <span class="ok">qualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>1</td><th>Scope accuracy</th><td>100.0%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>58.5%</td></tr>
+          <tr><th>Instead given</th><td>94.4%</td><th>Providers</th><td>AkashML, Featherless, Makora, PrimeIntellect, Venice</td></tr>
+          <tr><th>Latency median/p90/max</th><td>759 / 1201 / 3885 ms</td><th>Cost</th><td>$0.00785</td></tr>
+          <tr><th>Tokens in/out per call</th><td>515.7 / 94.6</td><th>Per 1000 calls</th><td>$0.0650 by tokens, $0.0683 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>google/gemini-3.1-flash-lite <span class="fam">google</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>0.989</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>0.9945</td><th>Scope accuracy</th><td>95.6%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>49.1%</td></tr>
+          <tr><th>Instead given</th><td>94.4%</td><th>Providers</th><td>Google</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1156 / 1781 / 3440 ms</td><th>Cost</th><td>$0.0425</td></tr>
+          <tr><th>Tokens in/out per call</th><td>860.8 / 102.7</td><th>Per 1000 calls</th><td>$0.3693 by tokens, $0.3692 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>openai/gpt-oss-20b <span class="fam">openai</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9889</td></tr>
+          <tr><th>F1</th><td>0.9944</td><th>Scope accuracy</th><td>91.1%</td></tr>
+          <tr><th>Updates/clash</th><td>63.2%</td><th>When quality</th><td>20.8%</td></tr>
+          <tr><th>Instead given</th><td>16.7%</td><th>Providers</th><td>AkashML, CoreWeave, DeepInfra</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1108 / 1736 / 3160 ms</td><th>Cost</th><td>$0.00342</td></tr>
+          <tr><th>Tokens in/out per call</th><td>538.7 / 105.2</td><th>Per 1000 calls</th><td>$0.0298 by tokens, $0.0297 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>openai/gpt-oss-120b <span class="fam">openai</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>113 (98.3%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9556</td></tr>
+          <tr><th>F1</th><td>0.9773</td><th>Scope accuracy</th><td>90.0%</td></tr>
+          <tr><th>Updates/clash</th><td>89.5%</td><th>When quality</th><td>32.1%</td></tr>
+          <tr><th>Instead given</th><td>50.0%</td><th>Providers</th><td>BaseTen, CoreWeave, Crusoe, Google, Near AI, Parasail, PrimeIntellect</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1152 / 1554 / 8310 ms</td><th>Cost</th><td>$0.0110</td></tr>
+          <tr><th>Tokens in/out per call</th><td>714.7 / 176.8</td><th>Per 1000 calls</th><td>$0.1280 by tokens, $0.0961 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>deepseek/deepseek-v4.1-flash <span class="fam">deepseek</span> <span class="ok">qualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>1</td><th>Scope accuracy</th><td>96.7%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>62.3%</td></tr>
+          <tr><th>Instead given</th><td>88.9%</td><th>Providers</th><td>BaseTen, Cohere, DeepInfra, DigitalOcean, Fireworks, InferenceNet, Ionstream, Parasail, Reka, Relace, River, Together, Wafer</td></tr>
+          <tr><th>Latency median/p90/max</th><td>845 / 1313 / 3533 ms</td><th>Cost</th><td>$0.0105</td></tr>
+          <tr><th>Tokens in/out per call</th><td>557.6 / 84.9</td><th>Per 1000 calls</th><td>$0.0688 by tokens, $0.0914 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>z-ai/glm-5.3-flash <span class="fam">z-ai</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>114 (99.1%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9889</td></tr>
+          <tr><th>F1</th><td>0.9944</td><th>Scope accuracy</th><td>96.7%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>79.3%</td></tr>
+          <tr><th>Instead given</th><td>72.2%</td><th>Providers</th><td>Cohere, CoreWeave, Crusoe, DigitalOcean, Fireworks, Makora, Modal, Pareto Inference, Particle AI, Reka, River, Together, Wafer</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1227 / 1835 / 2764 ms</td><th>Cost</th><td>$0.00723</td></tr>
+          <tr><th>Tokens in/out per call</th><td>485.5 / 86.2</td><th>Per 1000 calls</th><td>$0.1159 by tokens, $0.0628 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>mistralai/ministral-8b-2512 <span class="fam">mistral</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>0.9674</td><th>Recall</th><td>0.9889</td></tr>
+          <tr><th>F1</th><td>0.978</td><th>Scope accuracy</th><td>95.6%</td></tr>
+          <tr><th>Updates/clash</th><td>89.5%</td><th>When quality</th><td>34.0%</td></tr>
+          <tr><th>Instead given</th><td>50.0%</td><th>Providers</th><td>Mistral</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1304 / 2289 / 4916 ms</td><th>Cost</th><td>$0.00411</td></tr>
+          <tr><th>Tokens in/out per call</th><td>487.5 / 79.1</td><th>Per 1000 calls</th><td>$0.0850 by tokens, $0.0357 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>mistralai/mistral-small-2603 <span class="fam">mistral</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9</td></tr>
+          <tr><th>F1</th><td>0.9474</td><th>Scope accuracy</th><td>81.1%</td></tr>
+          <tr><th>Updates/clash</th><td>89.5%</td><th>When quality</th><td>49.1%</td></tr>
+          <tr><th>Instead given</th><td>88.9%</td><th>Providers</th><td>Mistral</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1111 / 2003 / 4184 ms</td><th>Cost</th><td>$0.00764</td></tr>
+          <tr><th>Tokens in/out per call</th><td>499.5 / 72.2</td><th>Per 1000 calls</th><td>$0.1182 by tokens, $0.0664 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>upstage/solar-mini-4-5 <span class="fam">upstage</span> <span class="ok">qualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>1</td><th>Scope accuracy</th><td>95.6%</td></tr>
+          <tr><th>Updates/clash</th><td>94.7%</td><th>When quality</th><td>81.1%</td></tr>
+          <tr><th>Instead given</th><td>94.4%</td><th>Providers</th><td>Upstage</td></tr>
+          <tr><th>Latency median/p90/max</th><td>660 / 1046 / 4026 ms</td><th>Cost</th><td>$0.00103</td></tr>
+          <tr><th>Tokens in/out per call</th><td>793.4 / 71.6</td><th>Per 1000 calls</th><td>$0.0108 by tokens, $0.00891 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>openai/gpt-6-luna <span class="fam">openai</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>113 (98.3%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9778</td></tr>
+          <tr><th>F1</th><td>0.9888</td><th>Scope accuracy</th><td>92.2%</td></tr>
+          <tr><th>Updates/clash</th><td>94.7%</td><th>When quality</th><td>56.6%</td></tr>
+          <tr><th>Instead given</th><td>88.9%</td><th>Providers</th><td>OpenAI</td></tr>
+          <tr><th>Latency median/p90/max</th><td>2058 / 2597 / 8802 ms</td><th>Cost</th><td>$0.0158</td></tr>
+          <tr><th>Tokens in/out per call</th><td>613.7 / 152.9</td><th>Per 1000 calls</th><td>$0.1378 by tokens, $0.1378 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>anthropic/claude-haiku-5.5 <span class="fam">anthropic</span> <span class="no">unqualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>1</td><th>Recall</th><td>0.9889</td></tr>
+          <tr><th>F1</th><td>0.9944</td><th>Scope accuracy</th><td>95.6%</td></tr>
+          <tr><th>Updates/clash</th><td>100.0%</td><th>When quality</th><td>92.5%</td></tr>
+          <tr><th>Instead given</th><td>100.0%</td><th>Providers</th><td>Google</td></tr>
+          <tr><th>Latency median/p90/max</th><td>1304 / 1824 / 2450 ms</td><th>Cost</th><td>$0.0202</td></tr>
+          <tr><th>Tokens in/out per call</th><td>1264.4 / 99.2</td><th>Per 1000 calls</th><td>$0.1760 by tokens, $0.1761 measured</td></tr>
+        </table>
+      </details>
+<details>
+        <summary>google/gemma-4-26b-a4b-it <span class="fam">google</span> <span class="ok">qualified</span></summary>
+        <table class="kv">
+          <tr><th>Calls</th><td>115</td><th>Routed</th><td>115 (100.0%)</td></tr>
+          <tr><th>Valid JSON</th><td>115 (100.0%)</td><th>Failures</th><td>0</td></tr>
+          <tr><th>Precision</th><td>0.989</td><th>Recall</th><td>1</td></tr>
+          <tr><th>F1</th><td>0.9945</td><th>Scope accuracy</th><td>96.7%</td></tr>
+          <tr><th>Updates/clash</th><td>79.0%</td><th>When quality</th><td>49.1%</td></tr>
+          <tr><th>Instead given</th><td>94.4%</td><th>Providers</th><td>CoreWeave, Makora, NextBit, Parasail, PrimeIntellect</td></tr>
+          <tr><th>Latency median/p90/max</th><td>811 / 1222 / 4598 ms</td><th>Cost</th><td>$0.00677</td></tr>
+          <tr><th>Tokens in/out per call</th><td>535.9 / 91</td><th>Per 1000 calls</th><td>$0.0566 by tokens, $0.0589 measured</td></tr>
+        </table>
+      </details>
+
+<h2>Five when / instead samples</h2>
+<div class="card">
+        <div class="prompt">wi01: never run docker compose up on the big stack, use make stack</div>
+        <div class="expect">expected when <code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;words&quot;:[&quot;docker&quot;,&quot;compose&quot;]}</code>; instead <code>&quot;use make stack&quot;</code></div>
+        <table class="answers">
+          <tr><th>model</th><th>when</th><th>instead</th></tr>
+          <tr><td>google/gemini-3.5-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker\\s+compose\\s+up&quot;,&quot;words&quot;:[&quot;docker&quot;,&quot;compose&quot;,&quot;up&quot;,&quot;stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make stack&quot;</code></td></tr><tr><td>qwen/qwen4-35b-a3b</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[&quot;docker compose up&quot;,&quot;stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make stack to bring up the big stack.&quot;</code></td></tr><tr><td>google/gemini-3.1-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;docker&quot;],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[&quot;docker&quot;,&quot;compose&quot;,&quot;up&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Run make stack to start the big stack.&quot;</code></td></tr><tr><td>openai/gpt-oss-20b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Use make stack instead of docker compose up&quot;</code></td></tr><tr><td>openai/gpt-oss-120b</td><td><code>{&quot;always&quot;:true,&quot;match&quot;:&quot;docker compose up&quot;,&quot;tools&quot;:[&quot;docker&quot;],&quot;words&quot;:[&quot;docker&quot;,&quot;compose&quot;,&quot;up&quot;,&quot;big&quot;,&quot;stack&quot;,&quot;make&quot;,&quot;stack&quot;]}</code></td><td><code>null</code></td></tr><tr><td>deepseek/deepseek-v4.1-flash</td><td><code>{&quot;always&quot;:false,&quot;match&quot;:&quot;docker compose up&quot;,&quot;tools&quot;:[&quot;Bash&quot;],&quot;words&quot;:[&quot;docker compose up&quot;,&quot;big stack&quot;]}</code></td><td><code>&quot;Use `make stack` instead of running `docker compose up` on the big stack.&quot;</code></td></tr><tr><td>z-ai/glm-5.3-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[&quot;docker compose&quot;,&quot;stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make stack to bring up the stack.&quot;</code></td></tr><tr><td>mistralai/ministral-8b-2512</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker compose up.*big stack&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Run 'make stack' instead.&quot;</code></td></tr><tr><td>mistralai/mistral-small-2603</td><td><code>{&quot;tools&quot;:[&quot;docker compose&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;docker compose up&quot;,&quot;big stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run 'make stack' instead.&quot;</code></td></tr><tr><td>upstage/solar-mini-4-5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;docker compose up&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make stack to start the stack.&quot;</code></td></tr><tr><td>openai/gpt-6-luna</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker\\s+compose\\s+up&quot;,&quot;words&quot;:[&quot;big stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use `make stack`. &quot;</code></td></tr><tr><td>anthropic/claude-haiku-5.5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[&quot;docker compose up&quot;,&quot;big stack&quot;,&quot;make stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make stack to start the big stack.&quot;</code></td></tr><tr><td>google/gemma-4-26b-a4b-it</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;docker compose up&quot;,&quot;words&quot;:[&quot;big stack&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use 'make stack' instead.&quot;</code></td></tr>
+        </table>
+      </div>
+<div class="card">
+        <div class="prompt">wi02: dont edit files in migrations/, run make migrate instead</div>
+        <div class="expect">expected when <code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Write&quot;],&quot;match&quot;:&quot;migrations/&quot;}</code>; instead <code>&quot;run make migrate&quot;</code></div>
+        <table class="answers">
+          <tr><th>model</th><th>when</th><th>instead</th></tr>
+          <tr><td>google/gemini-3.5-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[&quot;migrations&quot;,&quot;edit&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate instead.&quot;</code></td></tr><tr><td>qwen/qwen4-35b-a3b</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate to generate or modify migration files.&quot;</code></td></tr><tr><td>google/gemini-3.1-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;migrations/.*&quot;,&quot;words&quot;:[&quot;edit&quot;,&quot;migrations&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Run make migrate to handle database migrations.&quot;</code></td></tr><tr><td>openai/gpt-oss-20b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;migrations&quot;,&quot;make migrate&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>openai/gpt-oss-120b</td><td><code>{&quot;always&quot;:true,&quot;match&quot;:&quot;&quot;,&quot;tools&quot;:[&quot;Edit&quot;],&quot;words&quot;:[&quot;edit&quot;,&quot;migrations&quot;]}</code></td><td><code>&quot;Run make migrate instead of editing migration files.&quot;</code></td></tr><tr><td>deepseek/deepseek-v4.1-flash</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Write&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[&quot;migration&quot;,&quot;migrations&quot;,&quot;migrate&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate instead of editing files in migrations/.&quot;</code></td></tr><tr><td>z-ai/glm-5.3-flash</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Write&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[&quot;migrations&quot;,&quot;migrate&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Generate or apply schema changes by running make migrate.&quot;</code></td></tr><tr><td>mistralai/ministral-8b-2512</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;^.*migrations/.*&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Run the appropriate migration command via make migrate.&quot;</code></td></tr><tr><td>mistralai/mistral-small-2603</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[&quot;migrations&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate.&quot;</code></td></tr><tr><td>upstage/solar-mini-4-5</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Write&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[&quot;migrations&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate instead of editing migration files.&quot;</code></td></tr><tr><td>openai/gpt-6-luna</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Bash&quot;],&quot;match&quot;:&quot;(^|/)migrations/|make migrate&quot;,&quot;words&quot;:[&quot;migrations/&quot;,&quot;make migrate&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate rather than editing files in migrations/.్&quot;</code></td></tr><tr><td>anthropic/claude-haiku-5.5</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;,&quot;Write&quot;],&quot;match&quot;:&quot;^migrations/&quot;,&quot;words&quot;:[&quot;migrations&quot;,&quot;migration&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make migrate instead of editing files in migrations/.&quot;</code></td></tr><tr><td>google/gemma-4-26b-a4b-it</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;migrations/&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Run 'make migrate' instead of editing migration files directly.&quot;</code></td></tr>
+        </table>
+      </div>
+<div class="card">
+        <div class="prompt">wi03: always run cargo fmt before finishing a Rust change</div>
+        <div class="expect">expected when <code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;words&quot;:[&quot;cargo&quot;,&quot;fmt&quot;]}</code>; instead <code>null</code></div>
+        <table class="answers">
+          <tr><th>model</th><th>when</th><th>instead</th></tr>
+          <tr><td>google/gemini-3.5-flash-lite</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;cargo fmt&quot;,&quot;rust&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>qwen/qwen4-35b-a3b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;\\.rs$&quot;,&quot;words&quot;:[&quot;Rust&quot;,&quot;cargo&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>google/gemini-3.1-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;cargo&quot;],&quot;match&quot;:&quot;.*\\.rs$&quot;,&quot;words&quot;:[&quot;cargo fmt&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>openai/gpt-oss-20b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;cargo fmt&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>openai/gpt-oss-120b</td><td><code>{&quot;tools&quot;:[&quot;cargo&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;fmt&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>deepseek/deepseek-v4.1-flash</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;\\.rs$&quot;,&quot;words&quot;:[&quot;cargo fmt&quot;,&quot;Rust&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run cargo fmt before finishing a Rust change.&quot;</code></td></tr><tr><td>z-ai/glm-5.3-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;rust&quot;,&quot;cargo&quot;,&quot;fmt&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>mistralai/ministral-8b-2512</td><td><code>{&quot;tools&quot;:[&quot;Edit&quot;],&quot;match&quot;:&quot;.*\\.rs$|Cargo\\.toml&quot;,&quot;words&quot;:[&quot;Rust&quot;,&quot;change&quot;,&quot;commit&quot;,&quot;finish&quot;,&quot;PR&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>mistralai/mistral-small-2603</td><td><code>{&quot;tools&quot;:[&quot;cargo&quot;],&quot;match&quot;:&quot;cargo fmt&quot;,&quot;words&quot;:[&quot;cargo&quot;,&quot;fmt&quot;,&quot;Rust&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>upstage/solar-mini-4-5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;cargo fmt&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;&quot;</code></td></tr><tr><td>openai/gpt-6-luna</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;Rust change&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>anthropic/claude-haiku-5.5</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;cargo&quot;,&quot;fmt&quot;,&quot;rust&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>google/gemma-4-26b-a4b-it</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo fmt&quot;,&quot;words&quot;:[&quot;rust&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run cargo fmt to format the code before finishing the task.&quot;</code></td></tr>
+        </table>
+      </div>
+<div class="card">
+        <div class="prompt">wi04: never push to main here, open a pull request</div>
+        <div class="expect">expected when <code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;]}</code>; instead <code>&quot;open a pull request&quot;</code></div>
+        <table class="answers">
+          <tr><th>model</th><th>when</th><th>instead</th></tr>
+          <tr><td>google/gemini-3.5-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push.*main&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request.&quot;</code></td></tr><tr><td>qwen/qwen4-35b-a3b</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push.*main&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing directly to main.&quot;</code></td></tr><tr><td>google/gemini-3.1-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;git&quot;],&quot;match&quot;:&quot;main&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Open a pull request for all changes.&quot;</code></td></tr><tr><td>openai/gpt-oss-20b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;never push to main here, open a pull request&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>openai/gpt-oss-120b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;,&quot;pull&quot;,&quot;request&quot;],&quot;always&quot;:true}</code></td><td><code>null</code></td></tr><tr><td>deepseek/deepseek-v4.1-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing to main.&quot;</code></td></tr><tr><td>z-ai/glm-5.3-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Open a pull request instead of pushing to main.&quot;</code></td></tr><tr><td>mistralai/ministral-8b-2512</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;.*&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>null</code></td></tr><tr><td>mistralai/mistral-small-2603</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;,&quot;pull request&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing to main.&quot;</code></td></tr><tr><td>upstage/solar-mini-4-5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing to main.&quot;</code></td></tr><tr><td>openai/gpt-6-luna</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git\\s+push.*\\bmain\\b&quot;,&quot;words&quot;:[&quot;push to main&quot;,&quot;open a pull request&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing directly to main.&quot;</code></td></tr><tr><td>anthropic/claude-haiku-5.5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;git push.*\\bmain\\b&quot;,&quot;words&quot;:[&quot;push&quot;,&quot;main&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Create a branch and open a pull request.&quot;</code></td></tr><tr><td>google/gemma-4-26b-a4b-it</td><td><code>{&quot;tools&quot;:[&quot;git&quot;],&quot;match&quot;:&quot;push to main&quot;,&quot;words&quot;:[&quot;main&quot;,&quot;push&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Open a pull request instead of pushing to main.&quot;</code></td></tr>
+        </table>
+      </div>
+<div class="card">
+        <div class="prompt">wi05: stop running cargo test locally, use make test</div>
+        <div class="expect">expected when <code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;words&quot;:[&quot;cargo&quot;,&quot;test&quot;]}</code>; instead <code>&quot;run make test&quot;</code></div>
+        <table class="answers">
+          <tr><th>model</th><th>when</th><th>instead</th></tr>
+          <tr><td>google/gemini-3.5-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make test instead of cargo test.&quot;</code></td></tr><tr><td>qwen/qwen4-35b-a3b</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use make test to run the test suite.&quot;</code></td></tr><tr><td>google/gemini-3.1-flash-lite</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo&quot;,&quot;test&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Run make test to execute the test suite.&quot;</code></td></tr><tr><td>openai/gpt-oss-20b</td><td><code>{&quot;tools&quot;:[],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[],&quot;always&quot;:false}</code></td><td><code>&quot;Use make test instead of cargo test&quot;</code></td></tr><tr><td>openai/gpt-oss-120b</td><td><code>{&quot;tools&quot;:[&quot;cargo&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo&quot;,&quot;test&quot;,&quot;make&quot;,&quot;test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;run make test&quot;</code></td></tr><tr><td>deepseek/deepseek-v4.1-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo\\s+test&quot;,&quot;words&quot;:[&quot;cargo test&quot;,&quot;test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make test instead of cargo test.&quot;</code></td></tr><tr><td>z-ai/glm-5.3-flash</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test|make test&quot;,&quot;words&quot;:[&quot;cargo test&quot;,&quot;make test&quot;],&quot;always&quot;:true}</code></td><td><code>&quot;Use make test to run tests.&quot;</code></td></tr><tr><td>mistralai/ministral-8b-2512</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use the repository's pnpm scripts or make test instead.&quot;</code></td></tr><tr><td>mistralai/mistral-small-2603</td><td><code>{&quot;tools&quot;:[&quot;cargo&quot;],&quot;match&quot;:&quot;&quot;,&quot;words&quot;:[&quot;cargo&quot;,&quot;test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make test.&quot;</code></td></tr><tr><td>upstage/solar-mini-4-5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run tests via make test.&quot;</code></td></tr><tr><td>openai/gpt-6-luna</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo\\s+test&quot;,&quot;words&quot;:[&quot;cargo test&quot;,&quot;make test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run `make test` instead.&quot;</code></td></tr><tr><td>anthropic/claude-haiku-5.5</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Run make test instead.&quot;</code></td></tr><tr><td>google/gemma-4-26b-a4b-it</td><td><code>{&quot;tools&quot;:[&quot;Bash&quot;],&quot;match&quot;:&quot;cargo test&quot;,&quot;words&quot;:[&quot;cargo test&quot;],&quot;always&quot;:false}</code></td><td><code>&quot;Use the command 'make test' to run tests.&quot;</code></td></tr>
+        </table>
+      </div>
+
+<h2>How the cost is estimated</h2>
+<p class="note">Per 1000 calls = measured tokens in and out per call × the prices saved on the run's day (falling back to the measured usage cost). Per month = 1,360 typed messages × the share of fixture prompts that pass the word pre-filter; this is an upper bound. Once = about 103 auto-memory notes reviewed.</p>
+</body>
+</html>
