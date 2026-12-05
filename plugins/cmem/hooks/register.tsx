@@ -7,6 +7,7 @@ import type { ClassifyFetch } from '../src/classify'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { modFileSystem } from '../src/mod-fs'
+import { PANE_ID, PANE_TITLE, renderPane } from '../src/pane-basic'
 import { projectKey, storeRoot } from '../src/paths'
 import { openStore } from '../src/store'
 import type { FileSystem, Store } from '../src/store'
@@ -192,11 +193,25 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
 }
 
 export const register: Register = on => {
+  on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {
+    homePath ??= await resolveHome($)
+    const root = cmemRoot()
+    if (!root) return next(e)
+
+    const store = await storeFor(root, fsOf($))
+    const project = await projectFor($, sessionCwd)
+    return renderPane($, e, { store, project })
+  })
+
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
     await $.command.register({
       name: 'cmem-status',
       description: 'Show CMem status and where its rule store lives',
+    })
+    await $.command.register({
+      name: 'cmem',
+      description: 'Open the CMem offers pane',
     })
 
     return next(e)
@@ -217,6 +232,12 @@ export const register: Register = on => {
     })
 
     return result
+  })
+
+  on('command.run', { command: 'cmem' }, async $ => {
+    await $.ui.open({ id: PANE_ID, title: PANE_TITLE })
+
+    return { text: 'CMem offers pane opened.' }
   })
 
   on('command.run', { command: 'cmem-status' }, async $ => {

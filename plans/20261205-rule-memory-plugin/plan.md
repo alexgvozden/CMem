@@ -443,7 +443,7 @@ Gate: the user signs off the first working capture-and-store loop. In a real ses
   - A test renders the pane with zero and with two offers.
   - This plain pane is replaced in Phase 4.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ## Phase 3: Apply rules before the action
 

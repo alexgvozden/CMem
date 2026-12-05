@@ -77,3 +77,13 @@ export type Offer = {
   model: string
   created: string
 }
+
+/** The values the plugin keeps in the session's own state. */
+declare module 'claude-code' {
+  interface PluginState {
+    cmem: {
+      /** A scope the person flipped on an offer, by offer id, until it is saved. */
+      scopeOverrides: Record<string, 'user' | 'project'>
+    }
+  }
+}
