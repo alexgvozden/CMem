@@ -780,7 +780,7 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 
 2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium).
 
-2026-12-05: 1.1 landed on main (8f34089): validate passes; after a local install (`claude plugin install cmem@cmem`) `/cmem-status` prints "CMem loaded. Store folder: ~/.claude/cmem/". Building: 1.2 (Opus medium) and 1.3 (OpenRouter) side by side. Next: 1.4.
+2026-12-06: 1.1, 1.2 (a96c6a3) and 1.3 (90204e1) landed on main; 8 tests pass, validate passes; the installed plugin's `/cmem-status` prints "key set". Building: 1.4 part a (request builder, pre-filter, model list, fixtures; OpenRouter). Next: 1.4 part b (the paid model comparison and report), then the Phase 1 close.
 
 ## Feedback
 
