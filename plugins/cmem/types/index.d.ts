@@ -100,6 +100,8 @@ declare module 'claude-code' {
       dismissAsk: string | null
       /** The open edit field: an offer's text, a clash's rule, or a saved rule. */
       paneEdit: { kind: 'offer' | 'clash' | 'rule'; id: string } | null
+      /** The first-run card's counts: notes still to review and their projects, or null. */
+      firstRunOffer: { notes: number; projects: number } | null
     }
   }
 }
