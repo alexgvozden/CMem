@@ -433,7 +433,7 @@ Gate: the user signs off the first working capture-and-store loop. In a real ses
   - With no key, nothing is sent and the status reads "no key".
   - With `shadow: true`, offers are kept as "would have offered" only.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 2.4 Basic pane for offers
 

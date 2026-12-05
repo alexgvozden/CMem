@@ -1,0 +1,263 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import type { CaptureClassifyInput, CaptureDeps, CaptureEvent, CMemSettings } from '../src/capture'
+import { DEFAULT_SETTINGS, capturePrompt } from '../src/capture'
+import type { ClassifyAnswer, ClassifyErrorEvent } from '../src/classify'
+import type { KeyState } from '../src/key'
+import type { AddOfferInput } from '../src/store'
+import type { Rule } from '../types'
+
+const KEY_SET: KeyState = { status: 'set', source: 'env', key: 'sk-or-test' }
+const NO_KEY: KeyState = { status: 'not set' }
+
+function activeRule(over: Partial<Rule> = {}): Rule {
+  return {
+    id: 'r1',
+    scope: 'user',
+    text: 'Use pnpm, never npm.',
+    hard: false,
+    source: 'manual',
+    supersedes: null,
+    status: 'active',
+    created: '2026-12-01T00:00:00Z',
+    updated: '2026-12-01T00:00:00Z',
+    stats: { injected: 0, denied: 0, lastFired: null },
+    ...over,
+  }
+}
+
+function answer(over: Partial<ClassifyAnswer> = {}): ClassifyAnswer {
+  return {
+    is_memory: true,
+    kind: 'rule',
+    scope: 'user',
+    updates: null,
+    text: 'Run the tests before every commit.',
+    when: { tools: [], match: '', words: [], always: false },
+    instead: null,
+    ...over,
+  }
+}
+
+type HarnessOptions = {
+  rules?: Rule[]
+  project?: string
+  settings?: Partial<CMemSettings>
+  key?: KeyState
+  reply?: ClassifyAnswer | null
+  error?: ClassifyErrorEvent
+}
+
+function harness(options: HarnessOptions = {}) {
+  const events: CaptureEvent[] = []
+  const toasts: string[] = []
+  const statuses: string[] = []
+  const offers: AddOfferInput[] = []
+  const classifyCalls: CaptureClassifyInput[] = []
+  const rules = options.rules ?? []
+  let keyCalls = 0
+
+  const store: CaptureDeps['store'] = {
+    async listRules(query) {
+      return rules.filter(rule =>
+        query.scope === 'user'
+          ? rule.scope === 'user'
+          : rule.scope === 'project' && rule.project === query.project,
+      )
+    },
+    async addOffer(input) {
+      offers.push(input)
+      return {
+        id: 'o-test',
+        kind: input.kind,
+        draft: input.draft,
+        updates: input.updates ?? null,
+        note: null,
+        excerpt: input.excerpt ?? '',
+        model: input.model ?? '',
+        created: '2026-12-06T00:00:00Z',
+      }
+    },
+  }
+
+  const deps: CaptureDeps = {
+    store,
+    project: options.project,
+    settings: { ...DEFAULT_SETTINGS, ...options.settings },
+    async key() {
+      keyCalls++
+      return options.key ?? KEY_SET
+    },
+    async classify(input) {
+      classifyCalls.push(input)
+      if (options.error) {
+        input.log(options.error)
+        return undefined
+      }
+      if (options.reply === null) return undefined
+      return { answer: options.reply ?? answer(), model: 'test/model' }
+    },
+    log(event) {
+      events.push(event)
+    },
+    toast(text) {
+      toasts.push(text)
+    },
+    status(text) {
+      statuses.push(text)
+    },
+  }
+
+  return { deps, events, toasts, statuses, offers, classifyCalls, keyCalls: () => keyCalls }
+}
+
+const PROMPT = 'from now on always run the tests before you commit'
+
+test('a prompt without rule words is skipped before the key or the classifier', async () => {
+  const run = harness()
+  await capturePrompt({ text: 'the cats are on the windowsill' }, run.deps)
+
+  expect(run.keyCalls()).toBe(0)
+  expect(run.classifyCalls).toHaveLength(0)
+  expect(run.offers).toHaveLength(0)
+  expect(run.events).toEqual([])
+})
+
+test('with the classifier off nothing is sent', async () => {
+  const run = harness({ settings: { classifier: 'off' } })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.keyCalls()).toBe(0)
+  expect(run.classifyCalls).toHaveLength(0)
+  expect(run.offers).toHaveLength(0)
+})
+
+test('is_memory: true adds one offer of each kind and raises a toast', async () => {
+  const cases: [string, ClassifyAnswer][] = [
+    ['new', answer()],
+    ['update', answer({ kind: 'update', updates: 'r1', text: 'Use yarn, not pnpm.' })],
+    ['clash', answer({ kind: 'clash', updates: 'r1', text: 'Use npm in legacy repos.' })],
+  ]
+
+  for (const [kind, reply] of cases) {
+    const run = harness({ rules: [activeRule()], reply })
+    await capturePrompt({ text: PROMPT }, run.deps)
+
+    expect(run.offers).toHaveLength(1)
+    expect(run.offers[0]?.kind).toBe(kind)
+    expect(run.toasts).toHaveLength(1)
+    expect(run.events).toEqual([{ type: 'offer_shown', offerId: 'o-test', model: 'test/model' }])
+  }
+})
+
+test('an answer with is_memory: false adds nothing', async () => {
+  const run = harness({ reply: answer({ is_memory: false }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.classifyCalls).toHaveLength(1)
+  expect(run.offers).toHaveLength(0)
+  expect(run.toasts).toHaveLength(0)
+  expect(run.events).toEqual([])
+})
+
+test('a restatement of an active rule logs rule_repeated and makes no offer', async () => {
+  for (const reply of [
+    answer({ kind: 'rule', updates: 'r1', text: '  use PNPM, never npm. ' }),
+    answer({ kind: 'update', updates: 'r1', text: 'use pnpm, never npm.' }),
+  ]) {
+    const run = harness({ rules: [activeRule()], reply })
+    await capturePrompt({ text: PROMPT }, run.deps)
+
+    expect(run.events).toEqual([{ type: 'rule_repeated', ruleId: 'r1' }])
+    expect(run.offers).toHaveLength(0)
+    expect(run.toasts).toHaveLength(0)
+  }
+})
+
+test('with no key nothing is sent and the status reads no key', async () => {
+  const run = harness({ key: NO_KEY })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.keyCalls()).toBe(1)
+  expect(run.classifyCalls).toHaveLength(0)
+  expect(run.offers).toHaveLength(0)
+  expect(run.statuses).toEqual(['no key'])
+})
+
+test('with shadow: true the offer is only logged as would have offered', async () => {
+  const run = harness({ settings: { shadow: true } })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.offers).toHaveLength(0)
+  expect(run.toasts).toHaveLength(0)
+  expect(run.events).toEqual([{ type: 'offer_shown', model: 'test/model', shadow: true }])
+})
+
+test('a classifier timeout logs one classify_timeout event and adds nothing', async () => {
+  const run = harness({ error: { type: 'classify_error', reason: 'timeout' } })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.events).toEqual([{ type: 'classify_timeout' }])
+  expect(run.offers).toHaveLength(0)
+})
+
+test('another classifier error logs one classify_error event', async () => {
+  const run = harness({ error: { type: 'classify_error', reason: 'bad_json' } })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.events).toEqual([{ type: 'classify_error', reason: 'bad_json', detail: undefined }])
+  expect(run.offers).toHaveLength(0)
+})
+
+test('the prompt enters before the classifier runs and passes through unchanged', async ($, on) => {
+  const order: string[] = []
+  const files = new Map<string, string>()
+  let writes = 0
+
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/tmp/cmem-test-home' })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => {
+    order.push('next')
+    return { text: e.text }
+  })
+  on('command.register', () => ({ value: { command: 'cmem-status', description: 'status' } }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'sk-or-test' } }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    writes++
+    return { value: undefined }
+  })
+  on('http.fetch', () => {
+    order.push('classify')
+    const content = JSON.stringify(answer())
+    return {
+      value: {
+        status: 200,
+        ok: true,
+        headers: {},
+        text: JSON.stringify({ model: 'test/model', choices: [{ message: { content } }] }),
+      },
+    }
+  })
+  on('ui.toast', () => {
+    order.push('toast')
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/tmp/cmem-capture-test', surface: 'terminal', isInteractive: true })
+  const typed = 'from now on, always run the tests before you commit'
+  const result = await $.prompt.submit({ text: typed })
+
+  for (let i = 0; i < 10 && !order.includes('toast'); i++) await clock.settle()
+  await clock.advance(1600)
+
+  expect(order[0]).toBe('next')
+  expect(order.slice(0, 2)).toEqual(['next', 'classify'])
+  expect(order).toContain('toast')
+  expect(writes).toBeGreaterThan(0)
+  expect(result.text).toBe(typed)
+})

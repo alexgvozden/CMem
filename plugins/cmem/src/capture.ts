@@ -1,0 +1,182 @@
+/**
+ * The prompt listener's logic: after a prompt has entered, decide whether it
+ * may state a rule, ask the classifier when a key is set, and turn its answer
+ * into one offer (or a repeat). Pure: the store, the classifier, the key, the
+ * settings, logging, the toast, the status line and the clock all come from the
+ * caller, so the hook wires the mod API and the tests pass fakes.
+ */
+
+import type { ClassifyAnswer, ClassifyErrorEvent, ClassifyResult } from './classify'
+import type { KeyState } from './key'
+import type { RuleInScope } from './or-request'
+import { join } from './paths'
+import { passesPrefilter } from './prefilter'
+import type { AddOfferInput, FileSystem, Store } from './store'
+import type { OfferDraft, OfferKind, Rule } from '../types'
+
+/** The parts of `settings.json` the listener reads. */
+export type CMemSettings = {
+  /** List offers as "would have offered" and keep none. */
+  shadow: boolean
+  /** `off` sends nothing to the classifier. */
+  classifier: 'on' | 'off'
+}
+
+export const DEFAULT_SETTINGS: CMemSettings = { shadow: false, classifier: 'on' }
+
+/** `<root>/settings.json`. */
+export function settingsPath(root: string): string {
+  return join(root, 'settings.json')
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Reads `settings.json` through the injected file system. A missing file, a
+ * corrupt one or one that is not an object gives the defaults.
+ */
+export async function readSettings(
+  fs: Pick<FileSystem, 'read' | 'exists'>,
+  root: string,
+): Promise<CMemSettings> {
+  try {
+    const path = settingsPath(root)
+    if (!(await fs.exists(path))) return { ...DEFAULT_SETTINGS }
+    const parsed: unknown = JSON.parse(await fs.read(path))
+    if (!isObject(parsed)) return { ...DEFAULT_SETTINGS }
+    return {
+      shadow: parsed.shadow === true,
+      classifier: parsed.classifier === 'off' ? 'off' : 'on',
+    }
+  } catch {
+    return { ...DEFAULT_SETTINGS }
+  }
+}
+
+/** What the listener writes to `events.jsonl`; the hook adds `ts`. */
+export type CaptureEvent =
+  | { type: 'offer_shown'; offerId?: string; model?: string; shadow?: boolean }
+  | { type: 'rule_repeated'; ruleId: string }
+  | { type: 'classify_timeout' }
+  | { type: 'classify_error'; reason?: string; detail?: string }
+
+/** What the listener hands the classifier. */
+export type CaptureClassifyInput = {
+  prompt: string
+  rules: readonly RuleInScope[]
+  key: string
+  log: (event: ClassifyErrorEvent) => void
+}
+
+export type CaptureDeps = {
+  store: Pick<Store, 'listRules' | 'addOffer'>
+  classify: (input: CaptureClassifyInput) => Promise<ClassifyResult | undefined>
+  key: () => Promise<KeyState>
+  /** The project's key, or undefined when the working folder is unknown. */
+  project?: string
+  settings: CMemSettings
+  log: (event: CaptureEvent) => void | Promise<void>
+  toast: (text: string) => void
+  status: (text: string) => void
+}
+
+/** The prompt fields the listener reads, from `prompt.submit`'s input. */
+export type PromptInput = {
+  text: string
+  isMeta?: boolean
+}
+
+function normalise(text: string): string {
+  return text.trim().toLowerCase()
+}
+
+/**
+ * True when an answer that names an active rule only restates it: the answer is
+ * no update or clash, or its draft text is the rule's text after trimming and
+ * case. The caller has already checked that `updates` names the rule.
+ */
+export function isRuleRepeated(answer: ClassifyAnswer, rule: Rule): boolean {
+  if (answer.kind !== 'update' && answer.kind !== 'clash') return true
+  return normalise(answer.text) === normalise(rule.text)
+}
+
+/** The offer kind the answer asks for. */
+export function offerKind(answer: ClassifyAnswer): OfferKind {
+  if (answer.kind === 'clash') return 'clash'
+  return answer.updates ? 'update' : 'new'
+}
+
+/** The draft rule an accepted offer would add. */
+export function draftFor(answer: ClassifyAnswer, project: string | undefined): OfferDraft {
+  const scope = answer.scope === 'project' ? 'project' : 'user'
+  const draft: OfferDraft = {
+    scope,
+    text: answer.text,
+    when: answer.when,
+    hard: false,
+    instead: answer.instead ?? undefined,
+  }
+  if (scope === 'project' && project) draft.project = project
+  return draft
+}
+
+async function rulesInScope(store: CaptureDeps['store'], project: string | undefined): Promise<Rule[]> {
+  const userRules = await store.listRules({ scope: 'user' })
+  const projectRules = project ? await store.listRules({ scope: 'project', project }) : []
+  return [...userRules, ...projectRules]
+}
+
+/**
+ * Runs the listener for one submitted prompt. Returns without doing anything
+ * when the classifier is off, the word check fails, the key is missing, the
+ * answer says nothing lasting, or the answer only restates an active rule.
+ */
+export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Promise<void> {
+  if (deps.settings.classifier === 'off') return
+  if (!passesPrefilter(prompt.text, { isMeta: prompt.isMeta === true })) return
+
+  const keyState = await deps.key()
+  if (keyState.status !== 'set') {
+    deps.status('no key')
+    return
+  }
+
+  const rules = await rulesInScope(deps.store, deps.project)
+  const result = await deps.classify({
+    prompt: prompt.text,
+    rules: rules.map(rule => ({ id: rule.id, scope: rule.scope, text: rule.text })),
+    key: keyState.key,
+    log: event => {
+      if (event.reason === 'timeout') deps.log({ type: 'classify_timeout' })
+      else deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail })
+    },
+  })
+  if (!result || !result.answer.is_memory) return
+
+  const answer = result.answer
+  const named = answer.updates ? rules.find(rule => rule.id === answer.updates) : undefined
+  if (named && isRuleRepeated(answer, named)) {
+    await deps.log({ type: 'rule_repeated', ruleId: named.id })
+    return
+  }
+
+  const kind = offerKind(answer)
+  const offer: AddOfferInput = {
+    kind,
+    draft: draftFor(answer, deps.project),
+    updates: answer.updates ?? null,
+    excerpt: prompt.text.slice(0, 200),
+    model: result.model,
+  }
+
+  if (deps.settings.shadow) {
+    await deps.log({ type: 'offer_shown', model: result.model, shadow: true })
+    return
+  }
+
+  const added = await deps.store.addOffer(offer)
+  await deps.log({ type: 'offer_shown', offerId: added.id, model: result.model })
+  deps.toast(`CMem: ${kind} offer ready to review`)
+}

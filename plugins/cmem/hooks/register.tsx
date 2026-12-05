@@ -1,7 +1,15 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-import { KEY_TIMEOUT_MS, resolveKey } from '../src/key'
+import type { CaptureEvent, CMemSettings } from '../src/capture'
+import { capturePrompt, readSettings } from '../src/capture'
+import { classify } from '../src/classify'
+import type { ClassifyFetch } from '../src/classify'
+import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
+import { modFileSystem } from '../src/mod-fs'
+import { projectKey, storeRoot } from '../src/paths'
+import { openStore } from '../src/store'
+import type { FileSystem, Store } from '../src/store'
 import type { CMemStatus } from '../types'
 
 /** The store folder, shown as `~/.claude/cmem/` until the real home path is known. */
@@ -77,14 +85,138 @@ function status(): CMemStatus {
   return { loaded: true, storeDir }
 }
 
+/** The home folder, from the process or the mod API's environment. */
+let homePath: string | undefined
+
+async function resolveHome($: EngineInterface): Promise<string | undefined> {
+  const fromProcess = homeDir()
+  if (fromProcess) return fromProcess
+  try {
+    const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+    return home ? home.replace(/\\/g, '/') : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The store root, or undefined when the host exposes no home folder. */
+function cmemRoot(): string | undefined {
+  return homePath ? storeRoot(homePath) : undefined
+}
+
+/** The parts of `$.fs` the store, settings and event log write through. */
+function fsOf($: EngineInterface): FileSystem {
+  return modFileSystem(
+    {
+      read: path => $.fs.read(path),
+      write: (path, text) => $.fs.write(path, text),
+      exists: path => $.fs.exists(path),
+    },
+    { run: (argv, init) => $.process.run(argv, init) },
+  )
+}
+
+/** The working folder `session.start` named, for the project key. */
+let sessionCwd: string | undefined
+let storeState: Promise<Store> | undefined
+let projectState: Promise<string | undefined> | undefined
+
+/** One store per session, opened lazily on the first candidate prompt. */
+function storeFor(root: string, fs: FileSystem): Promise<Store> {
+  storeState ??= Promise.resolve(openStore({ fs, root }))
+  return storeState
+}
+
+/** The project key, looked up once; a failure leaves the rule scope user-only. */
+function projectFor($: EngineInterface, cwd: string | undefined): Promise<string | undefined> {
+  if (!cwd) return Promise.resolve(undefined)
+  projectState ??= projectKey(cwd, path => $.fs.exists(path)).catch(() => undefined)
+  return projectState
+}
+
+/** One JSON line per event in `<root>/events.jsonl`, `ts` added here. */
+async function appendEvent($: EngineInterface, root: string, event: CaptureEvent): Promise<void> {
+  const path = `${root}/events.jsonl`
+  const line = JSON.stringify({ ts: new Date().toISOString(), ...event })
+  let prior = ''
+  try {
+    if (await $.fs.exists(path)) prior = await $.fs.read(path)
+  } catch {
+    prior = ''
+  }
+  const text = prior === '' || prior.endsWith('\n') ? `${prior}${line}\n` : `${prior}\n${line}\n`
+  await $.fs.write(path, text)
+}
+
+/**
+ * Listens to one entered prompt. Every dependency is wired here: the key, the
+ * store, the classifier, the settings, the event log, the toast and status.
+ */
+async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): Promise<void> {
+  homePath ??= await resolveHome($)
+  const root = cmemRoot()
+  if (!root) return
+
+  const fs = fsOf($)
+  const settings: CMemSettings = await readSettings(fs, root)
+  const project = await projectFor($, sessionCwd)
+  const store = await storeFor(root, fs)
+  // The mod answers a plain response; the classifier reads a `text()` call and
+  // the API has no timeout or abort option, so `signal` is dropped here.
+  const fetch: ClassifyFetch = async (url, init) => {
+    const response = await $.http.fetch(url, { method: init.method, headers: init.headers, body: init.body })
+    return { status: response.status, text: async () => response.text }
+  }
+
+  await capturePrompt(
+    { text: prompt.text, isMeta: prompt.isMeta === true },
+    {
+      store,
+      classify: input =>
+        classify({
+          prompt: input.prompt,
+          rules: input.rules,
+          key: input.key,
+          fetch,
+          sleep: ms => $.clock.sleep(ms),
+          log: input.log,
+        }),
+      key: () => key((argv, init) => $.process.run(argv, init), $.plugin.root),
+      project,
+      settings,
+      log: event => appendEvent($, root, event),
+      toast: text => $.ui.toast(text),
+      status: text => $.ui.status(text),
+    },
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    sessionCwd = e.cwd
     await $.command.register({
       name: 'cmem-status',
       description: 'Show CMem status and where its rule store lives',
     })
 
     return next(e)
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    // The prompt enters first; the listener never holds it back.
+    const result = await next(e)
+    void runCapture($, { text: e.text, isMeta: e.isMeta }).catch(error => {
+      const root = cmemRoot()
+      if (!root) return
+      const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
+      try {
+        void appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail })
+      } catch {
+        // Never throw into the prompt's path.
+      }
+    })
+
+    return result
   })
 
   on('command.run', { command: 'cmem-status' }, async $ => {
