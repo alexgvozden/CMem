@@ -731,9 +731,13 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       entry = { answer: result.answer, model: result.model, cacheKey: key, created: iso() }
       await writeDirect(cachePath(root, key), JSON.stringify(entry))
     }
+    // The type is read again from the raw note, so notes fetched before a
+    // parser fix are counted by their real type.
+    const noteType = noteTypeOf(text)
+    const typed = noteType === undefined ? item : { ...item, noteType }
     const rule = entry.answer.is_memory && entry.answer.text.trim() !== ''
-    countType(item, rule, rule && isComplete(entry.answer))
-    return { status: 'done', patch: { cacheKey: key } }
+    countType(typed, rule, rule && isComplete(entry.answer))
+    return { status: 'done', patch: { cacheKey: key, ...(noteType === undefined ? {} : { noteType }) } }
   }
 
   const processOffers = async (item: ManifestItem): Promise<Outcome> => {
