@@ -333,7 +333,7 @@ Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set 
   - The `key.ts` tests cover three things: the env var wins over the store; a missing key gives "not set" with no error; the masking function replaces `sk-or-…` shapes in any text.
   - `git status` shows no key file after `set`.
 - Size: M
-- Status: todo
+- Status: done 2026-12-05
 
 ### 1.3 Rule store
 
