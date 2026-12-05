@@ -18,7 +18,15 @@ import type { CaptureEvent, CMemSettings } from './capture'
 import type { KeyState } from './key'
 import { checkNotes, shownNotePath } from './note-check'
 import type { NoteCheckDeps, NoteCheckState } from './note-check'
-import { DEFAULT_FLAGS, readClashes, readManifest, writeFirstRunDecline } from './review'
+import {
+  DEFAULT_FLAGS,
+  REVIEW_BUSY,
+  readClashes,
+  readFirstRunDecline,
+  readManifest,
+  withReviewLock,
+  writeFirstRunDecline,
+} from './review'
 import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
 import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
@@ -67,6 +75,23 @@ export function remainingNotes(items: { stage: Stage; dir: string }[]): FirstRun
   const left = items.filter(item => item.stage !== 'classify' && item.stage !== 'offers')
   if (left.length === 0) return null
   return { notes: left.length, projects: new Set(left.map(item => item.dir)).size }
+}
+
+/**
+ * The first-run card at session start: none once the person said Not now;
+ * after a restart, the notes the review has left (so a half-done review keeps
+ * its card); with no review yet, what a dry scan counts.
+ */
+export async function firstRunOfferAtStart(deps: {
+  fs: Pick<FileSystem, 'read' | 'exists'>
+  root: string
+  dryScan: () => Promise<Pick<ReviewSummary, 'notes' | 'projects'>>
+}): Promise<FirstRunOffer | null> {
+  if (await readFirstRunDecline(deps.fs, deps.root)) return null
+  const manifest = await readManifest(deps.fs, deps.root)
+  if (manifest.length > 0) return remainingNotes(manifest)
+  const summary = await deps.dryScan()
+  return summary.notes > 0 ? { notes: summary.notes, projects: summary.projects } : null
 }
 
 /** The pane's own atoms, read for a model build. */
@@ -270,6 +295,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     }
     if (offer.kind === 'clash' && offer.note) {
       item.note = { path: shownNotePath(offer.note), text: offer.excerpt }
+      if (offer.updates === null) item.noRule = true
       // Two notes that clash, with no rule from the other: the other note sits in the rule's place.
       const other = clashRecords[offer.id]?.other
       if (item.old === undefined && other !== undefined) {
@@ -710,6 +736,12 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
   const reviewFirstRun = async (): Promise<void> => {
     const dep = deps.firstRun
     if (dep === undefined) return
+    // One review at a time: a second press while one runs only says so.
+    const result = await withReviewLock(() => reviewFirstRunLocked(dep))
+    if (result.busy) await toast(REVIEW_BUSY)
+  }
+
+  const reviewFirstRunLocked = async (dep: FirstRunDeps): Promise<void> => {
     const before = await readManifest(dep.fs, dep.root)
     const started = before.some(item => item.stage === 'classify' || item.stage === 'offers')
     if (!started) {

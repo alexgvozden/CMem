@@ -5,10 +5,25 @@ import { draftFor } from '../src/capture'
 import type { ClassifyAnswer } from '../src/classify'
 import { checkNotes, sameAsDraft, shownNotePath } from '../src/note-check'
 import type { NoteCheckDeps } from '../src/note-check'
-import { buildPaneModel, paneHandlers } from '../src/pane-actions'
+import { CLASH_PROMPT_VERSION, clashSystemPrompt } from '../src/or-request'
+import { buildPaneModel, firstRunOfferAtStart, paneHandlers } from '../src/pane-actions'
 import type { PaneEvent } from '../src/pane-actions'
 import { storeRoot } from '../src/paths'
-import { DEFAULT_FLAGS, REVIEW_TIMEOUT_MS, readManifest, runReview, sha256Hex } from '../src/review'
+import {
+  DEFAULT_FLAGS,
+  REVIEW_TIMEOUT_MS,
+  clashKeyFor,
+  clashStatePath,
+  clashesPath,
+  hasClashRecord,
+  readManifest,
+  reviewModels,
+  runReview,
+  sha256Hex,
+  spreadByDir,
+  withReviewLock,
+  writeFirstRunDecline,
+} from '../src/review'
 import type { NoteClashEvent, ReviewDeps, ReviewEvent, ReviewFetch, ReviewFs } from '../src/review'
 import { openStore } from '../src/store'
 import type { Store } from '../src/store'
@@ -330,4 +345,163 @@ test('a note against another note: the other note shows in the rule place; Keep 
   expect(await r.store.listRules({ scope: 'project', project: 'app' }, true)).toEqual(rulesBefore)
   expect(logged).toEqual([{ type: 'offer_dismissed', offerId: id }])
   expect(notesHash(r.files)).toBe(before)
+})
+
+// 5-fix2: the Phase 5 review findings.
+
+const FEEDBACK = (name: string, body: string) => `---\nname: ${name}\ndescription: ${name}\ntype: feedback\n---\n${body}\n`
+
+test('the start-up clash run needs a clash record and sees only classified rules, never fetched-only notes', async () => {
+  const r = await reviewed({ 'installs.md': NPM })
+  expect(await hasClashRecord(r.fs, ROOT)).toBe(false)
+  // A note fetched but not yet classified.
+  r.files.set(`${MEMORY}/yarn.md`, FEEDBACK('yarn', 'Fetched only: yarn note.'))
+  await runReview('scan', DEFAULT_FLAGS, r.deps)
+  await runReview('fetch', DEFAULT_FLAGS, r.deps)
+  const callsBefore = r.calls.length
+
+  await runReview('clash', { ...DEFAULT_FLAGS, rulesOnly: true }, r.deps)
+
+  const user = r.calls.slice(callsBefore).map(call => call.user).join('\n')
+  expect(user).toContain('Always use pnpm')
+  expect(user).not.toContain('with npm')
+  expect(user).not.toContain('Fetched only')
+  expect(await hasClashRecord(r.fs, ROOT)).toBe(true)
+})
+
+test('reprocessing a note removes only its own offer and keeps its clash offers', async () => {
+  const r = await reviewed({}, user => [{ note: idOf(user, 'pnpm'), rule: 'r-npm', other_note: null, reason: 'npm against pnpm' }])
+  await r.store.addRule({ id: 'r-npm', scope: 'user', text: 'Always use npm.', hard: false })
+  await runReview('clash', DEFAULT_FLAGS, r.deps)
+  expect(await clashOffers(r.store)).toHaveLength(1)
+
+  await runReview('classify', { ...DEFAULT_FLAGS, reprocess: true }, r.deps)
+  await runReview('offers', { ...DEFAULT_FLAGS, reprocess: true }, r.deps)
+
+  expect(await clashOffers(r.store)).toHaveLength(1)
+  expect((await r.store.listOffers()).filter(offer => offer.kind !== 'clash')).toHaveLength(1)
+})
+
+test('one review at a time: a second press is busy, the start-up run waits in line', async () => {
+  let release = () => {}
+  const order: string[] = []
+  const first = withReviewLock(async () => {
+    await new Promise<void>(resolve => (release = resolve))
+    order.push('first')
+    return 1
+  })
+  expect(await withReviewLock(async () => 2)).toEqual({ busy: true })
+  const queued = withReviewLock(async () => void order.push('start-up'), { wait: true })
+  release()
+  expect(await first).toEqual({ busy: false, value: 1 })
+  await queued
+  expect(order).toEqual(['first', 'start-up'])
+  expect(await withReviewLock(async () => 3)).toEqual({ busy: false, value: 3 })
+})
+
+test('a note changed since the review goes back to scan and on through every stage', async () => {
+  const r = await reviewed()
+  const old = (await readManifest(r.fs, ROOT)).find(item => item.file === 'pnpm.md')
+  r.files.set(r.path, PNPM.replace('never npm', 'not yarn'))
+  const list = r.fs.list
+  const fs: ReviewFs = {
+    ...r.fs,
+    list: async path => (await list(path)).map(entry => (entry.name === 'pnpm.md' ? { ...entry, mtimeMs: 2_000 } : entry)),
+  }
+  const deps = { ...r.deps, fs }
+
+  await runReview('scan', DEFAULT_FLAGS, deps)
+  expect((await readManifest(r.fs, ROOT)).find(item => item.file === 'pnpm.md')?.stage).toBe('scan')
+  for (const stage of ['fetch', 'classify', 'offers'] as const) await runReview(stage, DEFAULT_FLAGS, deps)
+
+  const now = (await readManifest(r.fs, ROOT)).find(item => item.file === 'pnpm.md')
+  expect(now?.stage).toBe('offers')
+  expect(now?.hash).not.toBe(old?.hash)
+  expect(now?.mtimeMs).toBe(2_000)
+})
+
+test('after a restart the first-run card counts the notes still to review, unless declined', async () => {
+  const r = await reviewed()
+  r.files.set(`${MEMORY}/yarn.md`, FEEDBACK('yarn', 'Never use yarn.'))
+  await runReview('scan', DEFAULT_FLAGS, r.deps)
+  const dryScan = async () => {
+    throw new Error('a manifest exists, so no dry scan')
+  }
+
+  expect(await firstRunOfferAtStart({ fs: r.fs, root: ROOT, dryScan })).toEqual({ notes: 1, projects: 1 })
+  await writeFirstRunDecline(r.fs, ROOT, NOW.toISOString())
+  expect(await firstRunOfferAtStart({ fs: r.fs, root: ROOT, dryScan })).toBe(null)
+})
+
+test('a limit picks notes round-robin by project folder', () => {
+  const items = ['a', 'a', 'a', 'a', 'b', 'b', 'c'].map((dir, i) => ({ dir, i }))
+  expect(spreadByDir(items, 3).map(item => item.dir)).toEqual(['a', 'b', 'c'])
+  expect(spreadByDir(items, 5).map(item => item.dir)).toEqual(['a', 'b', 'c', 'a', 'b'])
+})
+
+test('clash prompt c2: same situation and opposite instructions only; the version is in the cache key', () => {
+  expect(CLASH_PROMPT_VERSION).toBe('c2')
+  expect(clashSystemPrompt()).toContain('same situation (the same tool, file or task)')
+  expect(clashSystemPrompt()).toContain('If unsure, return no clash.')
+  expect(clashKeyFor(['h1'], [{ id: 'r', text: 't' }])).toBe(sha256Hex(`${reviewModels().join(',')}\nc2\nh1\nr=t`))
+})
+
+test('a clash between two notes has no rule, so Edit and Retire the rule are not drawn', async () => {
+  const r = await reviewed({ 'installs.md': NPM }, user => [
+    { note: idOf(user, 'pnpm'), rule: null, other_note: idOf(user, 'with npm'), reason: 'pnpm against npm' },
+  ])
+  await runReview('clash', DEFAULT_FLAGS, r.deps)
+  const offer = (await clashOffers(r.store))[0]
+  const m = await model(r)
+  expect(m.offers.find(item => item.id === offer?.id)?.noRule).toBe(true)
+})
+
+test('the clashes.json record is written before the clash offer is added', async () => {
+  const r = await reviewed({}, user => [{ note: idOf(user, 'pnpm'), rule: 'r-npm', other_note: null, reason: 'npm against pnpm' }])
+  await r.store.addRule({ id: 'r-npm', scope: 'user', text: 'Always use npm.', hard: false })
+  const seen: boolean[] = []
+  const store: Store = {
+    ...r.store,
+    addOffer: async offer => {
+      seen.push((r.files.get(norm(clashesPath(ROOT))) ?? '').includes('rule|r-npm|'))
+      return r.store.addOffer(offer)
+    },
+  }
+
+  await runReview('clash', DEFAULT_FLAGS, { ...r.deps, store })
+
+  expect(seen).toEqual([true])
+})
+
+test('a note past the 24k-character clash cap is recorded as skipped (too-long), not done', async () => {
+  const extra: Record<string, string> = {}
+  for (let i = 1; i <= 20; i++) extra[`long-${String(i).padStart(2, '0')}.md`] = FEEDBACK(`long${i}`, `Rule ${i}. ${'x'.repeat(1300)}`)
+  const r = await reviewed(extra)
+
+  const summary = await runReview('clash', DEFAULT_FLAGS, r.deps)
+
+  expect(summary.byKind['too-long']).toBe(1)
+  const state = JSON.parse(r.files.get(norm(clashStatePath(ROOT))) ?? '{}') as Record<string, { status: string; lastError: string; skipped?: Record<string, string> }>
+  const entry = Object.values(state)[0]
+  expect(entry?.status).toBe('skipped')
+  expect(entry?.lastError).toBe('too-long')
+  expect(Object.values(entry?.skipped ?? {})).toEqual(['too-long'])
+})
+
+test('the $0.50 cost cap stops a run', async () => {
+  const r = await reviewed({ 'a.md': FEEDBACK('a', 'Rule a.'), 'b.md': FEEDBACK('b', 'Rule b.') })
+  let calls = 0
+  const fetch: ReviewFetch = async () => {
+    calls++
+    return {
+      status: 200,
+      text: async () =>
+        JSON.stringify({ model: 'fake/model', choices: [{ message: { content: JSON.stringify(RULE_ANSWER) } }], usage: { cost: 0.6 } }),
+    }
+  }
+
+  const summary = await runReview('classify', { ...DEFAULT_FLAGS, reprocess: true, concurrency: 1 }, { ...r.deps, fetch })
+
+  expect(calls).toBe(1)
+  expect(summary.stopped).toContain('cost cap')
 })

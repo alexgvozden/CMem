@@ -535,7 +535,7 @@ test('Make hard on a rule with a tool condition sets it hard', async () => {
   expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.hard).toBe(false)
 })
 
-test('the Phase 5 handlers change nothing', async () => {
+test('without first-run deps or a clash offer, these handlers draw nothing', async () => {
   const deps: PaneActionDeps = {
     store: {
       listOffers: async () => [],

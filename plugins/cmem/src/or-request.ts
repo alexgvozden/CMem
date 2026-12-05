@@ -178,7 +178,7 @@ export function buildClassifyRequest({ model, prompt, rules, models, system }: C
 }
 
 /** Bump when the clash prompt changes; the clash stage caches on it. */
-export const CLASH_PROMPT_VERSION = 'c1'
+export const CLASH_PROMPT_VERSION = 'c2'
 
 /** The longest note text sent in a clash check, in characters. */
 export const CLASH_NOTE_MAX_CHARS = 1200
@@ -228,7 +228,7 @@ export type ClashRequestInput = {
 /** The system prompt for the clash check (step 5.3). */
 export function clashSystemPrompt(): string {
   return [
-    'You compare auto-memory notes that a coding agent saved with the rules it follows. Find each note that contradicts a saved rule or another note: following one would break the other. Notes that agree, repeat each other or are about different things are not clashes.',
+    'You compare auto-memory notes that a coding agent saved with the rules it follows. Find each note that contradicts a saved rule or another note. It is a clash only when both cover the same situation (the same tool, file or task) and give opposite instructions for it, so following one would break the other. Notes that agree, repeat each other, add detail or are about different situations are not clashes. If unsure, return no clash.',
     '',
     'For each clash give note: the note\'s id; rule: the saved rule\'s id, or null; other_note: the other note\'s id, or null. Exactly one of rule and other_note is set. reason: one short sentence. List each pair once. Use only ids that appear below. When nothing clashes, clashes is [].',
     '',
@@ -239,14 +239,21 @@ export function clashSystemPrompt(): string {
 /** The user message for a clash check: the rules, then the notes. */
 export function clashUserMessage(notes: readonly ClashNote[], rules: readonly RuleInScope[]): string {
   const parts = ['Saved rules:', formatRules(rules), '', 'Notes:']
-  let used = 0
-  for (const note of notes) {
-    const text = note.text.slice(0, CLASH_NOTE_MAX_CHARS)
-    if (used + text.length > CLASH_PROMPT_MAX_CHARS) break
-    used += text.length
-    parts.push(`[${note.id}]`, text, '')
+  for (const note of notes.slice(0, clashNotesThatFit(notes))) {
+    parts.push(`[${note.id}]`, note.text.slice(0, CLASH_NOTE_MAX_CHARS), '')
   }
   return parts.join('\n')
+}
+
+/** How many of the notes, from the first, fit in a clash request; the rest are left out. */
+export function clashNotesThatFit(notes: readonly Pick<ClashNote, 'text'>[]): number {
+  let used = 0
+  for (let i = 0; i < notes.length; i++) {
+    const length = Math.min(notes[i]?.text.length ?? 0, CLASH_NOTE_MAX_CHARS)
+    if (used + length > CLASH_PROMPT_MAX_CHARS) return i
+    used += length
+  }
+  return notes.length
 }
 
 /** Builds the clash check's body, with the same privacy settings as every call. */

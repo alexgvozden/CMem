@@ -12,7 +12,13 @@ import { OPENROUTER_URL, isClassifyAnswer } from './classify'
 import { draftFor, isRuleRepeated, offerKind } from './capture'
 import { maskKeys } from './key'
 import { MODELS_CONFIG } from './models'
-import { CLASH_PROMPT_VERSION, REVIEW_PROMPT_VERSION, buildClashRequest, buildClassifyRequest } from './or-request'
+import {
+  CLASH_PROMPT_VERSION,
+  REVIEW_PROMPT_VERSION,
+  buildClashRequest,
+  buildClassifyRequest,
+  clashNotesThatFit,
+} from './or-request'
 import type { ClashNote } from './or-request'
 import { join, projectKey, toPosix } from './paths'
 import type { AddOfferInput, FileSystem, Store } from './store'
@@ -62,6 +68,8 @@ export type ReviewFlags = {
   /** Epoch milliseconds: only notes changed at or after this. */
   since?: number
   dryRun: boolean
+  /** Clash only over notes the classifier marked as rules (the start-up run). */
+  rulesOnly?: boolean
 }
 
 export const DEFAULT_FLAGS: ReviewFlags = {
@@ -269,15 +277,54 @@ export function addClashOnce(
     const id = clashOfferId(record.key)
     const made = await readClashes(fs, root)
     if (made[id] !== undefined) return undefined
-    await store.addOffer({ ...offer, kind: 'clash', id })
+    // The record is written first, so a crash between the two never makes the offer twice.
     made[id] = { ...record, created: iso }
     const path = clashesPath(root)
     const tmp = `${path}.tmp-${Date.now()}`
     await fs.write(tmp, JSON.stringify(made, null, 2) + '\n')
     await fs.rename(tmp, path)
+    await store.addOffer({ ...offer, kind: 'clash', id })
     return id
   })
   clashChain = run.catch(() => {})
+  return run
+}
+
+// One review at a time ---------------------------------------------------------
+
+/** What a second press answers while a review runs. */
+export const REVIEW_BUSY = 'A review is already running.'
+
+let reviewChain: Promise<unknown> = Promise.resolve()
+/** Runs holding or waiting for the lock. */
+let reviewHeld = 0
+
+/** True while a review (pane, `/cmem-review` or the start-up clash run) holds or waits for the lock. */
+export function isReviewRunning(): boolean {
+  return reviewHeld > 0
+}
+
+/**
+ * Runs `fn` alone: the pane's Review, every `/cmem-review` stage and the
+ * start-up clash run go through this one chain, so the manifest and
+ * `progress.json` are written by one run at a time. With `wait` the run is
+ * chained after the one in hand (the start-up jobs); without it, a run while
+ * another holds the lock answers `{ busy: true }` and does nothing.
+ */
+export function withReviewLock<T>(
+  fn: () => Promise<T>,
+  opts: { wait?: boolean } = {},
+): Promise<{ busy: true } | { busy: false; value: T }> {
+  if (reviewHeld > 0 && !opts.wait) return Promise.resolve({ busy: true })
+  reviewHeld++
+  const run = reviewChain.then(async () => {
+    try {
+      return { busy: false as const, value: await fn() }
+    } finally {
+      reviewHeld--
+    }
+  })
+  reviewChain = run.catch(() => {})
   return run
 }
 
@@ -512,6 +559,34 @@ export async function resolveProjectDir(
   return path ? projectKey(path, exists) : undefined
 }
 
+/**
+ * Up to `limit` items, taken round-robin by project folder (`dir`), so a first
+ * small batch covers many projects rather than the first one only. Each
+ * folder's own order is kept.
+ */
+export function spreadByDir<T extends { dir: string }>(items: readonly T[], limit: number): T[] {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const group = groups.get(item.dir)
+    if (group) group.push(item)
+    else groups.set(item.dir, [item])
+  }
+  const queues = [...groups.values()]
+  const out: T[] = []
+  for (let round = 0; out.length < limit; round++) {
+    let any = false
+    for (const queue of queues) {
+      const item = queue[round]
+      if (item !== undefined) {
+        any = true
+        if (out.length < limit) out.push(item)
+      }
+    }
+    if (!any) break
+  }
+  return out
+}
+
 /** Runs `fn` over `items` with at most `n` at a time, until `stop()` says so. */
 async function pool<T>(items: readonly T[], n: number, fn: (item: T) => Promise<void>, stop: () => boolean) {
   let next = 0
@@ -567,7 +642,30 @@ export function isClashAnswer(value: unknown): value is ClashAnswer {
 }
 
 /** One project's entry in `review/clash.json`. */
-type ClashGroupState = { key: string; status: ItemStatus; attempts: number; lastError: string | null; updated: string }
+type ClashGroupState = {
+  key: string
+  status: ItemStatus
+  attempts: number
+  lastError: string | null
+  /** Notes left out of the request, by note key, with the reason (`too-long`). */
+  skipped?: Record<string, string>
+  updated: string
+}
+
+/**
+ * True when `review/clash.json` holds a record from an earlier clash run, so
+ * the person has run the clash check in the foreground at least once.
+ */
+export async function hasClashRecord(fs: Pick<FileSystem, 'read' | 'exists'>, root: string): Promise<boolean> {
+  try {
+    const path = clashStatePath(root)
+    if (!(await fs.exists(path))) return false
+    const parsed = JSON.parse(await fs.read(path)) as unknown
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0
+  } catch {
+    return false
+  }
+}
 
 /** The clash cache key: models, clash prompt version, the note hashes and the rule texts. */
 export function clashKeyFor(noteHashes: readonly string[], rules: readonly Pick<Rule, 'id' | 'text'>[]): string {
@@ -669,6 +767,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       summary.errors.list = 1
     }
     const found: ManifestItem[] = []
+    const changed: ManifestItem[] = []
     for (const dir of [...dirs].sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const memory = join(deps.projectsDir, dir.name, 'memory')
       let notes: ReviewEntry[]
@@ -680,13 +779,27 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       notes = notes.filter((e) => e.kind === 'file' && /\.md$/i.test(e.name) && e.name.toUpperCase() !== 'MEMORY.MD')
       if (notes.length === 0) continue
       let project: string | undefined
+      // A dry scan only counts, so it skips the slow folder lookup.
       try {
-        project = deps.resolveProject ? await deps.resolveProject(dir.name) : undefined
+        project = deps.resolveProject && !flags.dryRun ? await deps.resolveProject(dir.name) : undefined
       } catch {
         project = undefined
       }
       for (const note of notes.sort((a, b) => (a.name < b.name ? -1 : 1))) {
         const key = `${dir.name}/${note.name}`
+        const known = byKey.get(key)
+        if (known !== undefined) {
+          // A note changed since it was fetched goes back to fetch, and on through every stage.
+          if (
+            note.mtimeMs !== undefined &&
+            known.mtimeMs !== note.mtimeMs &&
+            known.stage !== 'scan' &&
+            wanted({ key, file: note.name, mtimeMs: note.mtimeMs })
+          ) {
+            changed.push({ ...known, mtimeMs: note.mtimeMs })
+          }
+          continue
+        }
         const item: ManifestItem = {
           key,
           path: join(memory, note.name),
@@ -704,7 +817,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         if (!byKey.has(key) && wanted(item)) found.push(item)
       }
     }
-    const added = flags.limit === undefined ? found : found.slice(0, flags.limit)
+    const added = flags.limit === undefined ? found : spreadByDir(found, flags.limit)
     summary.selected = added.length
     summary.notes = added.length
     summary.projects = new Set(added.map((item) => item.dir)).size
@@ -712,6 +825,9 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     summary.batches = 1
     if (!flags.dryRun) {
       for (const item of added) byKey.set(item.key, item)
+      for (const item of changed) {
+        byKey.set(item.key, { ...item, stage: 'scan', status: 'done', attempts: 1, lastError: null, updated: iso() })
+      }
       await saveManifest()
       await appendProgress({ stage, batch: 1, done: added.length, skipped: 0, failed: 0 })
       await deps.log({ type: 'review_batch', stage, batch: 1, done: added.length, skipped: 0, failed: 0 })
@@ -736,7 +852,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     return false
   }
   let selected = [...byKey.values()].filter(eligible).sort((a, b) => (a.key < b.key ? -1 : 1))
-  if (flags.limit !== undefined) selected = selected.slice(0, flags.limit)
+  if (flags.limit !== undefined) selected = spreadByDir(selected, flags.limit)
   summary.selected = selected.length
   if (stage !== 'clash' && (flags.dryRun || selected.length === 0)) return summary
 
@@ -922,8 +1038,12 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       summary.byKind.repeat = (summary.byKind.repeat ?? 0) + 1
       return { status: 'skipped', patch: { result: 'repeat' } }
     }
-    // A reprocessed note replaces its earlier pending offer.
-    for (const offer of await store.listOffers()) if (offer.note === item.path) await store.removeOffer(offer.id)
+    // A reprocessed note replaces its own earlier pending offer; clash offers on the note stay.
+    if (item.offerId !== undefined) {
+      for (const offer of await store.listOffers()) {
+        if (offer.id === item.offerId && offer.kind !== 'clash') await store.removeOffer(offer.id)
+      }
+    }
     const text = await fs.read(rawPath(root, item))
     const updates = named ? named.id : null
     const kind = offerKind(answer, updates)
@@ -954,12 +1074,21 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     type ClashCache = { answer: ClashAnswer; model: string; cacheKey: string; created: string }
     type Unit = { group: string; own: ManifestItem[]; notes: ManifestItem[]; rules: Rule[]; key: string }
 
-    const fetched = [...byKey.values()].filter((item) => item.hash !== undefined).sort((a, b) => (a.key < b.key ? -1 : 1))
+    // Only notes the classifier has seen; never fetched-but-unclassified ones. The start-up run also keeps only rules.
+    const classified = [...byKey.values()]
+      .filter(
+        (item) =>
+          item.hash !== undefined &&
+          (item.stage === 'classify' || item.stage === 'offers') &&
+          (item.status === 'done' || item.status === 'skipped'),
+      )
+      .sort((a, b) => (a.key < b.key ? -1 : 1))
     const answers = new Map<string, ClassifyAnswer>()
-    for (const item of fetched) {
+    for (const item of classified) {
       const entry = item.cacheKey ? await readCache(item.cacheKey) : undefined
       if (entry) answers.set(item.key, entry.answer)
     }
+    const fetched = flags.rulesOnly === true ? classified.filter((item) => answers.get(item.key)?.is_memory === true) : classified
     const aboutUser = fetched.filter((item) => {
       const answer = answers.get(item.key)
       return answer !== undefined && answer.is_memory && answer.scope === 'user'
@@ -1018,6 +1147,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       }
     }
 
+    const tooLong = new Map<string, string[]>()
     const processUnit = async (unit: Unit): Promise<Outcome> => {
       const ids = unit.notes.map((_, i) => `n${i + 1}`)
       const texts: string[] = []
@@ -1025,6 +1155,13 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         const text = await fs.read(rawPath(root, note))
         if (sha256Hex(text) !== note.hash) return { status: 'failed', error: 'raw_changed' }
         texts.push(text)
+      }
+      // Notes past the request's character cap are left out, and recorded as skipped.
+      const fit = clashNotesThatFit(texts.map((text) => ({ text })))
+      const cut = unit.notes.slice(fit).map((note) => note.key)
+      if (cut.length > 0) {
+        tooLong.set(unit.group, cut)
+        summary.byKind['too-long'] = (summary.byKind['too-long'] ?? 0) + cut.length
       }
       let entry = flags.reprocess ? undefined : await readClashCache(unit.key)
       if (entry) summary.cached++
@@ -1100,6 +1237,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         await deps.logClash?.({ type: 'note_clash', offerId, ...(updates === null ? {} : { ruleId: updates }) })
       }
       summary.byKind.clash = (summary.byKind.clash ?? 0) + made
+      // A project with notes left out is not done: it is skipped, with the reason `too-long`.
+      if (cut.length > 0) return { status: 'skipped' }
       return made > 0 ? { status: 'done' } : { status: 'skipped' }
     }
 
@@ -1120,11 +1259,13 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
           }
           const prior = state[unit.group]
           const attempts = prior !== undefined && prior.key === unit.key ? prior.attempts + 1 : 1
+          const cut = outcome.status === 'failed' ? undefined : tooLong.get(unit.group)
           state[unit.group] = {
             key: unit.key,
             status: outcome.status,
             attempts,
-            lastError: outcome.status === 'failed' ? maskKeys(outcome.error) : null,
+            lastError: outcome.status === 'failed' ? maskKeys(outcome.error) : cut ? 'too-long' : null,
+            ...(cut ? { skipped: Object.fromEntries(cut.map((key) => [key, 'too-long'])) } : {}),
             updated: iso(),
           }
           if (outcome.status === 'failed') {

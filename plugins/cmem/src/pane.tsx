@@ -71,6 +71,8 @@ export type PaneOffer = {
   old?: { text: string; source: string }
   /** A note clash's auto-memory note: its path as shown and its text. */
   note?: { path: string; text: string }
+  /** A note clash with no rule (two notes, `updates` null): Edit the rule and Retire the rule are not drawn. */
+  noRule?: boolean
 }
 
 /** Where a rule that came from an auto-memory note stands against that note. */
@@ -692,22 +694,28 @@ export async function renderPaneView(
 
     // In shadow mode the note clash's buttons are all drawn dim.
     if (noteClash) {
+      // Two notes with no rule: only Keep both, since there is no rule to edit or retire.
+      const ruleButtons = offer.noRule !== true
       body.push(
         <Box key={`clash-actions-${id}`} flexDirection="row">
-          <Button
-            key={`edit-rule-${id}`}
-            variant={shadow ? undefined : 'primary'}
-            dimColor={shadow}
-            onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}
-          >
-            Edit the rule
-          </Button>
+          {ruleButtons ? (
+            <Button
+              key={`edit-rule-${id}`}
+              variant={shadow ? undefined : 'primary'}
+              dimColor={shadow}
+              onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}
+            >
+              Edit the rule
+            </Button>
+          ) : null}
           <Button key={`keep-both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepBoth(id)}>
             Keep both
           </Button>
-          <Button key={`retire-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onRetireRule(id)}>
-            Retire the rule
-          </Button>
+          {ruleButtons ? (
+            <Button key={`retire-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onRetireRule(id)}>
+              Retire the rule
+            </Button>
+          ) : null}
         </Box>,
       )
     } else {

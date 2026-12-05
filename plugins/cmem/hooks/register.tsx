@@ -12,17 +12,27 @@ import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
 import { renderPaneView } from '../src/pane'
-import { PANE_ID, PANE_TITLE, buildPaneModel, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
+import {
+  PANE_ID,
+  PANE_TITLE,
+  buildPaneModel,
+  firstRunOfferAtStart,
+  paneHandlers,
+  readPaneState,
+  remainingNotes,
+  setFirstRunOffer,
+} from '../src/pane-actions'
 import type { PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { join, projectKey, storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
+  REVIEW_BUSY,
   formatReviewSummary,
+  hasClashRecord,
   parseReviewArgs,
-  readFirstRunDecline,
-  readManifest,
   resolveProjectDir,
   runReview,
+  withReviewLock,
 } from '../src/review'
 import type { NoteClashEvent, ReviewDeps, ReviewEvent, ReviewFs } from '../src/review'
 import { openStore } from '../src/store'
@@ -481,47 +491,45 @@ export const register: Register = on => {
       description: 'Review auto-memory notes in stages: scan, fetch, classify, offers, clash',
     })
 
-    // Step 5.2: the first-run offer. A dry scan counts the notes when no review
-    // has run and the person has not declined; the scan writes nothing.
-    try {
-      homePath ??= await resolveHome($)
-      const root = cmemRoot()
-      const home = homePath
-      if (home && root) {
-        const fs = fsOf($)
-        const manifest = await readManifest(fs, root)
-        const declined = await readFirstRunDecline(fs, root)
-        if (manifest.length === 0 && !declined) {
-          const summary = await runReview('scan', { ...DEFAULT_FLAGS, dryRun: true }, await reviewDepsFor($, home, root))
-          if (summary.notes > 0) {
-            await setFirstRunOffer($, { notes: summary.notes, projects: summary.projects })
-            redrawPane($)
-          } else {
-            await setFirstRunOffer($, null)
-          }
-        } else {
-          await setFirstRunOffer($, null)
-        }
-      }
-    } catch {
-      // The offer is optional; a session start must never fail for it.
-    }
-
-    // Step 5.3: the clash stage again, in the background. Its cache key covers
-    // the note hashes and the rule texts, so only a change makes a call.
-    backgroundClash = (async () => {
+    // The start-up review work runs in the background, through the one review
+    // lock, and redraws when done; a session start never waits for it. Each
+    // start (clear, resume, compact) chains its run after the last one.
+    const startUp = async (): Promise<void> => {
       homePath ??= await resolveHome($)
       const root = cmemRoot()
       const home = homePath
       if (!home || !root) return
-      const manifest = await readManifest(fsOf($), root)
-      // Nothing to compare until the review has reached its offers.
-      if (!manifest.some(item => item.stage === 'offers')) return
+      const fs = fsOf($)
+
+      // Step 5.2: the first-run card, from the notes left to classify, or from
+      // a dry scan (which writes nothing) when no review has run yet.
+      try {
+        const offer = await firstRunOfferAtStart({
+          fs,
+          root,
+          dryScan: async () => runReview('scan', { ...DEFAULT_FLAGS, dryRun: true }, await reviewDepsFor($, home, root)),
+        })
+        await setFirstRunOffer($, offer)
+        redrawPane($)
+      } catch {
+        // The offer is optional; a session start must never fail for it.
+      }
+
+      // Step 5.3: the clash stage again, only once the person has run it in the
+      // foreground. Its cache key covers the note hashes and the rule texts, so
+      // only a change makes a call; it looks only at classified rule notes.
+      if (!(await hasClashRecord(fs, root))) return
       const apiKey = await reviewKey($)
       if (apiKey === undefined) return
-      const summary = await runReview('clash', DEFAULT_FLAGS, await reviewDepsFor($, home, root, apiKey))
+      const summary = await runReview('clash', { ...DEFAULT_FLAGS, rulesOnly: true }, await reviewDepsFor($, home, root, apiKey))
       if (summary.done > 0) redrawPane($)
-    })().catch(() => {})
+    }
+    backgroundClash = backgroundClash
+      .then(() => withReviewLock(startUp, { wait: true }))
+      .then(
+        () => {},
+        () => {},
+      )
 
     return next(e)
   })
@@ -668,11 +676,14 @@ export const register: Register = on => {
         apiKey = k.key
       }
 
-      // The start-up clash run writes the same state files; let it finish first.
-      if (parsed.stage === 'clash') await backgroundClash
-      const summary = await runReview(parsed.stage, parsed.flags, await reviewDepsFor($, homePath, root, apiKey))
+      // One review at a time: the pane's Review, every stage here and the start-up runs share one lock.
+      const home = homePath
+      const result = await withReviewLock(async () =>
+        runReview(parsed.stage, parsed.flags, await reviewDepsFor($, home, root, apiKey)),
+      )
+      if (result.busy) return { text: REVIEW_BUSY }
       redrawPane($)
-      return { text: formatReviewSummary(summary) }
+      return { text: formatReviewSummary(result.value) }
     } catch (error) {
       return { text: `CMem review failed: ${maskKeys(String((error as Error)?.message ?? error)).slice(0, 300)}` }
     }
