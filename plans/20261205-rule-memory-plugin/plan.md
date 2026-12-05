@@ -1,0 +1,785 @@
+# CMem: rule memory that listens and applies rules
+
+## Goal
+
+CMem is a Claude Code plugin (a hooks module plus its own pane) that catches the rules a user states while working, offers in its pane to save each one with the right scope, and hands every saved rule over before the action it governs: soft rules go in beside the prompt, and hard rules may refuse a tool call, tell the model what to do instead and inform the user. The OpenRouter key for its classifier is set outside the chat and kept outside the repo. Existing auto-memory notes are reviewed when the plugin first starts.
+
+Success, as decided for CMEM-IDEA-001:
+
+- The user no longer has to repeat rules: restated rules fall clearly in the weeks after CMem ships.
+- Claude clearly follows them better: replayed past cases are caught before the action.
+- More than half of the save offers are accepted, and there are fewer than one false offer a day.
+
+## Context
+
+Research facts, read on 2026-12-05. The research file is `ideas/CMEM-IDEA-001-memory-that-listens-and-applies-rules/research.json`, cited here as `research.json`. The `data/` notes beside it are gitignored and stay out of the repo; only counts and model results are taken from them here.
+
+- Verdict: go with changes, medium confidence; the user decided go (`research.json:5-9`, `ideas/ideas.json`). The research assumed CMem would be built inside ag; it was decided since that CMem is its own plugin and repo and must not depend on ag (`CLAUDE.md`).
+- About 45 to 55 rules were stated in six weeks of real use, only about 8 as an explicit "save this". About 7 times a saved rule still failed: 4 were ignored, 2 were saved to the wrong project and 1 was over-applied (`research.json:11`).
+- Rules come as corrections and complaints, not after "remember": that word appeared once in 1,887 typed messages. Spotting a rule has to read correction language (`research.json:12`).
+- About 55% of the rules were global and 45% belonged to one project. Scope, clashes and updating an old rule matter more than storing more notes (`research.json:13`, the gap section `research.json:96-160`).
+- Timing limit: context that a hook adds on a tool call reaches the model after the tool has run. A rule must therefore refuse before the call or go in with the prompt (`research.json:14`, `research.json:123`, `research.json:783`). Hook text is read as a low-authority reminder and may be ignored too (S24, `research.json:549`, `research.json:790`).
+- Instruction following falls as rules pile up, to about 68% at 500 instructions (IFScale, https://arxiv.org/abs/2507.11538, `research.json:1261`). So only the rules that match go in, never the whole list.
+- Classifier on OpenRouter, as the research measured it (S38, S39, `research.json:15`, `data/openrouter-models.md`): `google/gemini-3.5-flash-lite` got 35 of 35 test prompts right, with latency 0.69 s median, 0.85 s p90 and 1.06 s max, at about $0.18 per 1000 calls. It needs `reasoning: {effort: "minimal"}`. `qwen/qwen4-35b-a3b` on Alibaba also got 35 of 35, and 10 of 10 rule matches, at about $0.03 per 1000 calls and 0.63 s median. Every call uses a strict `json_schema` response format, `provider: {require_parameters: true}`, `max_tokens: 300` and temperature 0. These two are the research's picks; step 1.4 compares them with other models under the privacy settings below, and the user picks (Q9).
+- **Decided 2026-12-05 (Q7):** no training on prompts is allowed. Every OpenRouter call CMem makes (the live classifier, the review job, the model comparison and the tests) sends `provider: {data_collection: "deny"}`, with `zdr: true` as well unless Q10 decides otherwise. A model or provider that cannot route that way is not used, and nothing falls back to a provider without these settings.
+- OpenRouter's data policy, read 2026-12-05:
+  - Provider routing (https://openrouter.ai/docs/guides/routing/provider-selection): `data_collection` defaults to `"allow"`, which allows "providers which store user data non-transiently and may train on it". `"deny"` means "use only providers which do not collect user data". The page does not say whether a provider that keeps prompts for a time without training them counts as collecting. `zdr: true` is a separate setting that restricts routing "to only ZDR (Zero Data Retention) endpoints". `require_parameters: true` routes only to providers that support every parameter sent.
+  - Zero data retention (https://openrouter.ai/docs/guides/features/zdr): there are three tiers. ZDR is "no routine storage after processing" and no training. Safety Retention providers may keep prompts and responses to prevent abuse, but do not train on them. Retention and Training providers may store prompts and train on them. With `zdr: true`, Safety Retention endpoints are still used if the account's privacy settings allow them. Account-wide ZDR is set at https://openrouter.ai/settings/privacy, and the request setting works as an OR with it. OpenRouter's own ZDR exceptions are storage the user asks for and legal CSAM review.
+  - Privacy and logging (https://openrouter.ai/docs/features/privacy-and-logging): the account's training opt-out stops routing to providers that train. Apart from ZDR, OpenRouter has no routing rule based on retention.
+  - So "no training" and "no storing" are different settings. `data_collection: "deny"` covers training, and only `zdr: true` also rules out routine storage. Q10 asks which to require.
+- OpenRouter models, read 2026-12-05 from https://openrouter.ai/api/v1/models (464 models), each model's `/api/v1/models/<id>/endpoints` and the public ZDR list at `/api/v1/endpoints/zdr`. Prices are per 1M tokens, input/output. The endpoints API has no data-policy field, so routing under `data_collection: "deny"` is checked live in step 1.4.
+  - `google/gemini-3.5-flash-lite`, $0.30/$2.50: ZDR only on Google Vertex (standard $0.30/$2.50, priority $0.54/$4.50, flex $0.15/$1.25 but degraded that day). Google AI Studio is not ZDR.
+  - `qwen/qwen4-35b-a3b`, $0.06/$0.36: Alibaba, the research's pinned provider, is not ZDR, so that pin is dropped. ZDR endpoints with structured outputs are PrimeIntellect (flex $0.03/$0.18, fp8 $0.06/$0.36), Venice $0.04/$0.30, Featherless $0.054/$0.324, Makora and AkashML at $0.06/$0.36.
+  - Other cheap models with structured outputs on ZDR endpoints:
+    - `google/gemini-3.1-flash-lite` $0.25/$1.50 (Vertex).
+    - `openai/gpt-oss-20b` from $0.018/$0.09 (AkashML; also DeepInfra, CoreWeave, Parasail, Groq and PrimeIntellect).
+    - `openai/gpt-oss-120b` from $0.03/$0.15 (Near AI; also CoreWeave, AkashML, DeepInfra, Groq and Cerebras).
+    - `deepseek/deepseek-v4.1-flash` from $0.05/$0.48 (Wafer, DeepInfra and others).
+    - `z-ai/glm-5.3-flash` from $0.036/$0.081 (Relace, Pareto, Wafer and Fireworks; Z.AI itself is not ZDR).
+    - `mistralai/ministral-8b-2512` $0.15/$0.15 and `mistralai/mistral-small-2603` $0.15/$0.60 (Mistral's ZDR endpoint).
+    - `upstage/solar-mini-4-5` $0.01/$0.04 (Upstage's ZDR endpoint).
+    - `openai/gpt-6-luna` $0.10/$0.50 (OpenAI's ZDR endpoint, flex $0.05/$0.25).
+    - `anthropic/claude-haiku-5.5` $0.10/$0.50 (structured outputs on a ZDR endpoint only on Vertex).
+    - `google/gemma-4-26b-a4b-it` from $0.048/$0.174 (PrimeIntellect flex and others).
+  - Left out: `meta-llama/llama-3.1-8b-instruct` has structured outputs on one ZDR endpoint only, at $0.22/$0.22. The `:batch` variants cannot serve live calls.
+- Volume: 1,887 typed messages in six weeks (`research.json:12`) is about 1,360 a month. This is the base for step 1.4's monthly cost estimate.
+- **Decided 2026-12-05 (Q4, changed from C to A plus manual removal):** auto-memory notes are kept untouched, and the user removes migrated notes by hand later. Claude Code loads the `MEMORY.md` index into every session, while CMem adds only the rules that match, so a deleted note would be lost whenever CMem misses a match or is off or missing. The review still turns each note into an offer, and an accepted offer becomes a rule with `sourceRef` set to the note (step 5.1). Step 5.3 checks notes against rules for clashes. Step 7.1 adds CMem-only mode for a trial: every note is backed up, Claude Code stops loading them, and one command restores them. From step 8.1, after the trial, the user may remove a migrated note in the pane once its rule has proved itself, with a kept copy and Restore.
+- The user asked (2026-12-05) to back up the notes so they can be restored, and to run on CMem alone for a while. This is step 7.1 and the Phase 7 gate; the trial's length is Q11.
+- RAID mitigations (`research.json:853-990`): cheap word checks first and the model only on candidates; a hard 1.5 s timeout that does nothing on timeout (`:865`); each miss logged visibly in the pane (`:877`); refusal kept for rules the user marks hard, with the others going in with the prompt (`:883`).
+- Experiments to reuse as checks (`research.json:990-1006`): replay about 7 failed-rule cases handed over three ways; run both models over 100 paraphrased real messages; run a log-only listener for one week.
+- Mod API, Claude Code 2.1.325 (plugin-authoring skill, `types/claude-code.d.ts` and `reference.md`):
+  - In `prompt.submit`, `next({...e, context: [...]})` adds text the model reads beside the prompt, which the user never sees. `next(e)` resolves once the prompt has entered, so work done after it does not delay the prompt.
+  - In `tool.call`, `{deny: text}` hands the model the text as the tool's error result before the tool runs. A failing guard is skipped, so it fails open, unless it has a `.catch`.
+  - `$.http.fetch` has no timeout option, so a race against `$.clock.sleep` provides one. Plugin requests go through the host's web-fetch policy.
+  - `$.process.run` takes `timeoutMs`. `$.ui.toast`, `$.ui.status` and `$.store` are available, and panes are built with `atom`, `$.ui.open` and `ui.render`.
+  - Manifest `userConfig` values reach `register` as `options`, and sensitive ones are kept in secure storage.
+- Claude Code memory docs (https://code.claude.com/docs/en/memory, read 2026-12-05): CLAUDE.md and auto memory are "context, not enforced"; to block an action, a PreToolUse hook is needed. Auto memory lives in `~/.claude/projects/<project>/memory/`, with `MEMORY.md` as an index of `- [Title](file.md) — line` entries. Each note has frontmatter `name`, `description`, `metadata.type` (feedback, project, reference or user) and `modified`.
+- Turning auto memory off, from the same page ("Enable or disable auto memory", read 2026-12-05):
+  - Claude Code has its own switch, so step 7.1 never has to move note files. The `/memory` toggle saves `autoMemoryEnabled` in the user settings, `~/.claude/settings.json`. `{"autoMemoryEnabled": false}` in a project's settings turns it off for that project only, and the environment variable `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` turns it off for a process.
+  - While auto memory is on, the first 200 lines or 25KB of `MEMORY.md` load at session start. With it off, notes are neither loaded nor written, so during a trial CMem's capture is the only memory. The page does not say that turning it off deletes notes; the switch only changes settings, so the files stay on disk.
+  - The toggle cannot turn auto memory back on in background sessions or in sessions started by another Claude Code session; the page says to run `claude` in a terminal and use `/memory` there. CMem's restore writes the setting directly, so it does not depend on the toggle.
+  - `autoMemoryDirectory` can point auto memory to another folder. Notes are not swept by `cleanupPeriodDays`.
+- Hooks docs (https://code.claude.com/docs/en/hooks, read 2026-12-05): a context string is capped at 10,000 characters.
+- On the development machine, 11 projects have auto-memory notes, about 103 in all: 69 feedback, 25 project, 7 reference and 2 user (`data/current.md`). So the start-time review is a small LLM job of a few minutes.
+- Precedent for the key: ag keeps provider keys in a DPAPI current-user file on Windows, the Keychain on macOS and `secret-tool` on Linux. The key is set by the user in their own terminal with a masked prompt and never printed (`../AgentsPlugin/plugins/ag/scripts/keystore.ps1:1-13`, `:111-250`). CMem copies the approach under its own name, without calling ag.
+- Packaging precedent: `../AgentsPlugin/.claude-plugin/marketplace.json` points to `./plugins/ag`, whose `hooks/hooks.json` lists `./register.tsx` and whose `types/index.d.ts` declares its `PluginState`.
+
+## Solution design
+
+CMem is one hooks module. Pure modules hold the logic (store, pre-filter, request builder, classifier, matcher, review, note check), so they can be tested without a session. The module wires them to four events: `prompt.submit` (capture, and soft rules), `tool.call` (hard rules), `session.start` (pane, commands, first-run review) and `ui.render` (the pane). Every saved rule and offer lives in JSON files under `~/.claude/cmem/`, outside every repo. The classifier is the only network call. It runs only on prompts that pass a word check, it never blocks or delays the prompt, and every call goes only to OpenRouter endpoints that neither train on nor keep prompts. Which models it uses is decided by a measured comparison (step 1.4) before the capture loop is built. For a trial, CMem-only mode (step 7.1) backs up every auto-memory note and turns Claude Code's auto memory off, and a standalone restore script brings everything back even when CMem itself is broken.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph Session[Claude Code session]
+    P[User prompt] --> PS[prompt.submit hook]
+    TC[Tool call] --> TG[tool.call guard]
+    SS[session.start] --> RV[Auto-memory review]
+    PANE[CMem pane]
+  end
+  PS -->|matched soft rules as context| M[Model]
+  PS -->|after next: candidate text| PF[Word pre-filter]
+  PF -->|candidates only| CL[Classifier client]
+  CL -->|1.5 s timeout, fails open| OR[(OpenRouter: picked models, no-training ZDR endpoints only)]
+  MC[model-compare script, step 1.4] -->|same request body, eval sets| OR
+  MC --> RPT[Model report, user picks]
+  RPT --> CFG[(config/models.json)]
+  CFG --> CL
+  CL --> OF[Offers]
+  OF --> PANE
+  PANE -->|save, edit scope, mark hard, dismiss| ST[(Rule store ~/.claude/cmem)]
+  TG -->|match hard rules| ST
+  TG -->|deny with do-instead text| M
+  TG --> T[Toast and pane activity]
+  PS -->|match soft rules| ST
+  AM[(Auto-memory notes)] -->|read only| RV
+  RV -->|raw copy, manifest, cached results| RS[(review folder ~/.claude/cmem/review)]
+  RV -->|offers and clash offers| OF
+  PANE -->|Remove or Restore, user-started| AM
+  PANE -->|CMem-only on, off or keep, user-started| CO[cmem-only script]
+  CO -->|copy and hash every note and MEMORY.md| BK[(backup ~/.claude/cmem/backup)]
+  CO -->|autoMemoryEnabled false, or its old value back| CCS[(~/.claude/settings.json)]
+  BK -->|restore, hash-checked| AM
+  K[cmem-key script in the user's terminal] --> KS[(OS key store)]
+  CL -->|reads key once per session| KS
+  ST --> EV[(events.jsonl)]
+```
+
+### High-level design
+
+Files under `~/.claude/cmem/`. Each write goes to a temporary name and is then renamed.
+
+- `rules/user.json`: rules for every project.
+- `rules/projects/<project-key>.json`: rules for one project. The key is a slug of the repo's root path, or of the working folder when it is not a repo.
+- `offers.json`: pending offers.
+- `events.jsonl`: the measurement log.
+- `settings.json`: `shadow`, `classifier: on|off`, `maxInjected`, and an optional `models` override.
+- `review/`: the auto-memory review job.
+- `proof.json`: rules that passed their replay case (step 6.2), read by step 8.1.
+- `cmem-only.json`: CMem-only mode's state: `{state: on|off, backup: <timestamp>, prior: <old autoMemoryEnabled value, or absent>, started, ended, outcome: kept|restored|null}`.
+- `backup/<timestamp>/`: step 7.1's backup. It holds `files/<project-key>/` (every note and `MEMORY.md`, byte for byte), `settings.json` (a copy of `~/.claude/settings.json`), `manifest.json` (each file's original path, size and SHA-256), `restore.mjs` (a copy of the restore script) and `displaced/` (a note changed during the trial, kept aside before its backup is put back).
+- `removed/<project-key>/`: copies of notes the user removed, with their `MEMORY.md` line and its position, for Restore.
+- `model-compare/` and `reports/`: the model comparison's raw answers and the HTML reports.
+
+In the repo, `plugins/cmem/config/models.json` holds the models picked in step 1.4 (`primary`, `fallback` and each model's own settings). Until the pick, it holds the research's two picks.
+
+Rule:
+
+```json
+{
+  "id": "r-20261205-ab12",
+  "scope": "user | project",
+  "project": "<project-key, project scope only>",
+  "text": "Run the test suite on CI, not locally.",
+  "when": { "tools": ["Bash"], "match": "\\b(vitest|jest|pytest)\\b", "words": ["test", "tests"], "always": false },
+  "hard": false,
+  "instead": "Push the branch and read the CI result.",
+  "source": "prompt | auto-memory | manual",
+  "sourceRef": "<auto-memory file path, auto-memory only>",
+  "supersedes": "<rule id or null>",
+  "status": "active | retired",
+  "created": "2026-12-05T10:00:00Z",
+  "updated": "2026-12-05T10:00:00Z",
+  "stats": { "injected": 0, "denied": 0, "lastFired": null }
+}
+```
+
+- An offer is `{id, kind: new|update|clash, draft: <rule fields>, updates: <rule id or null>, note: <auto-memory path or null>, excerpt: <first 200 characters of the prompt or note>, model, created}`. The excerpt stays in the local file only.
+- Classifier output, from the research schema widened with `when` and `instead`: `{is_memory, kind, scope, updates, text, when, instead}`, with a strict JSON schema.
+- An event is `{ts, type: offer_shown|offer_accepted|offer_dismissed|offer_not_rule|rule_injected|rule_denied|rule_repeated|classify_timeout|classify_error|note_clash|note_removed|note_restored|cmem_only_on|cmem_only_off|cmem_only_kept, ruleId?, offerId?, model?, ms?}`. It never holds the key or a prompt's text.
+
+Capturing a rule:
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant H as prompt.submit hook
+  participant S as Rule store
+  participant C as Classifier
+  participant O as OpenRouter
+  participant P as CMem pane
+  U->>H: prompt
+  H->>S: match soft rules for this prompt and project
+  H->>H: next(e with matched rules as context)
+  Note over H: the prompt is in, nothing waits from here
+  H->>H: word pre-filter
+  alt candidate
+    H->>C: prompt and the rules in scope
+    C->>O: picked primary, then fallback, with data_collection deny and zdr
+    O-->>C: is_memory, scope, updates, when, instead
+    C-->>H: draft, or nothing on timeout or error
+    H->>P: offer (new, update or clash) and a toast
+    U->>P: Save, change scope, mark hard, or Dismiss
+    P->>S: write rule, retire the one it supersedes
+  end
+```
+
+Applying a hard rule:
+
+```mermaid
+sequenceDiagram
+  participant M as Model
+  participant G as tool.call guard
+  participant S as Rule store
+  actor U as User
+  M->>G: Bash "pnpm vitest run cart"
+  G->>S: hard rules in scope matching tool and command
+  alt a hard rule matches
+    G-->>M: deny "CMem rule: run tests on CI. Do instead: push and read the CI result."
+    G->>U: toast and pane activity line
+  else no match, or the guard fails
+    G->>M: next(e), the tool runs
+  end
+```
+
+Migrating an auto-memory note, and removing it later:
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant R as Review job
+  participant N as Auto-memory notes
+  participant S as Rule store
+  participant P as CMem pane
+  R->>N: copy each note to the raw store, read only
+  R->>P: one offer per note
+  U->>P: Save
+  P->>S: rule with sourceRef set to the note
+  R->>S: clash check against rules and other notes
+  R->>P: mark migrated, or a clash offer
+  Note over S,P: the rule passes its replay, and the CMem-only trial is kept
+  U->>P: Remove (one note, or all proven), always user-started
+  P->>N: hash check, then delete the note and its MEMORY.md line
+  P->>P: keep a copy, offer Restore
+```
+
+The CMem-only trial:
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant P as CMem pane
+  participant X as cmem-only script
+  participant B as Backup folder
+  participant N as Auto-memory notes
+  participant C as ~/.claude/settings.json
+  U->>P: CMem-only on, or /cmem-only on
+  P->>X: on
+  X->>B: copy every note, MEMORY.md and settings.json, write the manifest
+  X->>B: read each copy back and compare hashes
+  alt a hash differs or a copy fails
+    X-->>P: stop, nothing switched, say why
+  else all copies verified
+    X->>C: autoMemoryEnabled false, the old value kept in cmem-only.json
+    X-->>P: on, applies to new sessions
+  end
+  Note over N,C: new sessions load no notes and write none, CMem rules are the only memory
+  U->>P: at the end, keep (/cmem-only keep) or restore (/cmem-only off)
+  P->>X: off
+  X->>C: autoMemoryEnabled back to its old value
+  X->>N: put back any missing or changed file, a changed one kept aside first
+  X->>B: compare hashes with the manifest, print the result
+```
+
+### Screens (UX and UI)
+
+The CMem pane is opened with `/cmem` and by a toast's hint when a new offer arrives. It has four sections, and from step 7.1 a CMem-only line; the design in step 4.1 settles the layout.
+
+- Offers: each offer shows the rule text, the suggested scope (user, or this project), the `when` condition in words, and Save, Edit, Make hard and Dismiss. A Dismiss asks "not a rule" or "not now". An update or a clash shows the old rule beside the new one, with Replace, Keep both and Keep old.
+- Rules: the rules in scope, grouped by user and this project, each with its hard mark, how often it fired, Edit, Make hard or soft, and Retire. A rule that came from an auto-memory note shows the note's state: migrated, differs, clash or proven. From step 8.1 it also shows Remove note, with Restore for a removed note, and the section has "Remove all proven".
+- Activity: the latest lines, such as a rule injected, a tool call refused, or a classifier timeout or error (the miss shown visibly).
+- Status line: the key (set or not set, never the value), classifier on or off, shadow mode, the review's progress, and from step 7.1 "CMem-only: on since <date>, day N of <trial length>" or "auto memory on".
+- CMem-only (from step 7.1): one line with Turn on, or with Keep and Restore while it is on. Turn on first shows how many notes and projects will be backed up, where to, and that it applies to new sessions. Restore shows the command that also works outside the pane.
+
+States:
+
+- Empty: no rules and no offers, with one line on how rules get caught.
+- No key: says where to run `cmem-key set` and that capture is off until then. Applying saved rules still works.
+- Classifying: a quiet marker while a call is out.
+- Offline or error: the last error in words, with nothing blocked.
+- First run: a "Review N auto-memory notes" offer, and the review's progress per batch.
+- Shadow: offers are listed as "would have offered" and cannot be saved.
+- CMem-only on: the status line says so in every session, and the trial's last day shows "Trial ends today: open the stats, then Keep or Restore".
+- CMem-only failed: the backup could not be verified, so nothing was switched; the pane names the file and the reason.
+
+### Technical implementation
+
+- Packaging: a marketplace at the repo root, `.claude-plugin/marketplace.json`, points to `plugins/cmem/`. That folder holds `.claude-plugin/plugin.json`, `hooks/hooks.json` (listing `./register.tsx`), `types/index.d.ts`, `src/*.ts` and `test/*.test.ts`. Checks are `claude plugin validate plugins/cmem` and `claude plugin test plugins/cmem`. Nothing imports or calls ag.
+- The OpenRouter key:
+  - It is never asked for, shown or accepted in the chat. The user runs `pwsh -File plugins/cmem/scripts/cmem-key.ps1 set` in their own terminal and types the key at a masked prompt (`Read-Host -AsSecureString`).
+  - It is stored as on ag: a DPAPI current-user file at `~/.claude/cmem/secrets/openrouter.key` on Windows, the Keychain (service `cmem-openrouter`) on macOS, and `secret-tool` on Linux, falling back to a mode-600 file with a warning.
+  - `cmem-key.ps1 check` and `where` report whether it is set and where, never the value.
+  - The module looks for `OPENROUTER_API_KEY` first, then runs `cmem-key.ps1 get` once per session through `$.process.run` with a 5 s timeout. It keeps the key in memory only.
+  - Errors, events and the pane mask anything shaped like `sk-or-…`. The key file sits outside every repo, and `.gitignore` also lists `*.key` as a guard.
+- Request builder (`src/or-request.ts`): one function builds every OpenRouter request body, for the live client, the review job, the model comparison and the tests. It holds the classifier prompt and its version, the strict `json_schema`, `max_tokens: 300`, temperature 0, each model's own settings from `config/models.json` (such as `reasoning: {effort: "minimal"}` for Gemini) and `provider: {data_collection: "deny", zdr: true, require_parameters: true}` (`zdr` as Q10 decides). There is no provider order or pin, so OpenRouter picks among the endpoints that qualify. Nothing else builds a request.
+- Classifier client:
+  - It calls `POST https://openrouter.ai/api/v1/chat/completions` through `$.http.fetch`, raced against `$.clock.sleep(1500)`. The `models` list is the models picked in step 1.4, primary then fallback (default: the research's two picks, `google/gemini-3.5-flash-lite` and `qwen/qwen4-35b-a3b`).
+  - On a timeout, a non-2xx answer, a "no endpoints" answer under the privacy settings or invalid JSON, it returns nothing and logs one event. It never retries in the live path.
+  - The prompt sent holds the user's prompt (cut to 2,000 characters) and the texts of the rules in scope, so the model can mark `updates` and clashes. Nothing else is sent.
+- Model comparison (step 1.4): `scripts/model-compare.ts` runs outside a session. It sends the eval sets to each candidate model with the same request body as the live client, keeps the raw answers untouched, scores only from them, and writes an HTML report that ranks the models and estimates the cost. The user's pick goes into `config/models.json`.
+- Word pre-filter: correction and rule language ("always", "never", "from now on", "stop", "again", "don't", "remember", "next time", "why did you", "I told you") and imperative policy phrasing. The fixture's `is_memory` prompts must all pass it, and most one-off prompts must be filtered out. Slash commands and `isMeta` prompts are skipped.
+- Soft rules:
+  - On every prompt, the rules in scope are matched locally on `when.words` against the prompt text, together with every `always` rule.
+  - At most `maxInjected` rules (default 8) and 2,000 characters go in as one context block headed "CMem rules for this request". This follows IFScale: only what matches goes in.
+  - A rule's `injected` count goes up each time it is added.
+- Hard rules:
+  - `tool.call` matches `when.tools` and `when.match` against the tool name and its command or file path, for active hard rules in scope.
+  - On a match it answers `{deny: "CMem rule <id>: <text>. Do instead: <instead>"}`, raises a toast and writes an event.
+  - Its `.catch` lets the call through and logs an error event: it fails open, as the research's RAID asks.
+  - Soft rules are never matched at tool time.
+- Scope: the classifier suggests user or project, and the offer shows it before anything is saved. A rule saved to a project only fires there. A rule saved to user scope fires everywhere.
+- Clashes and updates: the classifier's `updates` names an existing rule. Accepting an update retires the old rule and sets `supersedes`. A prompt that only restates an active rule logs `rule_repeated`, which is the measure of "the user no longer repeats rules", and makes no offer.
+- Auto-memory notes: migrate, check, remove (decided by Q4).
+  - The start-time review is a staged job (step 5.1) that follows `long-jobs.md`. It turns each note into an offer, and an accepted offer becomes a rule with `source: auto-memory` and `sourceRef` set to the note. Notes are never changed or deleted automatically.
+  - While a note and its rule both exist, Claude sees both: the note through `MEMORY.md`, and the rule when it matches. Step 5.3 marks a note as "migrated" when its rule says the same thing. It makes a clash offer when the rule was saved with a different wording, scope, `when` or `instead`, when the note changed since the review, or when the note contradicts another active rule or another note. A clash offer has Edit the rule, Keep both and Retire the rule.
+  - A migrated note is "proven" when its rule passed its replay case in step 6.2 (`proof.json`), the CMem-only trial ended with Keep (`cmem-only.json` outcome `kept`), and the rule logged no `rule_repeated` during the trial. The pane also shows how often the rule fired during the trial. A note in clash is never proven.
+  - From step 8.1 the user may remove migrated notes in the pane, one at a time or all proven ones. CMem checks the note's hash first, deletes the note and its `MEMORY.md` line, keeps a copy under `removed/`, and offers Restore.
+- CMem-only mode (step 7.1, always started by the user):
+  - One plain Node script, `plugins/cmem/scripts/cmem-only.mjs`, does the work, using only Node's own modules and nothing from `src/`. So it runs even when the rule store is broken or the plugin does not load. `/cmem-only on|off|keep|status` and the pane's buttons call it through `$.process.run`; in a terminal it is `node <plugin>/scripts/cmem-only.mjs <command>`.
+  - `on`: it copies every note and every `MEMORY.md` under `~/.claude/projects/*/memory/`, and `~/.claude/settings.json`, into `~/.claude/cmem/backup/<timestamp>/`, writes the manifest, then reads each copy back and compares its SHA-256. Only when every hash matches does it set `autoMemoryEnabled: false` in `~/.claude/settings.json` (user-wide, as Q12 decides), changing no other key and keeping the old value in `cmem-only.json`. It copies itself into the backup folder as `restore.mjs`.
+  - It warns, and lists them, when a project's own settings set `autoMemoryEnabled: true` (project settings win over user settings) or when `autoMemoryDirectory` points elsewhere, since those notes would still load.
+  - Claude Code reads the setting at session start, so the mode applies to new sessions. With auto memory off, Claude neither loads nor writes notes; CMem's capture is then the only memory, and the 6.1 stats measure how it copes.
+  - Claude Code has its own switch, so the mode never moves or deletes note files. A fallback that moves files out is not built.
+  - `off`, and `restore <timestamp>`: it sets `autoMemoryEnabled` back to its old value (or removes the key if it was absent). It then compares each backed-up file with the manifest. A missing file is put back, and a changed one is first copied to `displaced/` and then put back, byte for byte. Files added during the trial are left alone. It prints each file's result and ends with "all N hashes equal" or the files that differ. `node ~/.claude/cmem/backup/<timestamp>/restore.mjs off` does the same with CMem uninstalled.
+  - `keep` records the outcome `kept`; auto memory stays off and the backup stays.
+  - Backups are never deleted by CMem.
+- Privacy: only candidate prompts and, in the review, auto-memory notes leave the machine. They go only to OpenRouter, and only to endpoints that do not train on them and, with `zdr: true`, do not keep them (Q7, Q10). `classifier: off` turns capture off. The README says what is sent and to whom.
+- Risks:
+  - The host's web-fetch policy may block openrouter.ai. Step 2.2 checks this, and the pane's error state names it.
+  - A picked model may lose its last endpoint that qualifies. The "no endpoints" answer is logged as `classify_error` with that reason and shown in the pane, and the fallback takes the call. If both fail, capture pauses visibly, and step 1.4's comparison is rerun to pick again.
+  - Claude Code or the user may change `~/.claude/settings.json` during the trial. `on` and `off` read it fresh and change only `autoMemoryEnabled`, so those changes stay; the copy in the backup is only for a manual restore. A settings file that does not parse stops the script with nothing changed.
+  - A user may mark a rule hard with a pattern that matches too much. The offer shows a dry match against the last 20 tool calls in the session before Make hard is saved.
+
+## Phase 1: Package, key, rule store and classifier choice
+
+Status: todo
+Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set in a terminal shows as "key set" in `/cmem-status` without the key appearing in any output, log or file in the repo; and the user reads step 1.4's model report and picks the classifier's primary and fallback (Q9), which are then written to `plugins/cmem/config/models.json`.
+
+### 1.1 Plugin package and marketplace
+
+- Files: `.claude-plugin/marketplace.json`, `plugins/cmem/.claude-plugin/plugin.json`, `plugins/cmem/hooks/hooks.json`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/types/index.d.ts`, `.gitignore`
+- Design: Technical implementation (packaging)
+- Acceptance: `claude plugin validate plugins/cmem` passes. After a local install the plugin loads, and `/cmem-status` prints "CMem loaded" with the store folder. `git grep -n "AgentsPlugin\|plugins/ag"` finds nothing under `plugins/cmem/`.
+- Size: S
+- Status: todo
+
+### 1.2 OpenRouter key helper
+
+- Files: `plugins/cmem/scripts/cmem-key.ps1`, `plugins/cmem/src/key.ts`, `plugins/cmem/test/key.test.ts`
+- Design: Technical implementation (the OpenRouter key)
+- Acceptance:
+  - `cmem-key.ps1 set` reads the key at a masked prompt. `check` prints `set` or `not set`, and `where` prints the store kind and path. None of them prints the value.
+  - The `key.ts` tests cover three things: the env var wins over the store; a missing key gives "not set" with no error; the masking function replaces `sk-or-…` shapes in any text.
+  - `git status` shows no key file after `set`.
+- Size: M
+- Status: todo
+
+### 1.3 Rule store
+
+- Files: `plugins/cmem/src/store.ts`, `plugins/cmem/src/paths.ts`, `plugins/cmem/test/store.test.ts`
+- Design: High-level design (rule, offer, files)
+- Acceptance: the tests cover these behaviours:
+  - Rules are added, listed by scope and project key, updated, and retired with `supersedes`.
+  - Offers are added and removed.
+  - Writes are atomic: they go to a temporary name and are renamed.
+  - A file that is missing or corrupt reads as empty, and the bad file is kept aside.
+  - Project keys are stable for the same repo opened from a subfolder.
+- Size: M
+- Status: todo
+
+### 1.4 Classifier model comparison
+
+This step needs the key from step 1.2 and nothing from step 1.3. It decides which models the classifier uses before the capture loop is built.
+
+- Files: `plugins/cmem/scripts/model-compare.ts`, `plugins/cmem/src/or-request.ts`, `plugins/cmem/src/prefilter.ts`, `plugins/cmem/config/models.json`, `plugins/cmem/test/or-request.test.ts`, `plugins/cmem/test/fixtures/eval-set.json`, `plugins/cmem/test/fixtures/eval-paraphrases.json`, `plans/20261205-rule-memory-plugin/model-report.html`
+- Design: Technical implementation (request builder, model comparison)
+- Acceptance:
+  - `eval-set.json` is the research's synthetic set (35 prompts and 10 rule matches), read first to confirm it holds no personal details (Q8).
+  - `eval-paraphrases.json` adds about 80 new synthetic items, each with its expected fields. About 30 are rule or not a rule, including look-alikes. About 15 test user or project scope, about 15 test updates and clashes against a given rule list, and about 20 test hard or soft with `when` and `instead`. Nothing drawn from the user's real messages goes in; any such set stays in the gitignored `data/` folder.
+  - `or-request.ts` builds the request body as Technical implementation describes. `or-request.test.ts` asserts the privacy settings, `require_parameters`, the strict schema, `max_tokens` and temperature for every model in the candidate list.
+  - `prefilter.ts` gets the first word list from Technical implementation, so the report can count how many prompts pass it. Step 2.1 tunes and tests it.
+  - Batch 0 meets its bar (below). The full run then scores 13 models: the research's two picks and the 11 others listed in Context.
+  - The report ranks the models. Per model it shows:
+    - precision and recall on is-a-rule, and scope accuracy;
+    - `when` and `instead` quality: tools, words and the do-instead text checked against the expected fields, plus five side-by-side samples;
+    - the valid-JSON rate with the strict schema;
+    - latency median, p90 and max, against the 1.5 s timeout;
+    - the share of calls that routed under the privacy settings, and the provider that served them;
+    - the cost.
+  - A model qualifies only if at least 98% of its calls route under the privacy settings, at least 99% return valid JSON, and its p90 is under 1.5 s. Qualified models are ranked by F1 on is-a-rule, then scope accuracy, then cost. The report recommends a primary and a fallback from a different model family, so one outage does not stop both.
+  - Cost:
+    - per 1000 calls, from the measured tokens times the prices saved on the run's day;
+    - per month: about 1,360 typed messages times the share of the eval sets that passes the word check. This is an upper bound, since the sets are rich in rules; step 6.1 later counts the real rate;
+    - once: reviewing about 103 auto-memory notes.
+  - The report is self-contained HTML. Built from the synthetic sets only, it holds no personal data. It is written to `~/.claude/cmem/reports/`, copied into the plan folder as `model-report.html` for the record, and opened for the user.
+  - At the Phase 1 gate the user picks (Q9). The pick goes into `config/models.json`, which steps 2.2, 5.1, 5.3 and 6.2 read.
+- Size: M
+- Status: todo
+- Stages and commands, all as `node --experimental-strip-types plugins/cmem/scripts/model-compare.ts <stage> [flags]`:
+  - `prices` saves `/api/v1/models`, each candidate's endpoints and the ZDR list into the raw store, untouched.
+  - `fetch` sends each item to each model and keeps the raw answer untouched, with HTTP status, latency, tokens and the provider that served it. Results are cached by a hash of the model, the request settings, the prompt version and the item.
+  - `score` reads only the raw store and the fixtures, and writes `scores.json`. A change to the scoring never needs a new fetch.
+  - `report` reads `scores.json` and the saved prices, and writes the HTML.
+- Raw store and manifest: raw answers go to `~/.claude/cmem/model-compare/<run-id>/raw/<model>/<item-id>.json` and prices to `raw/prices/`. The manifest is `~/.claude/cmem/model-compare/<run-id>/manifest.jsonl`, with model, item, status, attempts, last error and times. A rerun never edits raw files.
+- Flags: `--models <list|all|picked>`, `--set <path>`, `--limit N`, `--batch-size N`, `--concurrency N`, `--only-failed`, `--reprocess`, `--ids`, `--dry-run`. A `--set` inside the gitignored `data/` folder writes its report there, never into the plan folder.
+- Batch 0: 20 items covering every category, times all 13 models, which is 260 calls, in the foreground. It prints per model the calls that routed, valid JSON, errors by kind, median latency and cost. It must meet all of these:
+  - Every call has a raw answer or a recorded error.
+  - `score` runs from the raw store alone and prints the table.
+  - At least two models route under the privacy settings.
+  - Batch 0 costs under $0.05.
+- Batches: one batch per model, about 125 items each, about 1,600 calls in all. Concurrency is 4 overall and 2 per model, so the run takes about 7 minutes in the foreground. After each model it prints a line with calls routed, valid JSON, p90 and cost so far.
+- Failures:
+  - The timeout is 10 s per call in this job; latency against 1.5 s is measured here, not enforced. A timeout, a 429 or a 5xx is retried up to 3 times with exponential backoff and jitter, honouring `Retry-After`.
+  - A "no endpoints" answer under the privacy settings is not retried. It counts against that model's routing share.
+  - A model whose batch fails more than 10% is marked failed and the run goes on with the others. The whole job stops on a 401, 402 or 403.
+  - The expected cost is about $0.10 to $0.20 for the whole run. A cap of $1 stops the job.
+- Commands to rerun: resume with `model-compare.ts fetch`. Retry failures with `fetch --only-failed`. After a prompt or settings change, run `fetch --reprocess`, which calls again only items whose cache key changed, then `score` and `report`.
+
+## Phase 2: Capture loop: hear a rule and offer to save it
+
+Status: todo
+Gate: the user signs off the first working capture-and-store loop. In a real session a correction-style prompt gives an offer in the pane within about 2 s; Save writes it with the right scope; it is still there after a restart; and a prompt with no rule in it gives no offer.
+
+### 2.1 Word pre-filter
+
+- Files: `plugins/cmem/src/prefilter.ts`, `plugins/cmem/test/prefilter.test.ts`
+- Acceptance:
+  - On step 1.4's synthetic eval sets, every prompt with `is_memory: true` passes the filter and at least half of the one-off prompts are filtered out.
+  - Slash commands and meta prompts are skipped.
+  - If tuning changes how many prompts pass, `model-compare.ts report` is rerun so the report's monthly cost uses the new share.
+- Size: S
+- Status: todo
+
+### 2.2 OpenRouter classifier client
+
+- Files: `plugins/cmem/src/classify.ts`, `plugins/cmem/test/classify.test.ts`
+- Design: Technical implementation (request builder, classifier client)
+- Acceptance:
+  - Unit tests with a fake fetch: the body comes from `or-request.ts` and has `provider.data_collection: "deny"`, `zdr` as Q10 decides, `require_parameters`, the strict schema, `max_tokens: 300`, temperature 0, each model's own settings, and a `models` list read from `config/models.json`: the models picked in step 1.4 (default: the research's two picks). A test fails if any path sends a request without the privacy settings.
+  - A 1.5 s timeout, a 5xx answer, a "no endpoints" answer or bad JSON each return nothing and log one event.
+  - `node --experimental-strip-types plugins/cmem/scripts/model-compare.ts fetch --models picked --limit 35`, then `score`, against the live API with the key from the env var or `cmem-key`: at least 34 of 35 `is_memory` right and 9 of 10 rule matches, every call routed under the privacy settings, and p90 latency under 1.5 s. It prints the cost of the run, about $0.01.
+  - One live classifier call from inside a session, with a key set, shows whether `openrouter.ai` passes the host's web-fetch policy.
+- Size: M
+- Status: todo
+
+### 2.3 Prompt listener and offers
+
+- Files: `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/capture.ts`, `plugins/cmem/test/capture.test.ts`
+- Design: High-level design (capturing a rule), Technical implementation (scope, clashes and updates)
+- Acceptance:
+  - A hook test shows that `next(e)` is called before any classifier call, and that the prompt is never dropped or delayed.
+  - A candidate with `is_memory: true` adds one offer of kind new, update or clash and raises a toast. `is_memory: false` adds nothing. A restatement of an active rule logs `rule_repeated` and makes no offer.
+  - With no key, nothing is sent and the status reads "no key".
+  - With `shadow: true`, offers are kept as "would have offered" only.
+- Size: M
+- Status: todo
+
+### 2.4 Basic pane for offers
+
+- Files: `plugins/cmem/src/pane-basic.tsx`, `plugins/cmem/hooks/register.tsx`
+- Acceptance:
+  - `/cmem` opens a pane listing the pending offers with Save, Change scope and Dismiss. Save writes the rule through the store and removes the offer.
+  - A test renders the pane with zero and with two offers.
+  - This plain pane is replaced in Phase 4.
+- Size: S
+- Status: todo
+
+## Phase 3: Apply rules before the action
+
+Status: todo
+Gate: the user signs off two live replays. With a hard rule "run tests on CI, not locally", a local test command is refused with the do-instead text, a toast and a pane line. A soft rule appears with a prompt that matches it and not with one that does not.
+
+### 3.1 Rule matching
+
+- Files: `plugins/cmem/src/match.ts`, `plugins/cmem/test/match.test.ts`
+- Design: High-level design (rule `when`)
+- Acceptance:
+  - Prompt matching uses `words` and `always`, and tool matching uses `tools` and `match`. Both apply only to rules in scope for the current project.
+  - On the eval set's 7 saved rules and 10 tool calls, the expected rule ids are matched with no false match.
+  - An invalid regex in a rule makes that rule never match and logs one error. It does not throw.
+- Size: M
+- Status: todo
+
+### 3.2 Soft rules with the prompt
+
+- Files: `plugins/cmem/src/inject.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/inject.test.ts`
+- Design: Technical implementation (soft rules)
+- Acceptance:
+  - A hook test shows the context block holds only the matched rules, at most 8 rules and 2,000 characters.
+  - Each injected rule's count goes up and a `rule_injected` event is written.
+  - No block is added when nothing matches.
+- Size: M
+- Status: todo
+
+### 3.3 Hard rules refuse the tool call
+
+- Files: `plugins/cmem/src/guard.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/guard.test.ts`
+- Design: High-level design (applying a hard rule), Technical implementation (hard rules)
+- Acceptance:
+  - A hook test: a matching Bash call gets `{deny}` with the rule id, its text and its do-instead text, and a toast and a `rule_denied` event are written.
+  - A call that does not match runs.
+  - A guard that throws lets the call run and logs an error event.
+  - A soft rule never refuses a call.
+- Size: M
+- Status: todo
+
+### 3.4 Clashes, updates and making a rule hard
+
+- Files: `plugins/cmem/src/capture.ts`, `plugins/cmem/src/store.ts`, `plugins/cmem/src/pane-basic.tsx`, `plugins/cmem/test/clash.test.ts`
+- Design: Technical implementation (scope, clashes and updates, risks)
+- Acceptance:
+  - An update offer that is accepted retires the old rule and sets `supersedes`. Keep both leaves two active rules.
+  - Make hard shows a dry match against the session's last 20 tool calls before it saves.
+  - A rule saved with project scope does not fire in another project.
+- Size: M
+- Status: todo
+
+## Phase 4: The CMem pane
+
+Status: todo
+Gate: the user signs off the pane from screenshots of every state on one review page.
+
+### 4.1 Pane design
+
+- Files: `design/<yyyymmdd>-cmem-pane/`
+- Design: Screens (UX and UI)
+- Acceptance: `/ag:design` (a development tool only, not a dependency of CMem) produces a design plan and images for these states: offers (new, update and clash, including a clash between a note and a rule), rules, rules from auto-memory notes (migrated, differs, clash, proven, removed with Restore), activity, empty, no key, offline or error, first-run review and shadow. Its `review.html` is opened for the user, and the user picks a layout.
+- Size: S
+- Status: todo
+
+### 4.2 CMem pane
+
+The pane gets its design first (step 4.1). It splits into a UI part and a function part.
+
+#### 4.2-ui Pane layout and states
+
+- Files: `plugins/cmem/src/pane.tsx`, `plugins/cmem/test/pane.test.tsx`
+- Design: Screens (UX and UI), the design from 4.1
+- Acceptance:
+  - The pane draws the four sections and every state in the design, and fits 24 rows by cutting long lists to "and N more".
+  - Render tests cover each state.
+  - The pane never shows the key's value.
+- Size: M
+- Status: todo
+
+#### 4.2-fn Pane actions and data
+
+- Files: `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/pane-actions.test.ts`
+- Design: High-level design, Technical implementation
+- Acceptance:
+  - Save, Edit, Change scope, Make hard or soft, Retire, Replace, Keep both, Keep old and Dismiss each change the store and log their event.
+  - "Not a rule" logs `offer_not_rule`.
+  - `pane-basic.tsx` is removed.
+- Size: M
+- Status: todo
+
+### 4.3 Screenshots for sign-off
+
+- Files: none in the repo; the review page goes to the temp folder.
+- Acceptance: terminal screenshots of each pane state in a real session are put on one review page with the review-page script and opened in the browser.
+- Size: S
+- Status: todo
+
+## Phase 5: Review existing auto-memory notes at the start
+
+Status: todo
+Gate: the user looks at batch 0's offers in the pane and approves the full run, then checks the first clash offers from step 5.3 against the notes. Nothing in this phase changes or deletes a note.
+
+### 5.1 Auto-memory review job
+
+- Files: `plugins/cmem/src/review.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/review.test.ts`
+- Design: Technical implementation (start-time review)
+- Acceptance:
+  - Batch 0 meets the bar below.
+  - The full run leaves every note `done`, `skipped` or `failed` with its error.
+  - The job changes no auto-memory file: the hashes of the files before and after are equal. CMem never changes or deletes a note on its own; removal is only the user's action in step 8.1.
+  - Nothing is saved as a rule until the user accepts its offer. An accepted offer saves a rule with `source: auto-memory` and `sourceRef` set to the note.
+  - Its calls are built by `or-request.ts` with the models picked in step 1.4 and the privacy settings, and a test asserts this.
+- Size: M
+- Status: todo
+- Stages and commands, all as `/cmem-review <stage> [flags]` inside a session:
+  - `scan` lists `~/.claude/projects/*/memory/*.md`, leaving out `MEMORY.md`, into the manifest.
+  - `fetch` copies each note untouched, with its hash, into the raw store.
+  - `classify` reads only the raw store. It asks the classifier (the models picked in step 1.4) whether each note is a rule, and its scope, `when` and `instead`. Results are cached by a hash of the model, the prompt version and the note's hash.
+  - `offers` turns the results into pending offers of source `auto-memory`. A note that matches an active rule becomes an update or clash offer.
+- Raw store and manifest: the raw store is `~/.claude/cmem/review/raw/<project-key>/<file>`. The manifest is `~/.claude/cmem/review/manifest.jsonl`, with key, stage, status, attempts, last error and times. The cache is `~/.claude/cmem/review/cache/`. Rerunning never edits raw files.
+- Flags: `--limit N`, `--batch-size N`, `--concurrency N`, `--only-failed`, `--reprocess`, `--ids`, `--since`, `--dry-run`. Resuming needs no flag.
+- Batch 0: 25 notes spread over all projects with notes, run in the foreground. It prints counts by type, 5 sample offers, errors by kind and the measured rate. It must meet all of these:
+  - Every note gets a result or a recorded error.
+  - At least 90% of feedback notes come out as rule offers with a scope and a `when`.
+  - At most 2 of the reference and user notes come out as rules.
+  - At most 5% of the notes fail.
+- Batches: 25 notes each, concurrency 2, about 60 notes a minute at a 0.7 s median. The whole run is about 103 notes in about 2 minutes, in the foreground. After every batch a line goes to the pane's activity and `review/progress.json`.
+- Failures:
+  - The timeout is 10 s per call. A timeout, a 429 or a 5xx is retried up to 3 times with exponential backoff and jitter, honouring `Retry-After`.
+  - The job stops itself when a batch's failures pass 10%, or on a 401, 402 or 403.
+  - The cost is about $0.02 for the whole run, with a cap of $0.50 that stops the job.
+- Commands to rerun: resume with `/cmem-review classify`. Retry failures with `/cmem-review classify --only-failed`. Reprocess from the raw data after a prompt change with `/cmem-review classify --reprocess`, then `/cmem-review offers`.
+
+### 5.2 First-run offer to review
+
+- Files: `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/review.ts`
+- Acceptance:
+  - On the first `session.start` with no review done, the pane shows "Review N auto-memory notes", with N from a dry `scan`. Starting it runs batch 0 and pauses for approval.
+  - Declining is remembered and the offer does not come back.
+  - A later `/cmem-review scan` picks up notes that are new since the last run.
+- Size: S
+- Status: todo
+
+### 5.3 Clash check between notes and rules
+
+Removing notes moved to step 8.1 (Q4 changed). This step only checks and offers; it never changes a note.
+
+- Files: `plugins/cmem/src/note-check.ts`, `plugins/cmem/src/review.ts`, `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/note-check.test.ts`
+- Design: Technical implementation (auto-memory notes), Screens (Rules)
+- Acceptance:
+  - A note whose rule says the same as the note's draft (the same text apart from whitespace, and the same scope, `when`, `instead` and hard mark) and whose file hash is unchanged is marked "migrated" in the pane, with no offer.
+  - A note whose rule was saved with a different wording, scope, `when` or `instead`, or whose file changed since the review, is marked "differs" and gets a clash offer showing the note and the rule side by side.
+  - The `clash` stage of the review job, `/cmem-review clash`, asks the classifier per project which notes contradict an active rule in scope or another note of that project or of user scope. Each pair it finds gets a clash offer and a `note_clash` event. Results are cached by a hash of the model, the prompt version, the note hashes and the rule texts, so only changed notes or rules are asked again. The stage runs after `offers`, and again on `session.start` when a note or a rule has changed.
+  - Each clash offer has Edit the rule, Keep both and Retire the rule. Each changes the store and logs its event, and none changes the note.
+  - `test/note-check.test.ts` uses a temp memory folder and a fake classifier, and covers migrated, differs, a changed note, note against rule, and note against note.
+- Size: M
+- Status: todo
+- The `clash` stage follows step 5.1's job rules: the same raw store, manifest, flags, retries, error budget and cost cap, with calls built by `or-request.ts`. Its batch 0 is the first 3 projects with notes; the user checks those clash offers against the notes before the rest run. The full stage is about 11 project calls plus one call per changed note, under a minute in the foreground, about $0.01. Commands to rerun: `/cmem-review clash`, `/cmem-review clash --only-failed` and `/cmem-review clash --reprocess`.
+
+## Phase 6: Measure success
+
+Status: todo
+Gate: the user reads the first weekly stats report and the replay report, and agrees the measures are counted right.
+
+### 6.1 Event log and stats
+
+- Files: `plugins/cmem/src/events.ts`, `plugins/cmem/src/stats.ts`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/test/stats.test.ts`
+- Design: High-level design (event)
+- Acceptance:
+  - `/cmem-stats` writes a self-contained HTML report to `~/.claude/cmem/reports/` and opens it. Per week it shows offers shown, accepted and dismissed; false offers a day (`offer_not_rule`); restated rules (`rule_repeated`); rules injected and refused; and classifier timeouts and errors.
+  - The tests count a fixed event log correctly.
+  - The log never holds the key or prompt text.
+- Size: M
+- Status: todo
+
+### 6.2 Replay and model check
+
+- Files: `plugins/cmem/scripts/model-compare.ts`, `plugins/cmem/scripts/replay.ts`
+- Acceptance:
+  - Experiment 2, the model check, runs over the 100 paraphrased messages kept in the gitignored `data/` folder with `model-compare.ts fetch --set <path> --models picked`, then `score` and `report`. It prints false offers per 100, missed rules, scope right and worst latency for each of the models picked in step 1.4. The target is fewer than 3 false offers per 100 for the primary. All calls carry the privacy settings.
+  - Experiment 1, the replay, runs `replay.ts` over the about 7 failed-rule cases, also kept only in `data/`. It shows each case caught before the action: refused when the rule is hard, or matched into the prompt's context when it is soft.
+  - `replay.ts --migrated` builds one case for each rule that came from an auto-memory note: the classifier writes a prompt or tool call the rule governs, kept raw under `~/.claude/cmem/replay/raw/`, and the local matcher must catch it. Passes are written to `~/.claude/cmem/proof.json` for step 8.1. A test with a fake classifier covers a pass and a miss.
+  - The reports go to the gitignored `data/` folder or `~/.claude/cmem/reports/`, and only counts go into a commit.
+  - As an LLM run over many items it follows `long-jobs.md`: batch 0 is the first 20 messages; the run is about 200 calls plus one per migrated rule, about 3 minutes in the foreground, under $0.10 with a $1 cap; calls are retried 3 times with backoff; it stops at 10% failures; `--only-failed` and `--reprocess` work from the raw answers kept by `model-compare.ts` and `replay.ts`.
+- Size: M
+- Status: todo
+
+### 6.3 README and install
+
+- Files: `README.md`
+- Acceptance:
+  - The README covers install from the marketplace, setting the key with `cmem-key`, hard and soft rules, the pane, `/cmem-review`, `/cmem-stats` and turning the classifier off.
+  - It says what is sent to OpenRouter, and that every call asks only for endpoints that do not train on prompts (`data_collection: "deny"`) and, as Q10 decides, keep none (`zdr: true`). It explains how to set the same in the OpenRouter account's privacy settings, including turning off Safety Retention endpoints. It names the models picked in step 1.4, links the model report, and says how to rerun the comparison.
+  - It says that auto-memory notes are never changed by CMem on its own, and how clash offers work. Steps 7.1 and 8.1 add their own README sections.
+  - It holds no personal details.
+  - A clean install that follows it works on Windows.
+- Size: S
+- Status: todo
+
+## Phase 7: CMem-only trial
+
+Status: todo
+Gate: the user turns CMem-only mode on, then works on CMem alone for the trial's length (Q11). At its end the user reads the 6.1 stats report for the trial weeks and either keeps CMem-only (`/cmem-only keep`) or restores auto memory (`/cmem-only off`). Before the trial starts, a restore is shown working once on the real machine.
+
+### 7.1 CMem-only mode: backup, switch and restore
+
+This sits after Phase 6 rather than right after steps 5.1 and 5.2, because the trial ends with step 6.1's stats report and "proven" also rests on step 6.2's replay. It needs the review (5.1) and the clash check (5.3) done, so the notes' rules exist before the notes stop loading.
+
+- Files: `plugins/cmem/scripts/cmem-only.mjs`, `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/pane.tsx`, `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/test/cmem-only.test.ts`, `README.md`
+- Design: Technical implementation (CMem-only mode), High-level design (the CMem-only trial, `cmem-only.json`, `backup/`), Screens (CMem-only)
+- Acceptance:
+  - CMem-only is only ever started by the user, through the pane's Turn on (with the confirmation Screens describes) or `/cmem-only on`. Nothing turns it on by itself.
+  - `test/cmem-only.test.ts` runs the script with `HOME` and `USERPROFILE` set to a temp folder holding two projects' memory folders (notes and `MEMORY.md`) and a `settings.json` with other keys. It covers:
+    - `on`: the backup holds every note and `MEMORY.md` with a manifest whose hashes equal the originals; `autoMemoryEnabled` is `false`; every other settings key is unchanged; no note file changed (hashes before and after are equal).
+    - A copy that fails its read-back check (simulated) stops `on` before the switch: the setting is untouched and the reason is printed.
+    - `off` after the old value was absent, and after it was `true`: the key goes back to absent or `true`.
+    - `off` after one note was deleted and another changed during the trial: both are put back, the changed one is first kept in `displaced/`, and every hash equals the manifest. A note added during the trial is left alone.
+    - `off` with `~/.claude/cmem/rules/` deleted and `offers.json` corrupt still works, and so does `node <backup>/restore.mjs off`.
+    - `on` twice is a no-op that says it is already on; a project settings file with `autoMemoryEnabled: true` gives the warning.
+    - A `settings.json` that does not parse stops the script with nothing changed.
+  - On the real machine, after `on`, a new `claude` session's `/memory` shows auto memory off, and the pane's status line says CMem-only. Then `/cmem-only off` and a new session show it on, and the script prints "all N hashes equal". Then `on` again for the trial.
+  - `/cmem-only status` prints the state, the backup's timestamp and path, the trial day, and the notes counted.
+  - The README section says what CMem-only does, that Claude writes no new auto-memory notes during it, where the backup is, and the restore commands, including the one that works with CMem uninstalled.
+- Size: M
+- Status: todo
+
+## Phase 8: Remove migrated notes when the user chooses
+
+Status: todo
+Gate: the user tries Remove and Restore on one proven note.
+
+### 8.1 Remove migrated notes when the user chooses
+
+This was step 6.4. It comes after the Phase 7 gate, because "proven" rests on step 6.2's replay and a kept CMem-only trial.
+
+- Files: `plugins/cmem/src/note-remove.ts`, `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/src/pane.tsx`, `plugins/cmem/test/note-remove.test.ts`, `README.md`
+- Design: Technical implementation (auto-memory notes), High-level design (migrating a note and removing it), Screens (Rules)
+- Acceptance:
+  - For each migrated note the pane shows whether CMem has proved it, as Technical implementation defines: its replay case passed (`proof.json`), the trial ended with Keep, and its rule logged no `rule_repeated` during the trial. It also shows how often the rule fired during the trial. A note in clash is never shown as proved. After a restored trial no note is proven until a later trial is kept.
+  - "Remove note" on one note and "Remove all proven" are always started by the user; nothing removes a note on its own. Removing a note that is not proven needs a second confirmation that says so. "Remove all proven" skips notes that are not proven.
+  - Before removing, CMem checks that the note's hash equals the one in the review's raw store. If it does not, the pane shows the new text and nothing is removed.
+  - Remove deletes the note file and its `- [Title](file.md)` line in that project's `MEMORY.md`, leaving every other line byte for byte. A copy of both, with the line's position, goes to `~/.claude/cmem/removed/<project-key>/`, and a `note_removed` event is written.
+  - Restore, one click per removed note in the pane, puts the file back and the line back in its place (at the end if the index has changed since), and writes `note_restored`.
+  - `test/note-remove.test.ts` uses a temp memory folder and covers delete, keep (declined, or not proven without the second confirmation), a changed note, and restore.
+  - The README section says how Remove and Restore work, and that the CMem-only backup is a second copy.
+- Size: M
+- Status: todo
+
+## How this plan is run
+
+1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
+2. **Scope is the plan.** Build each step's acceptance as written, nothing more. A real gap is an open question in "Open questions" with a default; ideas go to "Later".
+3. **Order.** Steps that touch different files may run side by side, up to 2, each in its own worktree and branch (for example 1.2 with 1.3, 2.1 with 2.2); steps that share a file (`hooks/register.tsx`, `src/store.ts`, `src/capture.ts`, `src/review.ts`, `src/pane.tsx`, `src/pane-actions.ts`, `README.md`) run one after another. A large step (schema, module and screen together, or sized L; here 1.4 and 7.1) is split by the main thread into two or three parts at natural seams before it starts, each with its share of the acceptance, built one after another in the same worktree. The main thread assigns unique names when a step starts. A long job (1.4's model comparison, 5.1's note review, 6.2's replay) runs as its step says: stages with the fetched raw data kept and reprocessed, never fetched again; a per-item work list so a rerun resumes and redoes only failed or outdated items; a sample batch checked first, then batches of 5 to 15 minutes in the background, each printing a line of results; retries with backoff and an error budget that stops it; its cost cap; no job runs over about 20 minutes without printed results.
+4. **A step** is built by a fresh OpenRouter builder (`C:/Users/User/.claude/plugins/cache/agents-plugin/ag/1.14.0/scripts/ext-build.ps1`, model `deepseek/deepseek-v4.1-flash-1017`), except the UI part 4.2-ui at Opus high, steps 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 (the key, prompts sent out, the user's notes and settings) at Opus medium, and copy (end-user copy, such as 6.3's README and the pane's text, at Opus high; technical copy at Opus medium), from a brief of pointers in `.claude/goal-prompt/20261205-cmem/briefs/<step>.md`: this file with the step's line range and this section's range, and `path:lines` of the code it builds on (the functions it adapts, the files it names, one test of the kind it writes as the pattern). It reads by range only (Read with offset and limit, Grep with a limit; a hook refuses printing source or plan files in the shell; each worktree is made under `.claude/worktrees/<step>` and gets a copy of `.claude/settings.local.json`, which wires that hook), makes its first edit within about 20 tool calls, writes only the tests the plan names (otherwise at most one integration test per real flow and unit tests for pure logic), runs `claude plugin validate plugins/cmem` and `claude plugin test plugins/cmem` once, sets its status mark and commits.
+5. **Handoff.** At about 100 tool calls a builder stops at a safe point (committed, nothing half written) and returns "HANDOFF" with a note of at most 15 lines in its report: done (commits), left, what fails (command and first error lines), files with line ranges, next action. The next builder starts from the note and the branch's log and makes its first change within about 10 tool calls. A failed step's report is the same note, and a fresh Opus high subagent continues the step (never restarted, no other step in its place). An OpenRouter HANDOFF (exit 3) goes to a fresh OpenRouter builder with the note; an OpenRouter failure (exit 1) goes to Opus high. Exit 2 (setup error) stops the run as blocked and is told to the user.
+6. **Landing:** rebase on the latest main, `claude plugin validate plugins/cmem`, `claude plugin test plugins/cmem`, merge into main, `git push origin main`; nothing else, in under 10 minutes. After a fix only the failed check runs again. Never commit on main while a landing runs. Never commit `ideas/*/data/`, a key, or personal details (names, emails, project names, transcript quotes): this repo is public.
+7. **Phase close:** every step of the phase marked; the whole suite once (`claude plugin test plugins/cmem`); one review of the phase's diff at Opus high (findings fixed or deferred with a reason); the phase marked `shown` (gate) or `done`; pushed; `git status` clean. Every phase here is a gate: the run sends the user a short summary of what to look at and asks with AskUserQuestion (approved; approved with notes or answers; changes; pause), waits for the answer in the run, writes it into this file (answers into the open questions, changes as `fix <n>` steps), updates later steps first if the answer changes them, marks the gate `done` and goes on. Anything the run shows the user to look at (pane screenshots, design images, the model, stats and replay reports), at a gate, after a fix, or when a UI part has built or changed the pane and the user is asked to review it, goes on one review page opened in their browser, numbered as the questions: `powershell -NoProfile -ExecutionPolicy Bypass -File $HOME/.claude/ag/review-page.ps1 -Title "<what>" "<path or URL>|<caption>" ...` (`-Spec <json>` adds what to look at in each and the questions); the chat gets the page's path and the numbered list, never only file paths or `[image]` lines. Pane screenshots are of a real terminal session, wide (about 160 columns) and narrow (about 100 columns). A step only the user can move (`waiting for you: <what>`, such as setting the key in their own terminal or Phase 7's trial week) does not stop the run: the steps that do not wait on it go on, and when nothing else can, the run asks the same way (done, go on; skip it for now; pause). A question declined or dismissed with no text is a pause: the run never asks it again, sets progress "waiting", rewrites "Where the run stands" and ends; a decline with text is the answer. The run never asks for a key in chat; if one is pasted it is not used, repeated or stored.
+8. **Model and effort:** planning, design (step 4.1 first gets `/ag:design <this file> <4.1's line range>` with Gemini images, whose `design/<yyyymmdd>-cmem-pane/` folder the UI part works from), the UI part 4.2-ui and larger reviews at Opus high; building function on OpenRouter `deepseek/deepseek-v4.1-flash-1017` (1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 at Opus medium); copy never on OpenRouter: end-user-facing copy at Opus high, technical copy at Opus medium; a failed step at Opus high; browser checks and mechanical work at Sonnet. Paid OpenRouter calls (1.4, 5.1, 6.2, within each step's cost cap), installing CMem locally for live replays and screenshots, and step 7.1's change to `~/.claude/settings.json` (after its restore is shown working) are allowed without asking. A builder report is at most 20 lines; longer output goes to `.claude/goal-prompt/20261205-cmem/logs/`, OpenRouter runs also to `logs/ext-runs.jsonl`.
+9. **Feedback during the run.** The user's note on work in progress is first written into this plan by the main thread, in the user's words: a change to a step not yet landed goes into that step's acceptance; anything else becomes a fix step of the current phase (`fix <n>`, with its status mark). Then it is routed like any step: design or UI feedback to an Opus high UI part; function feedback to OpenRouter, except steps kept on Claude. If an OpenRouter builder of that step is still running, it finishes first. Feedback on a step an OpenRouter builder built and that has not landed resumes that builder (`-Resume <session id>` from `logs/ext-runs.jsonl`) with a brief of the feedback lines; once landed, it is a new fix step with a fresh builder. A note that changes scope or a decision is confirmed with the user before it is written.
+
+## Open questions
+
+Each question has an id and options or a default; the plan goes ahead with the recommended option or the default if the user says nothing.
+
+- **Q1.** How is the repo laid out?
+  - A. A marketplace at the root pointing to `plugins/cmem/`, as ag does (recommended)
+  - B. The plugin at the repo root, with no marketplace
+  - **Answer 2026-12-05:** A (A marketplace at the root pointing to plugins/cmem/, as ag d)
+- **Q2.** Where is the OpenRouter key kept?
+  - A. CMem's own OS key store, set with `cmem-key.ps1` in the user's terminal; `OPENROUTER_API_KEY` wins when set (recommended)
+  - B. A sensitive `userConfig` field in the manifest, kept by Claude Code's secure storage and set on the plugin's config screen
+  - C. Only the `OPENROUTER_API_KEY` environment variable
+  - **Answer 2026-12-05:** A (CMem's own OS key store, set with cmem-key.ps1 in the user's)
+- **Q3.** Where do project rules live?
+  - A. Under `~/.claude/cmem/rules/projects/`, keyed by the repo's root path, outside every repo (recommended)
+  - B. In the project's own `.claude/cmem/rules.json`, which can be committed and shared
+  - **Answer 2026-12-05:** A (Under ~/.claude/cmem/rules/projects/, keyed by the repo's ro)
+- **Q4.** What happens to an auto-memory note once it is accepted as a CMem rule? Default: A.
+  - A. It is left untouched, and the rule records the note's path
+  - B. CMem adds a line to the note saying it moved to CMem
+  - C. CMem deletes the note after the user confirms
+  - **Answer 2026-12-05:** C (CMem deletes the note after the user confirms)
+  - **Answer 2026-12-05 (replaces C):** A, plus removal by hand later. Notes stay untouched; accepted offers become rules with `sourceRef`; step 5.3 checks clashes; step 7.1 backs the notes up for a CMem-only trial; the user removes proven notes in step 8.1. Moved to Context as Decided.
+- **Q5.** What does a hard rule do at the tool call?
+  - A. Refuse the call with the rule and what to do instead, and inform the user (recommended)
+  - B. Ask the user to allow or refuse each time
+  - **Answer 2026-12-05:** A (Refuse the call with the rule and what to do instead, and in)
+- **Q6.** Should a log-only week (shadow mode) run before offers go live? Default: B.
+  - A. Yes: one week in shadow mode after Phase 2, reviewed before offers turn on
+  - B. No: offers go live at the Phase 2 gate; shadow mode stays as a setting
+  - **Answer 2026-12-05:** B (No: offers go live at the Phase 2 gate; shadow mode stays as)
+- **Q7.** Should calls ask OpenRouter for providers that keep no prompt data (`provider.data_collection: "deny"`)? Default: A.
+  - A. Yes, if both models still route with it in the step 2.2 check; otherwise no, and the README says so
+  - B. No
+  - **Answer 2026-12-05:** A (Yes, if both models still route with it in the step 2.2 chec); no training allowed, so only providers that do not train on or keep prompts; a model that cannot route this way is not used
+- **Q8.** May the research's synthetic eval set be committed as a test fixture? Default: A.
+  - A. Yes, after reading it to confirm it holds no personal details
+  - B. No: write a new synthetic set in the repo
+  - **Answer 2026-12-05:** A (Yes, after reading it to confirm it holds no personal detail)
+- **Q9.** Which models does the classifier use, primary and fallback? Asked at the Phase 1 gate, after step 1.4's report. Default: A.
+  - A. The report's recommended primary and fallback (recommended)
+  - B. The research's two picks, `google/gemini-3.5-flash-lite` and `qwen/qwen4-35b-a3b`, if both qualify in the report
+  - C. Another pair the user names from the report
+- **Q10.** Which privacy settings does every OpenRouter call require? OpenRouter's docs do not say that `data_collection: "deny"` alone rules out providers that keep prompts without training (Context). Default: A.
+  - A. Deny data collection, so no training and no storing: `data_collection: "deny"` and `zdr: true` (recommended)
+  - B. `data_collection: "deny"` only: no training, but providers may keep prompts for a time
+  - C. A, and the user also turns on ZDR-only and turns off Safety Retention endpoints in the OpenRouter account's privacy settings
+  - **Answer 2026-12-05:** A (Deny data collection, so no training and no storing: data_co)
+- **Q11.** How long does the CMem-only trial (Phase 7) run? Default: one week, ending with the step 6.1 stats report for that week.
+  - A. One week, then the stats report and Keep or Restore (recommended)
+  - B. Two weeks, for more restated-rule counts
+  - C. Until the user ends it, with a stats report each week
+  - **Answer 2026-12-05:** A (One week, then the stats report and Keep or Restore)
+- **Q12.** Does CMem-only mode turn auto memory off for every project or one? Default: A.
+  - A. Every project: `autoMemoryEnabled: false` in `~/.claude/settings.json` (recommended; all notes are backed up either way)
+  - B. Only the projects the user picks, in each project's `.claude/settings.local.json`
+  - **Answer 2026-12-05:** A (Every project: autoMemoryEnabled: false in ~/.claude/setting)
+
+## Later
+
+- Codex support.
+- A model check at tool time for hard rules that local patterns cannot express.
+- Rules that expire or are reviewed after a time without firing.
+- Sync of user rules across machines.
+- Shared team rules committed to a repo.
+- Writing accepted rules back into CLAUDE.md or `.claude/rules/`.
+- A public marketplace listing.
+
+## Where the run stands
+
+Plan updated 2026-12-05 with /ag:plan: Q1–Q6 and Q8 answered; Q4 (delete after confirm) added step 5.3 and changed the review design and step 5.1's acceptance.
+
+Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR as new Q10 decides) and moved to Context with OpenRouter's data-policy facts and live model prices; added step 1.4 (classifier model comparison, report and pick, Q9) to Phase 1; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models and the privacy settings; Q4 changed to A plus removal by hand, so step 5.3 became the clash check and removal moved from 5.3 to step 8.1 (was 6.4, new Phase 8); added step 7.1 CMem-only mode (backup, switch, restore) and the Phase 7 trial gate, with Q11 (trial length) and Q12 (every project or one); "proven" now means a passed replay and a kept trial; Context records Claude Code's `autoMemoryEnabled` switch; the Solution design follows all of these.
+
+2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium). Next: step 1.1.
+
+## Feedback
+
+- 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models

@@ -5,3 +5,7 @@
 # Raw research data (also ignored by ideas/.gitignore)
 ideas/*/data/
 node_modules/
+# Goal run folder and progress band
+.claude/goal-prompt/
+.claude/goal-progress.json
+.claude/worktrees/
