@@ -11,6 +11,7 @@ import {
   decodeProjectDir,
   formatReviewSummary,
   manifestPath,
+  noteTypeOf,
   parseReviewArgs,
   rawPath,
   readManifest,
@@ -381,4 +382,10 @@ test('the activity shows a review batch with its counts', async () => {
     now: new Date('2026-12-06T10:05:00Z'),
   })
   expect(JSON.stringify(model.activity)).toContain('batch 2: 20 done, 0 skipped, 1 failed')
+})
+
+test('noteTypeOf reads a top-level type and one nested under metadata', () => {
+  expect(noteTypeOf('---\nname: a\ntype: feedback\n---\nbody')).toBe('feedback')
+  expect(noteTypeOf('---\nname: a\nmetadata:\n  type: reference\n---\nbody')).toBe('reference')
+  expect(noteTypeOf('no front matter\ntype: user')).toBe(undefined)
 })

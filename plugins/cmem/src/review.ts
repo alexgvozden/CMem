@@ -268,7 +268,8 @@ export function cacheKeyFor(noteHash: string): string {
 export function noteTypeOf(text: string): string | undefined {
   const fm = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text)
   if (!fm) return undefined
-  const type = /^type:\s*["']?([A-Za-z_-]+)/m.exec(fm[1])
+  // Top level, or nested under `metadata:` as auto-memory writes it.
+  const type = /^[ \t]*type:\s*["']?([A-Za-z_-]+)/m.exec(fm[1])
   return type ? type[1].toLowerCase() : undefined
 }
 

@@ -94,7 +94,7 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
 }
 
 /** Bump when the review prompt changes; the review job caches on it. */
-export const REVIEW_PROMPT_VERSION = 'r1'
+export const REVIEW_PROMPT_VERSION = 'r2'
 
 /**
  * The system prompt for the auto-memory review (step 5.1): the message is one
@@ -109,6 +109,8 @@ export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[]): string
     formatRules(rulesInScope),
     '',
     'is_memory=true when the note tells the agent to do or avoid something, or how the user wants work done (type feedback notes almost always do). is_memory=false when the note only describes the user (role, background, knowledge), points to a reference (a link, a document, where something lives), or records a project fact or status with nothing for the agent to do or avoid.',
+    '',
+    'For notes of type reference, user or project, is_memory=true only when the note itself says in words what the agent must do or avoid (such as "use X", "never Y", "write a script first"). A fact the agent may find useful (a server address, a URL or slug, an email address, a screen or machine setup, a project state or decision log) is is_memory=false, even when a rule could be drawn from it. Never make up a rule the note does not state.',
     '',
     'kind: rule for an instruction to do or avoid something; preference for how the user likes things; update when it replaces a saved rule; clash when it contradicts a saved rule without clearly replacing it; none when is_memory is false. For update and clash, set updates to the id of the saved rule it concerns. If the note only restates a saved rule, set updates to the id of that saved rule. Otherwise null.',
     '',
