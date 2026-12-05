@@ -398,7 +398,7 @@ This step needs the key from step 1.2 and nothing from step 1.3. It decides whic
 
 ## Phase 2: Capture loop: hear a rule and offer to save it
 
-Status: todo
+Status: shown 2026-12-06
 Gate: the user signs off the first working capture-and-store loop. In a real session a correction-style prompt gives an offer in the pane within about 2 s; Save writes it with the right scope; it is still there after a restart; and a prompt with no rule in it gives no offer.
 
 ### 2.1 Word pre-filter
@@ -762,6 +762,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
   - A. Every project: `autoMemoryEnabled: false` in `~/.claude/settings.json` (recommended; all notes are backed up either way)
   - B. Only the projects the user picks, in each project's `.claude/settings.local.json`
   - **Answer 2026-12-05:** A (Every project: autoMemoryEnabled: false in ~/.claude/setting)
+- **Q13.** Should CMem listen to prompts in headless `claude -p` sessions? Found at the 2.4 landing: a builder's brief, sent through `claude -p` with CMem installed, was classified and became an offer. Each such prompt is a paid classifier call, and the offer is not the user's rule. Default: A.
+  - A. Yes, as built: every session is heard and stray offers are dismissed in the pane (the plan as written)
+  - B. No: skip prompts from non-interactive sessions, as a `fix` step (recommended)
 
 ## Later
 
@@ -781,7 +784,9 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 
 2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium).
 
-2026-12-06: Phase 1 shown. 1.1 to 1.4 landed on main (1.4 at 22ecd96): full model run 13 models × 115 prompts, $0.158; qualified qwen4-35b-a3b, deepseek-v4.1-flash, solar-mini-4-5, gemma; gemini-3.5-flash-lite missed the p90 bar. Q9 default taken overnight (7187385): primary qwen/qwen4-35b-a3b, fallback deepseek/deepseek-v4.1-flash. Phase review (Opus high): 15 findings, all fixed (2e4aa91, plus the local pre-push hook); 30 tests pass, validate passes. For the morning review page: the model report (`~/.claude/cmem/reports/model-report-20261206.html`), the Q9 default and its alternative solar-mini-4-5 (fastest, cheapest), batch 0 cost $0.0535 over two runs. 2.1 landed (f0680f9): the pre-filter keeps 90/90 rule prompts and filters 20/25 others; 32 tests pass. 2.2 landed (f38a8f1): live check 35/35 correct on both qwen and deepseek, p90 1144 ms and 1085 ms, $0.0045 against a $0.05 cap; 39 tests pass. 2.3 landed (e6f5941): 49 tests pass. In-session check (2.2's last acceptance line), done at the 2.3 landing: a headless session's correction prompt went through the live listener to `openrouter.ai`, which the host's web-fetch policy allows; qwen answered and one `new` user-scope offer plus one `offer_shown` event were written. Building: 2.4 (basic pane, OpenRouter builder). Next: Phase 2 close.
+2026-12-06: Phase 1 shown. 1.1 to 1.4 landed on main (1.4 at 22ecd96): full model run 13 models × 115 prompts, $0.158; qualified qwen4-35b-a3b, deepseek-v4.1-flash, solar-mini-4-5, gemma; gemini-3.5-flash-lite missed the p90 bar. Q9 default taken overnight (7187385): primary qwen/qwen4-35b-a3b, fallback deepseek/deepseek-v4.1-flash. Phase review (Opus high): 15 findings, all fixed (2e4aa91, plus the local pre-push hook); 30 tests pass, validate passes. For the morning review page: the model report (`~/.claude/cmem/reports/model-report-20261206.html`), the Q9 default and its alternative solar-mini-4-5 (fastest, cheapest), batch 0 cost $0.0535 over two runs. 2.1 landed (f0680f9): the pre-filter keeps 90/90 rule prompts and filters 20/25 others; 32 tests pass. 2.2 landed (f38a8f1): live check 35/35 correct on both qwen and deepseek, p90 1144 ms and 1085 ms, $0.0045 against a $0.05 cap; 39 tests pass. 2.3 landed (e6f5941): 49 tests pass. In-session check (2.2's last acceptance line), done at the 2.3 landing: a headless session's correction prompt went through the live listener to `openrouter.ai`, which the host's web-fetch policy allows; qwen answered and one `new` user-scope offer plus one `offer_shown` event were written.
+
+2026-12-06: Phase 2 shown, default taken overnight (offers go live). 2.4 landed (2282836): basic pane with Save, Change scope and Dismiss; 50 tests pass. Phase review (Opus high): 17 findings; 16 fixed in a158f0c (restated rules now logged as `rule_repeated`, update Save retires the old rule in its own file, unknown `updates` ids become `new`, uncaught promises caught, event log and store writes serialised with temp-file rename, no prompt text in error events, key-shaped text masked in the pane and in `offers.json`, offers keep their capture-time project, session reset and key lookup at session start, stronger hook and privacy tests); 1 deferred to Phase 4, which replaces `pane-basic` (Save in-flight guard and accepted or dismissed events). 58 tests pass, validate passes. Live checks in headless sessions: a prompt with no rule gave no event and no offer; "Never use semicolons…" gave a project-scope offer about 8 s after sending, start-up and the answer included, so the ~2 s bar still needs a real interactive session. Found: headless `claude -p` sessions are heard too, so a builder's brief became an offer (Q13). For the morning review page: the gate checks in a real session (`/cmem` shows an offer within about 2 s, Save writes the right scope, the rule is still there after a restart), Q13, and three test offers in `~/.claude/cmem/offers.json` (British spelling, the builder brief, no semicolons) to Save or Dismiss. Next: Phase 3, starting with 3.1.
 
 ## Feedback
 
