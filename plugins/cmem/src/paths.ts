@@ -60,14 +60,27 @@ export async function repoRoot(path: string, exists: Exists): Promise<string> {
   }
 }
 
-/** A slug of a path: lowercase, one `-` between runs of anything else. */
+/** FNV-1a 32-bit as 8 hex characters; sync, so the key can be built without Web Crypto. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * A slug of a path: lowercase, one `-` between runs of anything else, then the
+ * hash of the full normalised path so `my.proj` and `my-proj` never share a key.
+ */
 export function slug(path: string): string {
-  const s = toPosix(path)
-    .toLowerCase()
+  const normalised = toPosix(path).replace(/\/+$/, '').toLowerCase()
+  const s = normalised
     .replace(/^([a-z]):/, '$1')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-  return s.length > 0 ? s : 'root'
+  return `${s.length > 0 ? s : 'root'}-${fnv1a(normalised)}`
 }
 
 /**

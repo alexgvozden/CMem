@@ -108,13 +108,28 @@ export type ClassifyRequestInput = {
 /** Fields a model's own settings may never touch. */
 const PROTECTED_FIELDS = new Set([
   'model',
+  'models',
   'messages',
   'max_tokens',
   'temperature',
   'response_format',
   'provider',
+  'stream',
   'usage',
 ])
+
+/** Deep equality for JSON-shaped setting values. */
+function sameSetting(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const ao = a as Record<string, unknown>
+  const bo = b as Record<string, unknown>
+  const ak = Object.keys(ao)
+  const bk = Object.keys(bo)
+  if (ak.length !== bk.length) return false
+  return ak.every((key) => key in bo && sameSetting(ao[key], bo[key]))
+}
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
 export function buildClassifyRequest({ model, prompt, rules, models }: ClassifyRequestInput): Record<string, unknown> {
@@ -138,14 +153,21 @@ export function buildClassifyRequest({ model, prompt, rules, models }: ClassifyR
     body.models = [...models]
   }
 
-  const settings = MODEL_SETTINGS[model] ?? {}
-  for (const [key, value] of Object.entries(settings)) {
+  // A setting applies to the whole request only when every model in the list
+  // asks for the same value: a fallback must not get reasoning it never accepted.
+  const list = models !== undefined && models.length > 0 ? [...models] : [model]
+  const settingsList = list.map((id) => MODEL_SETTINGS[id] ?? {})
+  const keys = new Set(settingsList.flatMap((settings) => Object.keys(settings)))
+  for (const key of keys) {
     if (key === 'dropTemperature') {
-      if (value === true) delete body.temperature
+      // If any model rejects temperature, leaving it in would exclude that
+      // fallback under `require_parameters`, so drop it for the whole list.
+      if (settingsList.some((settings) => settings.dropTemperature === true)) delete body.temperature
       continue
     }
     if (PROTECTED_FIELDS.has(key)) continue
-    body[key] = value
+    const first = settingsList[0][key]
+    if (settingsList.every((settings) => sameSetting(settings[key], first))) body[key] = first
   }
 
   return body

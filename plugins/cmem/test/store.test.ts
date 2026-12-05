@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { modFileSystem } from '../src/mod-fs'
 import { projectKey, projectRulesPath, userRulesPath } from '../src/paths'
 import type { FileSystem } from '../src/store'
 import { openStore } from '../src/store'
@@ -34,6 +35,16 @@ function fakeFs(initial: Record<string, string> = {}): FakeFs {
       files.set(to, text)
       ops.push({ op: 'rename', from, to })
     },
+  }
+}
+
+/** The message a promise rejects with, or `''` when it resolves. */
+async function thrown(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+    return ''
+  } catch (error) {
+    return String((error as Error)?.message ?? error)
   }
 }
 
@@ -146,6 +157,69 @@ test('a missing or corrupt file reads as empty, and the bad file is kept aside',
   expect([...wrongShape.files.keys()].some(path => path.includes('.corrupt-'))).toBe(true)
 })
 
+test('a file system without rename is refused, so no write is non-atomic', () => {
+  const fs = fakeFs()
+  const message = (() => {
+    try {
+      openStore({ fs: { ...fs, rename: undefined } as unknown as FileSystem, root: '/store' })
+      return ''
+    } catch (error) {
+      return String((error as Error)?.message ?? error)
+    }
+  })()
+  expect(message).toContain('no rename')
+})
+
+test('a read error other than a missing file throws instead of reading empty', async () => {
+  const path = userRulesPath('/store')
+  const fs = fakeFs({ [path]: '[]' })
+  fs.read = async () => {
+    throw new Error('EACCES: permission denied')
+  }
+  const message = await thrown(openPinned(fs).listRules({ scope: 'user' }))
+  expect(message).toContain('EACCES')
+  expect(fs.files.get(path)).toBe('[]')
+})
+
+test('a corrupt file that cannot be moved aside throws and is not overwritten', async () => {
+  const path = userRulesPath('/store')
+  const fs = fakeFs({ [path]: 'not json' })
+  fs.rename = async () => {
+    throw new Error('rename denied')
+  }
+  const message = await thrown(openPinned(fs).listRules({ scope: 'user' }))
+  expect(message).toContain('refusing to overwrite')
+  expect(fs.files.get(path)).toBe('not json')
+})
+
+test('the mod adapter renames through Move-Item on Windows and mv elsewhere', async () => {
+  const calls: string[][] = []
+  const proc = {
+    async run(argv: readonly string[]) {
+      calls.push([...argv])
+      return { exitCode: 0, stdout: '' }
+    },
+  }
+  const fs = { read: async () => '', write: async () => {}, exists: async () => false }
+
+  await modFileSystem(fs, proc, 'win32').rename('C:/a.tmp', 'C:/a.json')
+  expect(calls[0]).toEqual([
+    'powershell',
+    '-NoProfile',
+    '-Command',
+    'Move-Item -LiteralPath $args[0] -Destination $args[1] -Force',
+    'C:/a.tmp',
+    'C:/a.json',
+  ])
+
+  await modFileSystem(fs, proc, 'linux').rename('/a.tmp', '/a.json')
+  expect(calls[1]).toEqual(['mv', '-f', '/a.tmp', '/a.json'])
+
+  const failing = { async run() { return { exitCode: 1, stdout: '', stderr: 'move failed' } } }
+  const message = await thrown(modFileSystem(fs, failing, 'linux').rename('/a', '/b'))
+  expect(message).toContain('move failed')
+})
+
 test('project keys are stable for the same repo opened from a subfolder', async () => {
   const dirs = new Set(['/work/repo/.git', '/work/repo/nested/.git'])
   const exists = (path: string) => dirs.has(path)
@@ -156,9 +230,15 @@ test('project keys are stable for the same repo opened from a subfolder', async 
 
   const nested = await projectKey('/work/repo/nested/lib', exists)
   expect(nested).not.toBe(root)
-  expect(nested).toBe('work-repo-nested')
+  expect(nested).toMatch(/^work-repo-nested-[0-9a-f]{8}$/)
 
   const loose = await projectKey('/work/loose/folder', exists)
-  expect(loose).toBe('work-loose-folder')
+  expect(loose).toMatch(/^work-loose-folder-[0-9a-f]{8}$/)
   expect(await projectKey('/work/loose/folder/', exists)).toBe(loose)
+
+  // Paths that slug the same must still get different keys.
+  const dotted = await projectKey('/work/my.proj', exists)
+  const dashed = await projectKey('/work/my-proj', exists)
+  expect(dotted).not.toBe(dashed)
+  expect(dotted).toMatch(/^work-my-proj-[0-9a-f]{8}$/)
 })

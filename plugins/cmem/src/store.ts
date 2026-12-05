@@ -3,15 +3,15 @@ import type { Offer, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhe
 import { offersPath, projectRulesPath, userRulesPath } from './paths'
 
 /**
- * The file system the store writes through. `rename` is optional because the
- * plugin API's `$.fs` has read, write and exists but no rename; without it a
- * write goes straight to the final name and a corrupt file is copied aside.
+ * The file system the store writes through. `rename` is required so every write
+ * is atomic; the plugin API's `$.fs` has no rename, so the hook builds this type
+ * with `modFileSystem` from `mod-fs.ts`, which renames through a process.
  */
 export type FileSystem = {
   read: (path: string) => Promise<string>
   write: (path: string, text: string) => Promise<void>
   exists: (path: string) => Promise<boolean>
-  rename?: (from: string, to: string) => Promise<void>
+  rename: (from: string, to: string) => Promise<void>
 }
 
 /** Which rule file to work on. */
@@ -89,8 +89,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** A read error that means the file is gone, not that the read failed. */
+function isNotFound(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code
+  if (code === 'ENOENT') return true
+  const message = String((error as Error)?.message ?? error)
+  return /ENOENT|no such file|not found|does not exist/i.test(message)
+}
+
 export function openStore(options: StoreOptions): Store {
   const { fs, root } = options
+  if (typeof fs.rename !== 'function') {
+    throw new Error('openStore: the file system has no rename, so writes would not be atomic.')
+  }
   const clock = options.now ?? (() => new Date())
   const nextSuffix = options.suffix ?? randomSuffix
   let writes = 0
@@ -99,50 +110,51 @@ export function openStore(options: StoreOptions): Store {
 
   /**
    * Reads a JSON array from `path`. A missing file, bad JSON or a non-array is
-   * an empty list; a file that was there and is unreadable is kept aside as
-   * `<name>.corrupt-<timestamp>`, renamed when the file system can rename.
+   * an empty list; a corrupt file is renamed aside as `<name>.corrupt-<timestamp>`
+   * and a failure to do that throws. Any other read error throws too, so no
+   * write follows a read that failed for a reason other than a missing file.
    */
   async function readList<T>(path: string): Promise<T[]> {
+    if (!(await fs.exists(path))) return []
     let text: string
     try {
-      if (!(await fs.exists(path))) return []
       text = await fs.read(path)
-    } catch {
-      return []
+    } catch (error) {
+      if (isNotFound(error)) return []
+      throw error
     }
 
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
     } catch {
-      await keepAside(path, text)
+      await keepAside(path)
       return []
     }
 
     if (!Array.isArray(parsed)) {
-      await keepAside(path, text)
+      await keepAside(path)
       return []
     }
 
     return parsed.filter(isObject) as unknown as T[]
   }
 
-  async function keepAside(path: string, text: string): Promise<void> {
+  async function keepAside(path: string): Promise<void> {
     const aside = `${path}.corrupt-${stamp()}`
     try {
-      if (fs.rename) await fs.rename(path, aside)
-      else await fs.write(aside, text)
-    } catch {
-      // The read stays empty either way; the bad file is left where it was.
+      await fs.rename(path, aside)
+    } catch (error) {
+      throw new Error(
+        `openStore: could not move the corrupt file ${path} aside; refusing to overwrite it: ${String(
+          (error as Error)?.message ?? error,
+        )}`,
+      )
     }
   }
 
-  /** Writes through a temporary name and renames it, when the file system can. */
+  /** Writes through a temporary name and renames it into place. */
   async function writeAtomic(path: string, text: string): Promise<void> {
-    if (!fs.rename) {
-      await fs.write(path, text)
-      return
-    }
     const tmp = `${path}.tmp-${clock().getTime()}-${writes++}`
     await fs.write(tmp, text)
     await fs.rename(tmp, path)

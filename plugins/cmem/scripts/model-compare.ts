@@ -33,6 +33,14 @@ const MAX_ATTEMPTS = 4 // one send plus up to three retries
 const CALL_TIMEOUT_MS = 10_000
 const PER_MODEL_CONCURRENCY = 2
 
+// A model qualifies only when it is routed at least 98% of the time, returns
+// valid JSON at least 99% of the time, and keeps p90 latency under 1.5 s.
+const ROUTED_BAR = 0.98
+const VALID_BAR = 0.99
+const P90_BAR = 1500
+// A model failing more than this share of its calls is stopped mid-run.
+const FAILED_SHARE = 0.1
+
 const REQUIRED_FIELDS = ['is_memory', 'kind', 'scope', 'updates', 'text', 'when', 'instead']
 const WHEN_FIELDS = ['tools', 'match', 'words', 'always']
 
@@ -100,6 +108,9 @@ type ModelScore = {
   tokensOutPerCall: number
   qualified: boolean
   failures: number
+  /** True when `fetch` stopped sending this model for too many failures. */
+  failed: boolean
+  failureReason: string | null
 }
 
 // ---------------------------------------------------------------- args
@@ -141,7 +152,13 @@ function todayId(): string {
 }
 
 function runId(flags: Flags): string {
-  return typeof flags.run === 'string' && flags.run.length > 0 ? flags.run : todayId()
+  if (typeof flags.run === 'string' && flags.run.length > 0) return flags.run
+  // A run over one set keeps its own id, so two sets on the same day never
+  // share a raw store or a report name.
+  if (typeof flags.set === 'string' && flags.set.length > 0) {
+    return `${todayId()}-set-${shortHash(path.resolve(flags.set))}`
+  }
+  return todayId()
 }
 
 function numberFlag(flags: Flags, name: string, fallback: number): number {
@@ -403,11 +420,12 @@ function providerOf(body: unknown): string | null {
 function usageOf(body: unknown): Usage | null {
   if (body && typeof body === 'object' && (body as { usage?: unknown }).usage) {
     const u = (body as { usage: Record<string, unknown> }).usage
+    const cost = u.cost === undefined || u.cost === null || !Number.isFinite(Number(u.cost)) ? undefined : Number(u.cost)
     return {
       prompt_tokens: Number(u.prompt_tokens) || 0,
       completion_tokens: Number(u.completion_tokens) || 0,
       total_tokens: Number(u.total_tokens) || 0,
-      cost: Number(u.cost) || 0,
+      cost,
     }
   }
   return null
@@ -463,9 +481,9 @@ function latest(records: RawRecord[]): RawRecord | null {
   return records.reduce((best, rec) => (rec.endedAt > best.endedAt ? rec : best))
 }
 
+/** The latest record for the current cache key only; a stale-only item is missing. */
 function pickRecord(records: RawRecord[], key: string): RawRecord | null {
-  const current = records.filter((rec) => rec.cacheKey === key)
-  return current.length > 0 ? latest(current) : latest(records)
+  return latest(records.filter((rec) => rec.cacheKey === key))
 }
 
 async function uniqueRawPath(rawRoot: string, model: string, itemId: string, key: string): Promise<string> {
@@ -498,6 +516,13 @@ async function appendManifest(manifest: string, record: RawRecord): Promise<void
     startedAt: record.startedAt,
     endedAt: record.endedAt,
   })
+  await fs.mkdir(path.dirname(manifest), { recursive: true })
+  await fs.appendFile(manifest, `${line}\n`, 'utf8')
+}
+
+/** Records that `fetch` gave up on a model; `score` reads this line as failed. */
+async function appendModelFailure(manifest: string, model: string, reason: string): Promise<void> {
+  const line = JSON.stringify({ model, failed: true, reason })
   await fs.mkdir(path.dirname(manifest), { recursive: true })
   await fs.appendFile(manifest, `${line}\n`, 'utf8')
 }
@@ -551,6 +576,13 @@ type ModelTally = {
 
 function newTally(): ModelTally {
   return { calls: 0, routed: 0, validJson: 0, errors: new Map(), latencies: [], cost: 0 }
+}
+
+/** A missing `usage.cost` is estimated from tokens at the saved prices, or 0. */
+function estimateCost(usage: Usage, model: string, prices: PriceMap): number {
+  const price = prices.get(model)
+  if (!price) return 0
+  return (usage.prompt_tokens ?? 0) * price.input + (usage.completion_tokens ?? 0) * price.output
 }
 
 function recordTally(tally: ModelTally, record: RawRecord): void {
@@ -686,6 +718,7 @@ async function runFetch(flags: Flags): Promise<void> {
   const p = paths(run)
   const config = loadConfig()
   const models = resolveModels(flags, config)
+  const prices = await loadPrices(p.prices)
 
   let items = loadItems(typeof flags.set === 'string' ? flags.set : undefined)
   items = narrow(items, flags)
@@ -710,7 +743,9 @@ async function runFetch(flags: Flags): Promise<void> {
       } else if (flags.reprocess) {
         needed = !hasCurrent
       } else {
-        needed = !records.some((rec) => rec.cacheKey === key && rec.ok)
+        // A no-endpoints answer is a routing fact, not a failure: the default
+        // resume keeps it. --reprocess (key changed) and --only-failed resend it.
+        needed = !records.some((rec) => rec.cacheKey === key && (rec.ok || rec.kind === 'no-endpoints'))
       }
       if (needed) tasks.push({ model, item, key, body })
     }
@@ -737,6 +772,7 @@ async function runFetch(flags: Flags): Promise<void> {
 
   const state: FetchState = { spent: 0, cap, stop: false, fatal: false }
   const tallies = new Map<string, ModelTally>()
+  const failedModels = new Set<string>()
   for (const model of models) tallies.set(model, newTally())
 
   const queues = new Map<string, Task[]>()
@@ -752,8 +788,18 @@ async function runFetch(flags: Flags): Promise<void> {
 
   async function doTask(task: Task): Promise<void> {
     if (state.stop) return
+    // Check the cap before every send too, not only after one.
+    if (state.spent >= state.cap) {
+      state.stop = true
+      console.log(`fetch: cost cap reached ($${state.spent.toFixed(4)} >= $${state.cap})`)
+      notify()
+      return
+    }
     const record = await sendWithRetry(task.model, task.item, task.body, key, state)
     if (!record) return
+    if (record.ok && (!record.usage || record.usage.cost === undefined)) {
+      record.usage = { ...record.usage, cost: estimateCost(record.usage ?? {}, task.model, prices) }
+    }
     await writeRaw(p.raw, record)
     await appendManifest(p.manifest, record)
     const tally = tallies.get(task.model)!
@@ -762,6 +808,20 @@ async function runFetch(flags: Flags): Promise<void> {
     if (state.spent >= state.cap) {
       state.stop = true
       console.log(`fetch: cost cap reached ($${state.spent.toFixed(4)} >= $${state.cap})`)
+    }
+
+    // A model that fails more than one call in ten is stopped; the manifest
+    // records it so `score` reports it as failed rather than merely partial.
+    if (!failedModels.has(task.model)) {
+      const failed = [...tally.errors.values()].reduce((a, b) => a + b, 0)
+      if (tally.calls > 0 && failed / tally.calls > FAILED_SHARE) {
+        failedModels.add(task.model)
+        const queue = queues.get(task.model)
+        if (queue) queue.length = 0
+        const reason = `${failed}/${tally.calls} calls failed (${((failed / tally.calls) * 100).toFixed(1)}% > 10%); stopped`
+        await appendModelFailure(p.manifest, task.model, reason)
+        console.log(`fetch: ${task.model} FAILED ${reason}`)
+      }
     }
     if (record.kind === 'fatal') {
       console.log(`fetch: ${record.status} on ${task.model}; stopping the job`)
@@ -819,7 +879,7 @@ async function runFetch(flags: Flags): Promise<void> {
     const marked = tally.calls > 0 && failed / tally.calls > 0.1 ? ' FAILED' : ''
     console.log(
       `${model}${marked} calls=${tally.calls} routed=${tally.routed} valid=${tally.validJson} ` +
-        `errors={${errs}} median=${median(sorted) ?? '-'}ms p90=${percentile(sorted, 90) ?? '-'}ms cost=$${state.spent.toFixed(4)}`,
+        `errors={${errs}} median=${median(sorted) ?? '-'}ms p90=${percentile(sorted, 90) ?? '-'}ms cost=$${tally.cost.toFixed(4)}`,
     )
   }
   console.log(`fetch: total cost $${state.spent.toFixed(4)} (cap $${cap})`)
@@ -836,6 +896,7 @@ function scoreModel(
   family: string,
   items: Item[],
   recordsByItem: Map<string, RawRecord>,
+  failureReason?: string,
 ): ModelScore {
   const records = items.map((item) => ({ item, record: recordsByItem.get(item.id) ?? null }))
   const calls = records.filter((r) => r.record !== null).length
@@ -925,10 +986,14 @@ function scoreModel(
   const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0
   const sorted = [...latencies].sort((a, b) => a - b)
 
-  const routedShare = calls > 0 ? routed / calls : 0
-  const validJsonShare = calls > 0 ? validJson / calls : 0
+  // The denominator is the item set, not the records present: a missing item
+  // counts as not routed and not valid, so a partial model cannot qualify.
+  const total = items.length
+  const routedShare = total > 0 ? routed / total : 0
+  const validJsonShare = total > 0 ? validJson / total : 0
   const p90Ms = percentile(sorted, 90)
-  const qualified = routedShare >= 0.98 && validJsonShare >= 0.99 && p90Ms !== null && p90Ms < 1500
+  const failed = failureReason !== undefined
+  const qualified = !failed && routedShare >= ROUTED_BAR && validJsonShare >= VALID_BAR && p90Ms !== null && p90Ms < P90_BAR
 
   return {
     model,
@@ -954,6 +1019,8 @@ function scoreModel(
     tokensOutPerCall: calls > 0 ? round(tokensOut / calls, 1) : 0,
     qualified,
     failures: failureCount,
+    failed,
+    failureReason: failureReason ?? null,
   }
 }
 
@@ -962,6 +1029,7 @@ async function readAllScores(
   models: string[],
   items: Item[],
   config: { candidates: Candidate[] },
+  failedModels: Map<string, string>,
 ): Promise<ModelScore[]> {
   const scores: ModelScore[] = []
   for (const model of models) {
@@ -973,37 +1041,74 @@ async function readAllScores(
       const record = pickRecord(records, key)
       if (record) recordsByItem.set(item.id, record)
     }
-    scores.push(scoreModel(model, familyOf(config, model), items, recordsByItem))
+    scores.push(scoreModel(model, familyOf(config, model), items, recordsByItem, failedModels.get(model)))
   }
   return scores
+}
+
+/** Models `fetch` stopped for too many failures, from the manifest's failure lines. */
+async function readFailedModels(manifest: string): Promise<Map<string, string>> {
+  const failed = new Map<string, string>()
+  let text: string
+  try {
+    text = await fs.readFile(manifest, 'utf8')
+  } catch {
+    return failed
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim().length === 0) continue
+    try {
+      const entry = JSON.parse(line) as { model?: unknown; failed?: unknown; reason?: unknown }
+      if (typeof entry.model === 'string' && entry.failed === true) {
+        failed.set(entry.model, typeof entry.reason === 'string' ? entry.reason : 'too many failures')
+      }
+    } catch {
+      // A partial line from an interrupted run is ignored.
+    }
+  }
+  return failed
+}
+
+function costPerCall(s: ModelScore): number {
+  return s.calls > 0 ? s.cost / s.calls : Number.POSITIVE_INFINITY
 }
 
 function rankAndRecommend(scores: ModelScore[]): {
   ranked: ModelScore[]
   recommendation: { primary: string | null; fallback: string | null; reason: string }
 } {
-  const qualified = scores.filter((s) => s.qualified)
   const byF1 = (a: ModelScore, b: ModelScore) => {
     if (b.f1 !== a.f1) return b.f1 - a.f1
     const sa = a.scopeAccuracy ?? 0
     const sb = b.scopeAccuracy ?? 0
     if (sb !== sa) return sb - sa
-    return a.cost - b.cost
+    // Break ties on cost per call, not the partial run's total cost.
+    const ca = costPerCall(a)
+    const cb = costPerCall(b)
+    return ca === cb ? 0 : ca - cb
   }
-  const ranked = [...qualified].sort(byF1)
-  const pool = qualified.length > 0 ? qualified : scores
-  const ordered = [...pool].sort(byF1)
-  const primary = ordered[0]?.model ?? null
-  const fallbackModel = primary ? ordered.find((s) => s.model !== primary && s.family !== (ordered[0]?.family ?? '')) : undefined
-  const reason =
-    qualified.length > 0
-      ? `${qualified.length} model(s) met every bar; ranked by F1 on is_memory, then scope accuracy, then cost.`
-      : 'No model met every bar; the best available are shown and marked unqualified.'
+  const qualified = [...scores.filter((s) => s.qualified)].sort(byF1)
+  if (qualified.length === 0) {
+    return {
+      ranked: [...scores].sort(byF1),
+      recommendation: {
+        primary: null,
+        fallback: null,
+        reason: 'No model met every bar; none is recommended. Each model and the bars it missed are listed below.',
+      },
+    }
+  }
+
+  const primary = qualified[0]
+  const fallback = qualified.find((s) => s.model !== primary.model && s.family !== primary.family)
+  const reason = fallback
+    ? `${qualified.length} model(s) met every bar; ranked by F1 on is_memory, then scope accuracy, then cost per call.`
+    : `Only ${primary.model} met every bar with no qualified model from another family, so the fallback is none.`
   return {
-    ranked: ranked.length > 0 ? ranked : scores.slice().sort(byF1),
+    ranked: qualified,
     recommendation: {
-      primary,
-      fallback: fallbackModel?.model ?? null,
+      primary: primary.model,
+      fallback: fallback?.model ?? null,
       reason,
     },
   }
@@ -1048,12 +1153,14 @@ async function runScore(flags: Flags): Promise<void> {
   const models = resolveModels(flags, config)
   const allItems = loadItems(typeof flags.set === 'string' ? flags.set : undefined)
 
-  // The scored set is what the raw store holds: the union of item ids in it.
+  // The scored set is what the raw store holds for the current cache key: a
+  // stale-only record is missing, not an answer.
   const present = new Set<string>()
   for (const model of models) {
     for (const item of allItems) {
+      const key = cacheKeyFor(model, bodyFor(model, item), item)
       const records = await readRecords(p.raw, model, item.id)
-      if (records.length > 0) present.add(item.id)
+      if (records.some((rec) => rec.cacheKey === key)) present.add(item.id)
     }
   }
   const items = narrow(
@@ -1064,7 +1171,8 @@ async function runScore(flags: Flags): Promise<void> {
     throw new Error(`score: no raw answers under ${p.raw}`)
   }
 
-  const scores = await readAllScores(p.raw, models, items, config)
+  const failedModels = await readFailedModels(p.manifest)
+  const scores = await readAllScores(p.raw, models, items, config, failedModels)
   const { ranked, recommendation } = rankAndRecommend(scores)
   const prefilterShare = items.length > 0 ? items.filter((item) => passesPrefilter(item.text)).length / items.length : 0
   const samples = await buildSamplesAsync(p.raw, items, models)
@@ -1101,7 +1209,7 @@ async function runScore(flags: Flags): Promise<void> {
         s.medianMs ?? '-',
         s.p90Ms ?? '-',
         `$${s.cost}`,
-        s.qualified ? 'yes' : 'no',
+        s.failed ? 'failed' : s.qualified ? 'yes' : 'no',
       ].join('\t'),
     )
   }
@@ -1197,7 +1305,7 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
       return `<tr class="${s.qualified ? 'q' : ''}">
         <td>${rankIndex.get(s.model) ?? '-'}</td>
         <td class="model">${escapeHtml(s.model)}<span class="fam">${escapeHtml(s.family)}</span></td>
-        <td>${s.qualified ? 'yes' : 'no'}</td>
+        <td>${s.failed ? 'failed' : s.qualified ? 'yes' : 'no'}</td>
         <td>${pct(s.routedShare)}</td>
         <td>${pct(s.validJsonShare)}</td>
         <td>${s.f1}</td>
@@ -1214,7 +1322,7 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
     .map((s) => {
       const c = costPer1000(s)
       return `<details>
-        <summary>${escapeHtml(s.model)} <span class="fam">${escapeHtml(s.family)}</span> ${s.qualified ? '<span class="ok">qualified</span>' : '<span class="no">unqualified</span>'}</summary>
+        <summary>${escapeHtml(s.model)} <span class="fam">${escapeHtml(s.family)}</span> ${s.failed ? '<span class="no">failed</span>' : s.qualified ? '<span class="ok">qualified</span>' : '<span class="no">unqualified</span>'}</summary>
         <table class="kv">
           <tr><th>Calls</th><td>${s.calls}</td><th>Routed</th><td>${s.routed} (${pct(s.routedShare)})</td></tr>
           <tr><th>Valid JSON</th><td>${s.validJson} (${pct(s.validJsonShare)})</td><th>Failures</th><td>${s.failures}</td></tr>
@@ -1228,6 +1336,32 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
       </details>`
     })
     .join('\n')
+
+  // With no qualified model, name the bars each model missed.
+  const missBars = (s: ModelScore): string[] => {
+    const bars: string[] = []
+    if (s.failed) bars.push(`stopped for failures: ${s.failureReason ?? 'unknown'}`)
+    if (s.routedShare < ROUTED_BAR) bars.push(`routed ${pct(s.routedShare)} < 98%`)
+    if (s.validJsonShare < VALID_BAR) bars.push(`valid JSON ${pct(s.validJsonShare)} < 99%`)
+    if (s.p90Ms === null || s.p90Ms >= P90_BAR) bars.push(`p90 ${s.p90Ms ?? '-'} ms not under 1500 ms`)
+    return bars
+  }
+  const noPrimary = recommendation.primary === null
+  const missedSection = noPrimary
+    ? `<h2>No model qualified: the bars each missed</h2>
+<div class="wrap"><table>
+  <tr><th>Model</th><th>Missed</th></tr>
+  ${models
+    .map(
+      (s) =>
+        `<tr><td class="model">${escapeHtml(s.model)}</td><td>${escapeHtml(missBars(s).join('; ') || 'met every bar')}</td></tr>`,
+    )
+    .join('\n')}
+</table></div>`
+    : ''
+  const noFallbackNote = recommendation.primary && !recommendation.fallback
+    ? '<div class="note">No model from another family met every bar, so there is no fallback.</div>'
+    : ''
 
   const sampleCards = samples
     .map(
@@ -1291,8 +1425,11 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
   primary <code>${escapeHtml(recommendation.primary ?? '-')}</code>,
   fallback <code>${escapeHtml(recommendation.fallback ?? '-')}</code>.
   <div class="note">${escapeHtml(recommendation.reason)}</div>
-  <div class="note">Qualified: routed ≥ 98%, valid JSON ≥ 99%, p90 &lt; 1500 ms. Ranked by F1, then scope accuracy, then cost. Fallback comes from a different model family.</div>
+  ${noFallbackNote}
+  <div class="note">Qualified: routed ≥ 98%, valid JSON ≥ 99%, p90 &lt; 1500 ms. Ranked by F1, then scope accuracy, then cost per call. Fallback comes from a different model family.</div>
 </div>
+
+${missedSection}
 
 <h2>Ranked models</h2>
 <div class="wrap"><table>
@@ -1314,6 +1451,18 @@ ${sampleCards || '<p class="note">No when/instead items in this run.</p>'}
 `
 }
 
+/** The `data/` folder a set lives in, or null when its path has no `data` part. */
+function dataFolderOf(setPath: string): string | null {
+  const parts = path.resolve(setPath).split(path.sep)
+  const index = parts.lastIndexOf('data')
+  return index > 0 ? parts.slice(0, index + 1).join(path.sep) : null
+}
+
+function isInside(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file)
+  return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
 async function runReport(flags: Flags): Promise<void> {
   const run = runId(flags)
   const p = paths(run)
@@ -1322,10 +1471,19 @@ async function runReport(flags: Flags): Promise<void> {
   const html = reportHtml(scoresDoc, prices)
 
   const setPath = typeof flags.set === 'string' ? path.resolve(flags.set) : undefined
-  const inData = setPath ? setPath.split(/[\\/]/).includes('data') : false
+  const dataDir = setPath ? dataFolderOf(setPath) : null
   const outPath = typeof flags.out === 'string' ? path.resolve(flags.out) : undefined
 
-  const target = inData && setPath
+  if (outPath && setPath) {
+    if (dataDir === null) {
+      throw new Error('report: --set is not inside a data/ folder, so --out is refused')
+    }
+    if (!isInside(dataDir, outPath)) {
+      throw new Error(`report: --out must be inside the set's data/ folder (${dataDir})`)
+    }
+  }
+
+  const target = setPath && dataDir
     ? path.join(path.dirname(setPath), `model-report-${run}.html`)
     : path.join(os.homedir(), '.claude', 'cmem', 'reports', `model-report-${run}.html`)
 

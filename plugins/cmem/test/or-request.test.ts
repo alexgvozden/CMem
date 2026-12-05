@@ -17,7 +17,7 @@ const RULES = [
 ]
 
 function build(model: string, prompt = 'always use pnpm here, never npm') {
-  return buildClassifyRequest({ model, prompt, rules: RULES, models: ['primary/model', 'fallback/model'] })
+  return buildClassifyRequest({ model, prompt, rules: RULES, models: [model, model] })
 }
 
 type PromptItem = { id: string; text: string; is_memory: boolean }
@@ -72,6 +72,37 @@ test('the schema is strict at every level and requires every field', () => {
       if (child.type === 'object') nodes.push(child)
     }
   }
+})
+
+test('a model setting applies only when every model in the list agrees', () => {
+  const differing = buildClassifyRequest({
+    model: 'google/gemini-3.5-flash-lite',
+    prompt: 'always use pnpm here',
+    rules: RULES,
+    models: ['google/gemini-3.5-flash-lite', 'qwen/qwen4-35b-a3b'],
+  })
+  // The two reason differently, so neither setting may shape the request.
+  expect('reasoning' in differing).toBe(false)
+  // One model rejects temperature, so the whole list drops it.
+  expect('temperature' in differing).toBe(false)
+
+  const matching = buildClassifyRequest({
+    model: 'openai/gpt-oss-20b',
+    prompt: 'always use pnpm here',
+    rules: RULES,
+    models: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
+  })
+  expect(matching.reasoning).toEqual({ effort: 'low' })
+  expect(matching.temperature).toBe(0)
+
+  const equalObjects = buildClassifyRequest({
+    model: 'google/gemini-3.1-flash-lite',
+    prompt: 'always use pnpm here',
+    rules: RULES,
+    models: ['google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash-lite'],
+  })
+  expect(equalObjects.reasoning).toEqual({ effort: 'minimal' })
+  expect('temperature' in equalObjects).toBe(false)
 })
 
 test('the user prompt is cut to 2,000 characters and the rules appear in the system prompt', () => {
