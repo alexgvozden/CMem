@@ -397,7 +397,8 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
         return
       }
 
-      const replace = offer.kind === 'update' && options.keep !== true
+      // Replace retires the rule an update or a clash names; Keep both does not.
+      const replace = (offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null && options.keep !== true
       let rule: Rule
       try {
         rule = await deps.store.addRule({

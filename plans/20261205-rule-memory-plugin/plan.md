@@ -532,7 +532,7 @@ The pane gets its design first (step 4.1). It splits into a UI part and a functi
   - "Not a rule" logs `offer_not_rule`.
   - `pane-basic.tsx` is removed.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 4.3 Screenshots for sign-off
 

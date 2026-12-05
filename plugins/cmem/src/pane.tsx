@@ -166,11 +166,29 @@ export type PaneViewStore = {
 
 /** The view's state in `$.state`; a write redraws the drawings that read it. */
 function atomStore($: EngineInterface): PaneViewStore {
+  // The engine's state scan reads each atom by name, so every read and write
+  // names its atom literally rather than through a parameter.
+  type Fn = (value: unknown) => unknown
+  const readAny = async (item: Atom<unknown>): Promise<unknown> => {
+    if (item === tabAtom) return read($, tabAtom)
+    if (item === offerIndexAtom) return read($, offerIndexAtom)
+    if (item === selectedRuleAtom) return read($, selectedRuleAtom)
+    if (item === filterAtom) return read($, filterAtom)
+    if (item === dismissAtom) return read($, dismissAtom)
+    if (item === editAtom) return read($, editAtom)
+    return undefined
+  }
+  const updateAny = async (item: Atom<unknown>, fn: Fn): Promise<void> => {
+    if (item === tabAtom) await update($, tabAtom, fn as (v: PaneTab | null) => PaneTab | null)
+    else if (item === offerIndexAtom) await update($, offerIndexAtom, fn as (v: number) => number)
+    else if (item === selectedRuleAtom) await update($, selectedRuleAtom, fn as (v: string | null) => string | null)
+    else if (item === filterAtom) await update($, filterAtom, fn as (v: string) => string)
+    else if (item === dismissAtom) await update($, dismissAtom, fn as (v: string | null) => string | null)
+    else if (item === editAtom) await update($, editAtom, fn as (v: PaneEdit | null) => PaneEdit | null)
+  }
   return {
-    read: async item => (await read($, item)) ?? item.initial,
-    update: async (item, fn) => {
-      await update($, item, fn)
-    },
+    read: async <T,>(item: Atom<T>) => ((await readAny(item as Atom<unknown>)) ?? item.initial) as T,
+    update: async <T,>(item: Atom<T>, fn: (value: T) => T) => updateAny(item as Atom<unknown>, fn as Fn),
   }
 }
 

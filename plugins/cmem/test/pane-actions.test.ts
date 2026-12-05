@@ -343,6 +343,25 @@ test('Replace retires the old rule; Keep both leaves both active', async () => {
   expect(log.events.map(event => event.type)).toEqual(['offer_accepted', 'offer_accepted'])
 })
 
+test('Replace on a clash retires the rule it clashes with', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-clash' })]))
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([offer({ id: 'o-clash', kind: 'clash', updates: 'r-clash', draft: { text: 'Use npm, not pnpm.' } })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  await paneHandlers(engine, { store, log: log.log }).onReplace('o-clash')
+
+  const rules = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(rules.find(item => item.id === 'r-clash')?.status).toBe('retired')
+  expect(rules.find(item => item.text === 'Use npm, not pnpm.')?.supersedes).toBe('r-clash')
+  expect(log.events.map(event => event.type)).toEqual(['offer_accepted'])
+})
+
 test('Keep old removes the offer and logs offer_dismissed', async () => {
   const files = new Map<string, string>()
   files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-old' })]))
