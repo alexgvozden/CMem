@@ -313,7 +313,7 @@ States:
 
 ## Phase 1: Package, key, rule store and classifier choice
 
-Status: todo
+Status: shown 2026-12-06
 Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set in a terminal shows as "key set" in `/cmem-status` without the key appearing in any output, log or file in the repo; and the user reads step 1.4's model report and picks the classifier's primary and fallback (Q9), which are then written to `plugins/cmem/config/models.json`.
 
 ### 1.1 Plugin package and marketplace
@@ -781,7 +781,7 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 
 2026-12-05: set up to run with /ag:goal-prompt-3rdparty (function builders on OpenRouter deepseek/deepseek-v4.1-flash-1017; 1.2, 2.2, 5.1, 5.3, 7.1 and 8.1 on Opus medium).
 
-2026-12-06: 1.1, 1.2 (a96c6a3) and 1.3 (90204e1) landed on main; 8 tests pass, validate passes; the installed plugin's `/cmem-status` prints "key set". Building: 1.4 part a (request builder, pre-filter, model list, fixtures; OpenRouter). Next: 1.4 part b (the paid model comparison and report), then the Phase 1 close.
+2026-12-06: Phase 1 shown. 1.1 to 1.4 landed on main (1.4 at 22ecd96): full model run 13 models × 115 prompts, $0.158; qualified qwen4-35b-a3b, deepseek-v4.1-flash, solar-mini-4-5, gemma; gemini-3.5-flash-lite missed the p90 bar. Q9 default taken overnight (7187385): primary qwen/qwen4-35b-a3b, fallback deepseek/deepseek-v4.1-flash. Phase review (Opus high): 15 findings, all fixed (2e4aa91, plus the local pre-push hook); 30 tests pass, validate passes. For the morning review page: the model report (`~/.claude/cmem/reports/model-report-20261206.html`), the Q9 default and its alternative solar-mini-4-5 (fastest, cheapest), batch 0 cost $0.0535 over two runs. Next: Phase 2, step 2.1 (word pre-filter, OpenRouter), then 2.2 (classifier client, Opus medium).
 
 ## Feedback
 
