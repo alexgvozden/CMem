@@ -322,7 +322,7 @@ Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set 
 - Design: Technical implementation (packaging)
 - Acceptance: `claude plugin validate plugins/cmem` passes. After a local install the plugin loads, and `/cmem-status` prints "CMem loaded" with the store folder. `git grep -n "AgentsPlugin\|plugins/ag"` finds nothing under `plugins/cmem/`.
 - Size: S
-- Status: todo
+- Status: done 2026-12-05
 
 ### 1.2 OpenRouter key helper
 

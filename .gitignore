@@ -5,6 +5,8 @@
 # Raw research data (also ignored by ideas/.gitignore)
 ideas/*/data/
 node_modules/
+# Guard: keys are stored outside every repo
+*.key
 # Goal run folder and progress band
 .claude/goal-prompt/
 .claude/goal-progress.json

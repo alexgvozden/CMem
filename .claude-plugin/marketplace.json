@@ -1,0 +1,12 @@
+{
+  "name": "cmem",
+  "owner": {
+    "name": "CMem"
+  },
+  "plugins": [
+    {
+      "name": "cmem",
+      "source": "./plugins/cmem"
+    }
+  ]
+}
