@@ -792,6 +792,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 
 2026-12-06: 4.1 done: `design/20261206-cmem-pane/` has the design plan, 13 Gemini images (all exit 0) and `review.html`; layout B (tabs) taken as the default overnight, the pick goes on the morning page. Next: 4.2-ui (Opus high), then 4.2-fn (OpenRouter), 4.3.
 
+2026-12-06: 4.2-ui landed (a5c045f, Opus high): `src/pane.tsx` draws layout B (status line, tabs, every state) from a `PaneModel` with one `PaneHandlers` callback per button, view state in `$.state`, cut to 24 rows; 106 tests pass. A "missed" activity line at 60 columns shortens its reason and keeps "Nothing was blocked." Next: 4.2-fn (OpenRouter) wires the data and actions and removes `pane-basic.tsx`.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
