@@ -97,7 +97,8 @@ test('the pane lists offers and saves or dismisses one', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /Run the tests in CI/ }))?.text).toContain(
     'Run the tests in CI.',
   )
-  expect(await ui.findAll({ type: 'Button' })).toHaveLength(6)
+  // Three actions on the new offer; the update adds Keep both to its four.
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(7)
   expect(await ui.find({ key: 'save-o-1' })).toBeDefined()
   expect(await ui.find({ key: 'scope-o-1' })).toBeDefined()
   expect(await ui.find({ key: 'dismiss-o-1' })).toBeDefined()
@@ -114,7 +115,7 @@ test('the pane lists offers and saves or dismisses one', async ($, on) => {
   const afterSave = JSON.parse(files.get(norm(offersPath)) ?? '[]') as Offer[]
   expect(afterSave).toHaveLength(1)
   expect(afterSave[0]?.id).toBe('o-2')
-  expect(await ui.findAll({ type: 'Button' })).toHaveLength(3)
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(4)
 
   // Dismiss removes the other offer.
   await ui.press({ key: 'dismiss-o-2' })

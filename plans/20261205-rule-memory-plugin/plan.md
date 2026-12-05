@@ -493,7 +493,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
   - Make hard shows a dry match against the session's last 20 tool calls before it saves.
   - A rule saved with project scope does not fire in another project.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ## Phase 4: The CMem pane
 

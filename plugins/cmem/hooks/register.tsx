@@ -9,6 +9,7 @@ import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
+import type { ToolCall } from '../src/match'
 import { modFileSystem } from '../src/mod-fs'
 import { PANE_ID, PANE_TITLE, renderPane } from '../src/pane-basic'
 import { projectKey, storeRoot } from '../src/paths'
@@ -123,6 +124,34 @@ function fsOf($: EngineInterface): FileSystem {
 
 /** The working folder `session.start` named, for the project key. */
 let sessionCwd: string | undefined
+
+/** How many tool calls the pane's dry match keeps: the session's last twenty. */
+const MAX_SESSION_CALLS = 20
+
+/** The session's last tool calls, newest last; in memory only, never written. */
+let sessionCalls: ToolCall[] = []
+
+/**
+ * Records one tool call for Make hard's dry match: its tool and the call's
+ * command, file path or path, masked. It runs before the guard decides and
+ * never throws into the call.
+ */
+function recordToolCall(e: unknown): void {
+  try {
+    const call = e as { tool?: unknown; command?: unknown; file_path?: unknown; path?: unknown }
+    if (typeof call.tool !== 'string' || call.tool.length === 0) return
+    const raw = [call.command, call.file_path, call.path].find(
+      (value): value is string => typeof value === 'string',
+    )
+    const entry: ToolCall = { tool: call.tool }
+    if (raw !== undefined) entry.input = maskKeys(raw)
+    sessionCalls.push(entry)
+    if (sessionCalls.length > MAX_SESSION_CALLS) sessionCalls = sessionCalls.slice(-MAX_SESSION_CALLS)
+  } catch {
+    // Recording must never throw into the call.
+  }
+}
+
 let storeState: Promise<Store> | undefined
 let projectState: Promise<string | undefined> | undefined
 
@@ -270,11 +299,13 @@ export const register: Register = on => {
     if (!root) return next(e)
 
     const store = await storeFor(root, fsOf($))
-    return renderPane($, e, { store })
+    return renderPane($, e, { store, recentCalls: () => sessionCalls })
   })
 
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
+    // The tool calls Make hard may dry-match belong to this session alone.
+    sessionCalls = []
     // A new session may name another folder: look the project and store up again.
     projectState = undefined
     storeState = undefined
@@ -357,6 +388,8 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // Before the guard decides, and never in its way.
+    recordToolCall(e)
     homePath ??= await resolveHome($)
     const root = cmemRoot()
     if (!root) return next(e)

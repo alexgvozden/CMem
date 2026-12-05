@@ -86,6 +86,8 @@ declare module 'claude-code' {
     cmem: {
       /** A scope the person flipped on an offer, by offer id, until it is saved. */
       scopeOverrides: Record<string, 'user' | 'project'>
+      /** Make hard's dry match by offer id, until the offer is saved or dismissed. */
+      hardPreviews: Record<string, { total: number; count: number; calls: string[] }>
     }
   }
 }
