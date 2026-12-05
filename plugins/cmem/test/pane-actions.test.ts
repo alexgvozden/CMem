@@ -255,9 +255,10 @@ test('activity maps events to verbs, newest first, and skips a missing rule', as
   })
 
   expect(model.activity.map(line => `${line.time} ${line.verb} ${line.text}`)).toEqual([
-    '21:26 missed OpenRouter sent an answer that could not be read. Nothing was blocked.',
-    '21:25 missed The guard could not check a call. Nothing was blocked.',
-    '21:24 missed The classifier timed out. Nothing was blocked.',
+    // The view adds "Nothing was blocked.", so a narrow pane cuts the reason, not those words.
+    '21:26 missed OpenRouter sent an answer that could not be read.',
+    '21:25 missed The guard could not check a call.',
+    '21:24 missed The classifier timed out.',
     '21:23 added 2 rules to your prompt',
     '21:22 refused Run tests on CI',
     '21:20 offered Use pnpm.',
@@ -492,7 +493,7 @@ test('a second Save while the first runs does nothing', async () => {
   await Promise.all([first, second])
 
   expect(writes).toBe(1)
-  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-new' }])
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-o-1' }])
 })
 
 test('rules: Edit updates the text, Make hard refuses a rule with no tool condition, Retire retires', async () => {
@@ -555,4 +556,161 @@ test('the Phase 5 handlers change nothing', async () => {
   await handlers.onNotNow()
 
   expect(invalidated()).toBe(0)
+})
+
+// Review findings.
+
+/** A store whose addRule waits on a gate, to hold an action open. */
+function gatedStore(): { store: PaneActionStore; release: () => void; writes: () => number; removed: () => number } {
+  let release = (): void => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let writes = 0
+  let removed = 0
+  const store: PaneActionStore = {
+    listOffers: async () => [offer({ id: 'o-1' })],
+    addRule: async () => {
+      writes += 1
+      await gate
+      return rule({ id: 'r-o-1' })
+    },
+    removeOffer: async () => {
+      removed += 1
+      return true
+    },
+    listRules: async () => [],
+    updateRule: async () => undefined,
+    retireRule: async () => undefined,
+  }
+  return { store, release: () => release(), writes: () => writes, removed: () => removed }
+}
+
+test('1: the in-flight guard outlives a redraw and covers Dismiss and Keep old', async () => {
+  const gated = gatedStore()
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  const first = paneHandlers(engine, { store: gated.store, log: log.log }).onSave('o-1')
+  // A redraw makes the handlers afresh; the guard still holds.
+  const again = paneHandlers(engine, { store: gated.store, log: log.log })
+  const second = again.onSave('o-1')
+  const dismissed = again.onDismiss('o-1', 'not_now')
+  const keptOld = again.onKeepOld('o-1')
+  gated.release()
+  await Promise.all([first, second, dismissed, keptOld])
+
+  expect(gated.writes()).toBe(1)
+  expect(gated.removed()).toBe(1)
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-o-1' }])
+})
+
+test('2: a retried Save after a failed offer removal adds no second rule', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', draft: { text: 'Use pnpm.' } })]))
+  const real = openStore({ fs: memFs(files), root: ROOT })
+  let failRemove = true
+  const store: PaneActionStore = {
+    ...real,
+    removeOffer: async id => {
+      if (failRemove) {
+        failRemove = false
+        throw new Error('disk busy')
+      }
+      return real.removeOffer(id)
+    },
+  }
+  const { engine, toasts } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: async () => {} })
+
+  expect(await handlers.onSave('o-1')).toBe(false)
+  expect(await handlers.onSave('o-1')).toBe(true)
+
+  const rules = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(rules.map(item => item.id)).toEqual(['r-o-1'])
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
+  expect(toasts).toHaveLength(1)
+})
+
+test('2: a log or redraw failure after a save that worked shows no error toast', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const { engine, toasts } = fakeEngine()
+  ;(engine as unknown as { ui: { invalidate: () => Promise<void> } }).ui.invalidate = async () => {
+    throw new Error('no pane')
+  }
+  const handlers = paneHandlers(engine, {
+    store,
+    log: async () => {
+      throw new Error('log failed')
+    },
+  })
+
+  expect(await handlers.onSave('o-1')).toBe(true)
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))).toHaveLength(1)
+  expect(toasts).toEqual([])
+})
+
+test('4: an error older than the last classifier answer no longer shows', async () => {
+  const events: PaneEventLine[] = [{ ts: '2026-12-06T21:07:00Z', type: 'classify_error', reason: 'network' }]
+  const base = { store: lists([], []), settings: SETTINGS, key: NOT_SET, events, now: NOW }
+
+  const after = await buildPaneModel({ ...base, lastClassifyOk: Date.parse('2026-12-06T21:08:00Z') })
+  expect(after.status.classifier).toBe('on')
+  expect(after.status.lastError).toBeNull()
+
+  const before = await buildPaneModel({ ...base, lastClassifyOk: Date.parse('2026-12-06T21:06:00Z') })
+  expect(before.status.classifier).toBe('error')
+})
+
+test('6: Keep both on a note clash changes nothing until Phase 5', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-ci' })]))
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([offer({ id: 'o-note', kind: 'clash', updates: 'r-ci', note: 'memory/testing.md' })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+
+  await paneHandlers(engine, { store, log: log.log }).onKeepBoth('o-note')
+
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT)).map(item => item.id)).toEqual(['r-ci'])
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(1)
+  expect(log.events).toHaveLength(0)
+})
+
+test('8: an empty Edit is refused with a toast and writes nothing', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1' })]))
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-1', text: 'Use npm.' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine, toasts } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: log.log })
+
+  expect(await handlers.onEdit('o-1', '   ')).toBe(false)
+  expect(await handlers.onRuleEdit('r-1', '')).toBe(false)
+
+  expect(toasts).toEqual(['A rule needs some text.', 'A rule needs some text.'])
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT)).map(item => item.text)).toEqual(['Use npm.'])
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(1)
+  expect(log.events).toHaveLength(0)
+})
+
+test('9: the edit handlers say whether they worked', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-1' })]))
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: async () => {} })
+
+  expect(await handlers.onRuleEdit('r-1', 'Use pnpm.')).toBe(true)
+  const failing = paneHandlers(engine, {
+    store: { ...store, updateRule: async () => Promise.reject(new Error('locked')) },
+    log: async () => {},
+  })
+  expect(await failing.onRuleEdit('r-1', 'Use bun.')).toBe(false)
 })

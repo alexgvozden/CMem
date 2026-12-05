@@ -130,6 +130,20 @@ test('an offer never stores a key-shaped string', async () => {
   expect(text).toContain('sk-or-****')
 })
 
+test('a rule never stores a key-shaped string, added or updated', async () => {
+  const fs = fakeFs()
+  const store = openPinned(fs)
+  const key = 'sk-or-v1-' + 'a'.repeat(40)
+
+  const added = await store.addRule({ scope: 'user', text: `Use ${key} here.`, instead: key })
+  await store.updateRule({ scope: 'user' }, added.id, { text: `Call with ${key}.`, instead: `Pass ${key}` })
+  const text = fs.files.get(userRulesPath('/store')) ?? [...fs.files.values()].join('')
+  expect(text).not.toContain(key)
+  expect(text).toContain('Call with sk-or-****.')
+  expect(text).toContain('Pass sk-or-****')
+  expect(added.text).toBe('Use sk-or-**** here.')
+})
+
 test('a rule superseded in the capture-time project is retired there; a missing one saves nothing', async () => {
   const fs = fakeFs()
   const store = openPinned(fs)

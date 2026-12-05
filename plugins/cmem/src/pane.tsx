@@ -106,14 +106,17 @@ export type PaneModel = {
 
 export type DismissReason = 'not_rule' | 'not_now'
 
-type Act = void | Promise<void>
+type Act = void | Promise<void> | boolean | Promise<boolean>
+
+/** An edit's save: false when it did not go through, so the field stays open. */
+type EditAct = void | boolean | Promise<void | boolean>
 
 /** One callback per button the design names; step 4.2-fn wires them. */
 export type PaneHandlers = {
   /** New offer: Save. */
   onSave: (offerId: string) => Act
   /** New offer: Edit, with the edited text. */
-  onEdit: (offerId: string, text: string) => Act
+  onEdit: (offerId: string, text: string) => EditAct
   /** New offer: Scope's "change", with the scope to switch to. */
   onChangeScope: (offerId: string, scope: RuleScope) => Act
   /** New offer: Make hard, which runs the dry match. */
@@ -129,11 +132,11 @@ export type PaneHandlers = {
   /** Update: Keep old. */
   onKeepOld: (offerId: string) => Act
   /** Note clash: Edit the rule, with the rule's new text. */
-  onEditRule: (offerId: string, text: string) => Act
+  onEditRule: (offerId: string, text: string) => EditAct
   /** Note clash: Retire the rule. */
   onRetireRule: (offerId: string) => Act
   /** Rules: Edit, with the new text. */
-  onRuleEdit: (ruleId: string, text: string) => Act
+  onRuleEdit: (ruleId: string, text: string) => EditAct
   /** Rules: Make hard or Make soft. */
   onRuleSetHard: (ruleId: string, hard: boolean) => Act
   /** Rules: Retire. */
@@ -523,8 +526,7 @@ export async function renderPaneView(
           value={maskKeys(offer.text)}
           submitLabel="Save"
           onSubmit={async (value: string) => {
-            await handlers.onEdit(id, value)
-            await closeEdit()
+            if ((await handlers.onEdit(id, value)) !== false) await closeEdit()
           }}
         />,
       )
@@ -681,15 +683,14 @@ export async function renderPaneView(
           value={maskKeys(old.text)}
           submitLabel="Save"
           onSubmit={async (value: string) => {
-            await handlers.onEditRule(id, value)
-            await closeEdit()
+            if ((await handlers.onEditRule(id, value)) !== false) await closeEdit()
           }}
         />,
       )
       used += 1
     }
 
-    // In shadow mode only the button that changes nothing is live.
+    // In shadow mode the note clash's buttons are all drawn dim.
     if (noteClash) {
       body.push(
         <Box key={`clash-actions-${id}`} flexDirection="row">
@@ -701,7 +702,7 @@ export async function renderPaneView(
           >
             Edit the rule
           </Button>
-          <Button key={`keep-both-${id}`} onPress={() => handlers.onKeepBoth(id)}>
+          <Button key={`keep-both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepBoth(id)}>
             Keep both
           </Button>
           <Button key={`retire-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onRetireRule(id)}>
@@ -836,8 +837,7 @@ export async function renderPaneView(
           value={maskKeys(selected.text)}
           submitLabel="Save"
           onSubmit={async (value: string) => {
-            await handlers.onRuleEdit(selected.id, value)
-            await closeEdit()
+            if ((await handlers.onRuleEdit(selected.id, value)) !== false) await closeEdit()
           }}
         />,
       )

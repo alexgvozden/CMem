@@ -319,3 +319,52 @@ test('the prompt enters before the classifier runs and passes through unchanged'
   expect(writes).toBeGreaterThan(0)
   expect(result.text).toBe(typed)
 })
+
+test('the pane redraws when a capture starts, adds an offer and ends', async ($, on) => {
+  const files = new Map<string, string>()
+  let redraws = 0
+  let toasted = false
+
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/tmp/cmem-test-home-redraw' })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('command.register', () => ({ value: { command: 'cmem-status', description: 'status' } }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'sk-or-test' } }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('http.fetch', async () => {
+    const content = JSON.stringify(answer())
+    return {
+      value: {
+        status: 200,
+        ok: true,
+        headers: {},
+        text: JSON.stringify({ model: 'test/model', choices: [{ message: { content } }] }),
+      },
+    }
+  })
+  on('ui.invalidate', () => {
+    redraws++
+    return { value: undefined }
+  })
+  on('ui.toast', () => {
+    toasted = true
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/tmp/cmem-redraw-test', surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'from now on, always run the tests before you commit' })
+  for (let i = 0; i < 20 && !toasted; i++) await clock.settle()
+  await clock.advance(1600)
+  for (let i = 0; i < 10; i++) await clock.settle()
+
+  // One when the capture starts, one when the offer is added, one when it ends.
+  expect(toasted).toBe(true)
+  expect(redraws).toBeGreaterThanOrEqual(3)
+})

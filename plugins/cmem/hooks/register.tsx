@@ -226,6 +226,19 @@ async function readEvents(fs: FileSystem, root: string): Promise<PaneEventLine[]
 /** How many prompt captures, classifier calls included, are in flight. */
 let capturesRunning = 0
 
+/**
+ * When the classifier last gave an answer, in epoch milliseconds; in memory
+ * only. The pane drops an error state older than this.
+ */
+let lastClassifyOk: number | undefined
+
+/** Asks the pane to draw again; a pane that is not open, or a failure, is ignored. */
+function redrawPane($: EngineInterface): void {
+  Promise.resolve()
+    .then(() => $.ui.invalidate('ui.render'))
+    .catch(() => {})
+}
+
 /** The last folder of the session's path, as the pane's project name. */
 function projectNameOf(cwd: string | undefined): string | undefined {
   if (cwd === undefined) return undefined
@@ -257,19 +270,26 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
     { text: prompt.text, isMeta: prompt.isMeta === true },
     {
       store,
-      classify: input =>
-        classify({
+      classify: async input => {
+        const result = await classify({
           prompt: input.prompt,
           rules: input.rules,
           key: input.key,
           fetch,
           sleep: ms => $.clock.sleep(ms),
           log: input.log,
-        }),
+        })
+        if (result !== undefined) lastClassifyOk = Date.now()
+        return result
+      },
       key: () => key((argv, init) => $.process.run(argv, init), $.plugin.root),
       project,
       settings,
-      log: event => appendEvent($, root, event),
+      log: async event => {
+        await appendEvent($, root, event)
+        // A new offer shows in the pane at once.
+        if (event.type === 'offer_shown') redrawPane($)
+      },
       toast: text => {
         Promise.resolve()
           .then(() => $.ui.toast(text))
@@ -343,6 +363,7 @@ export const register: Register = on => {
       ...(project === undefined ? {} : { project }),
       ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
       captureRunning: capturesRunning > 0,
+      ...(lastClassifyOk === undefined ? {} : { lastClassifyOk }),
       now: new Date(await $.clock.now()),
       ...(await readPaneState($)),
     })
@@ -428,6 +449,7 @@ export const register: Register = on => {
 
     // The pane reads `capturesRunning` to show `listening…` while a call is out.
     capturesRunning += 1
+    redrawPane($)
     void runCapture($, { text: e.text, isMeta: e.isMeta })
       .catch(error => {
         const root = cmemRoot()
@@ -441,6 +463,7 @@ export const register: Register = on => {
       })
       .finally(() => {
         capturesRunning -= 1
+        redrawPane($)
       })
 
     return result

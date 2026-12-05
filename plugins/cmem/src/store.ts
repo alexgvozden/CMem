@@ -242,7 +242,7 @@ export function openStore(options: StoreOptions): Store {
         const rule: Rule = {
           id: input.id ?? newId('r'),
           scope: input.scope,
-          text: input.text,
+          text: maskKeys(input.text),
           hard: input.hard ?? false,
           source: input.source ?? 'manual',
           supersedes: input.supersedes ?? null,
@@ -253,7 +253,7 @@ export function openStore(options: StoreOptions): Store {
         }
         if (input.project) rule.project = input.project
         if (input.when) rule.when = input.when
-        if (input.instead !== undefined) rule.instead = input.instead
+        if (input.instead !== undefined) rule.instead = maskKeys(input.instead)
         if (input.sourceRef !== undefined) rule.sourceRef = input.sourceRef
 
         const list = await readList<Rule>(path)
@@ -279,7 +279,11 @@ export function openStore(options: StoreOptions): Store {
         const existing = index < 0 ? undefined : list[index]
         if (!existing) return undefined
 
-        const updated: Rule = { ...existing, ...patch, updated: clock().toISOString() }
+        // A key pasted into a rule's text is masked here, so no caller can store it.
+        const safe: RulePatch = { ...patch }
+        if (safe.text !== undefined) safe.text = maskKeys(safe.text)
+        if (safe.instead !== undefined) safe.instead = maskKeys(safe.instead)
+        const updated: Rule = { ...existing, ...safe, updated: clock().toISOString() }
         list[index] = updated
         await writeList(path, list)
         return updated

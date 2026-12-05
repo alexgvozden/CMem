@@ -168,8 +168,11 @@ async function mountView(
   $: Parameters<Parameters<typeof test>[1]>[0],
   on: Parameters<Parameters<typeof test>[1]>[1],
   model: PaneModel,
+  over: Partial<PaneHandlers> = {},
 ) {
-  const { calls, handlers } = recorder()
+  const recorded = recorder()
+  const calls = recorded.calls
+  const handlers = { ...recorded.handlers, ...over }
   const box = { model }
   // A test's own hooks hold no plugin state, so the view's state is kept here.
   const values = new Map<string, unknown>()
@@ -597,5 +600,45 @@ test('first-run handlers: review and not now', async ($, on) => {
   await ui.press({ plugin: OWNER, key: 'review' })
   await ui.press({ plugin: OWNER, key: 'review-not-now' })
   expect(calls).toEqual([['onReview'], ['onNotNow']])
+  await ui.unmount()
+})
+
+test('note clash in shadow mode: Keep both is drawn dim and does nothing', async ($, on) => {
+  const model = baseModel()
+  model.status = { ...model.status, shadow: true }
+  model.offers = [CLASH_OFFER]
+  const { ui, calls } = await mountView($, on, model)
+  const keepBoth = await ui.find({ key: `keep-both-${CLASH_OFFER.id}` })
+  expect(keepBoth?.props.dimColor).toBe(true)
+  await ui.press({ plugin: OWNER, key: `keep-both-${CLASH_OFFER.id}` })
+  expect(calls).toEqual([])
+  await ui.unmount()
+})
+
+test('a missed line from the model keeps "Nothing was blocked." when cut', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    rules: RULES,
+    // The model's text, which leaves the tail to the view.
+    activity: [{ time: '21:26', verb: 'missed', text: 'OpenRouter sent an answer that could not be read.' }],
+  }
+  const { ui } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  const line = (await lines(ui)).find(item => item.startsWith('21:26  missed'))
+  expect(line?.endsWith(' Nothing was blocked.')).toBe(true)
+  expect((line ?? '').length).toBeLessThanOrEqual(COLS)
+  await ui.unmount()
+})
+
+test('an edit that fails keeps its field open; one that works closes it', async ($, on) => {
+  let ok = false
+  const model = { ...baseModel(), offers: [NEW_OFFER] }
+  const { ui } = await mountView($, on, model, { onEdit: async () => ok })
+  await ui.press({ plugin: OWNER, key: 'edit-o-1' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-1', text: '', kind: 'submit' })
+  expect(await ui.find({ key: 'edit-field-o-1' })).toBeDefined()
+  ok = true
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-1', text: 'Use pnpm here', kind: 'submit' })
+  expect(await ui.find({ key: 'edit-field-o-1' })).toBeUndefined()
   await ui.unmount()
 })

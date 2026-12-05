@@ -80,6 +80,11 @@ export type PaneModelDeps = {
   projectName?: string
   /** True while a prompt's capture, classifier call included, is running. */
   captureRunning?: boolean
+  /**
+   * When the classifier last gave an answer, in epoch milliseconds, kept in
+   * memory by the hook. An error event older than this no longer shows.
+   */
+  lastClassifyOk?: number
   now: Date
   /** A scope flipped on an offer, by offer id. */
   scopeOverrides?: Record<string, RuleScope>
@@ -158,6 +163,13 @@ function newestClassifierEvent(events: PaneEventLine[]): PaneEventLine | undefin
   return undefined
 }
 
+/** True when an error at `ts` came after the last answer, or there was none. */
+function newerThanSuccess(ts: string | undefined, lastOk: number | undefined): boolean {
+  if (lastOk === undefined) return true
+  const at = ts === undefined ? Number.NaN : Date.parse(ts)
+  return !Number.isNaN(at) && at > lastOk
+}
+
 /**
  * Draws the pane's data from injected dependencies: no engine, no store lock
  * and no key value. The four sections are built from active rules only, the
@@ -176,7 +188,10 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
   let lastError: { text: string; time: string } | null = null
   if (deps.settings.classifier === 'off') classifier = 'off'
   else if (deps.captureRunning === true) classifier = 'listening'
-  else if (newest?.type === 'classify_timeout' || newest?.type === 'classify_error') {
+  else if (
+    (newest?.type === 'classify_timeout' || newest?.type === 'classify_error') &&
+    newerThanSuccess(newest.ts, deps.lastClassifyOk)
+  ) {
     classifier = 'error'
     const words =
       newest.type === 'classify_timeout' ? 'The classifier timed out' : errorWords(newest.reason)
@@ -242,11 +257,12 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const text = rule?.text ?? offer?.draft.text
       if (text !== undefined) activity.push({ time, verb: 'saved', text })
     } else if (event.type === 'classify_timeout') {
-      activity.push({ time, verb: 'missed', text: 'The classifier timed out. Nothing was blocked.' })
+      // The view adds "Nothing was blocked." and keeps it when the line is cut.
+      activity.push({ time, verb: 'missed', text: 'The classifier timed out.' })
     } else if (event.type === 'classify_error') {
-      activity.push({ time, verb: 'missed', text: `${errorWords(event.reason)}. Nothing was blocked.` })
+      activity.push({ time, verb: 'missed', text: `${errorWords(event.reason)}.` })
     } else if (event.type === 'guard_error') {
-      activity.push({ time, verb: 'missed', text: 'The guard could not check a call. Nothing was blocked.' })
+      activity.push({ time, verb: 'missed', text: 'The guard could not check a call.' })
     }
   }
 
@@ -314,17 +330,48 @@ export type PaneActionDeps = {
   recentCalls?: () => ToolCall[]
 }
 
-/** Runs a button's action; a failure shows a toast instead of escaping. */
-async function guarded($: EngineInterface, action: () => Promise<void>): Promise<void> {
+/**
+ * Runs a button's action; a failure shows a toast instead of escaping. It
+ * gives false when the action threw or said it did not finish, else true.
+ */
+async function guarded($: EngineInterface, action: () => Promise<void | boolean>): Promise<boolean> {
   try {
-    await action()
-  } catch {    try {
+    return (await action()) !== false
+  } catch {
+    try {
       await $.ui.toast('CMem could not do that; please try again.')
     } catch {
       // Nothing more to tell; never throw out of a button.
     }
+    return false
   }
 }
+
+/**
+ * Offers with an action running, by offer id. It lives at module level because
+ * the handlers are made afresh on every render, and a second press on Save,
+ * Dismiss or Keep old while the first runs must do nothing.
+ */
+const offersBusy = new Set<string>()
+
+/** Runs one offer action at a time per offer; a press while one runs gives false. */
+async function oneAtATime(id: string, action: () => Promise<void | boolean>): Promise<void | boolean> {
+  if (offersBusy.has(id)) return false
+  offersBusy.add(id)
+  try {
+    return await action()
+  } finally {
+    offersBusy.delete(id)
+  }
+}
+
+/** The id a saved offer's rule gets, so a retried Save finds the rule it made. */
+export function ruleIdFor(offerId: string): string {
+  return `r-${offerId}`
+}
+
+/** What a person sees when they save a rule with no text. */
+export const EMPTY_TEXT_TOAST = 'A rule needs some text.'
 
 function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope {
   return overrides[offer.id] ?? offer.draft.scope ?? 'user'
@@ -336,9 +383,6 @@ function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope 
  * redraws. Note and first-run actions belong to Phase 5 and change nothing.
  */
 export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHandlers {
-  /** Offers whose Save is running: a second press on the same offer does nothing. */
-  const saving = new Set<string>()
-
   const offerById = async (id: string): Promise<Offer | undefined> =>
     (await deps.store.listOffers()).find(offer => offer.id === id)
 
@@ -364,6 +408,20 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await $.ui.invalidate('ui.render')
   }
 
+  /** The log and redraw after a write that worked; their failure is not the person's. */
+  const settle = async (event: PaneEvent): Promise<void> => {
+    try {
+      await deps.log(event)
+    } catch {
+      // The write stands; a missing event line is not worth an error toast.
+    }
+    try {
+      await redraw()
+    } catch {
+      // The next render shows the change.
+    }
+  }
+
   type SaveOptions = {
     /** Save the rule as hard, whatever the draft says (Save as hard). */
     hard?: boolean
@@ -380,31 +438,39 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
    * Keep both was chosen; if the old rule is gone, nothing is saved and the
    * offer stays.
    */
-  const save = async (id: string, options: SaveOptions = {}): Promise<void> => {
-    if (saving.has(id)) return
-    saving.add(id)
-    try {
-      const offer = await offerById(id)
-      if (offer === undefined) {
-        await toast('That offer is no longer here.')
-        return
-      }
-      const scope = scopeOf(offer, (await read($, scopes)) ?? {})
-      const captured = offer.project ?? offer.draft.project
-      const project = scope === 'project' ? captured : undefined
-      if (scope === 'project' && project === undefined) {
-        await toast('No project key, so the rule was not saved.')
-        return
-      }
+  const save = async (id: string, options: SaveOptions = {}): Promise<boolean> => {
+    const text = options.text
+    if (text !== undefined && text.trim() === '') {
+      await toast(EMPTY_TEXT_TOAST)
+      return false
+    }
+    const offer = await offerById(id)
+    if (offer === undefined) {
+      await toast('That offer is no longer here.')
+      return false
+    }
+    const scope = scopeOf(offer, (await read($, scopes)) ?? {})
+    const captured = offer.project ?? offer.draft.project
+    const project = scope === 'project' ? captured : undefined
+    if (scope === 'project' && project === undefined) {
+      await toast('No project key, so the rule was not saved.')
+      return false
+    }
 
+    // A retried Save finds the rule the first try wrote and only removes the offer.
+    const ruleId = ruleIdFor(id)
+    const target = project === undefined ? { scope: 'user' as const } : { scope: 'project' as const, project }
+    const already = (await deps.store.listRules(target, true)).some(rule => rule.id === ruleId)
+
+    if (!already) {
       // Replace retires the rule an update or a clash names; Keep both does not.
       const replace = (offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null && options.keep !== true
-      let rule: Rule
       try {
-        rule = await deps.store.addRule({
+        await deps.store.addRule({
+          id: ruleId,
           scope,
           ...(project === undefined ? {} : { project }),
-          text: options.text ?? offer.draft.text,
+          text: text === undefined ? offer.draft.text : text.trim(),
           ...(offer.draft.when === undefined ? {} : { when: offer.draft.when }),
           hard: options.hard ?? offer.draft.hard,
           ...(offer.draft.instead === undefined ? {} : { instead: offer.draft.instead }),
@@ -415,15 +481,24 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       } catch (error) {
         if (!(error instanceof RuleNotFoundError)) throw error
         await toast('The rule this offer updates is gone, so the offer was not saved.')
-        return
+        return false
       }
-      await deps.store.removeOffer(id)
-      await forget(id)
-      await deps.log({ type: 'offer_accepted', offerId: id, ruleId: rule.id })
-      await redraw()
-    } finally {
-      saving.delete(id)
     }
+    await deps.store.removeOffer(id)
+    await forget(id)
+    await settle({ type: 'offer_accepted', offerId: id, ruleId })
+    return true
+  }
+
+  /**
+   * Keep both: adds the new rule beside the old one. On a note clash there is
+   * no new rule, only a note, so like the other note actions it waits for
+   * Phase 5 and changes nothing.
+   */
+  const keepBoth = async (id: string): Promise<boolean> => {
+    const offer = await offerById(id)
+    if (offer !== undefined && offer.kind === 'clash' && offer.note != null) return true
+    return save(id, { keep: true })
   }
 
   /** Removes a dismissed or kept-old offer and logs why it went. */
@@ -480,11 +555,17 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       : { scope: 'user' as const }
 
   /** A rule change in its own scope and project, then a redraw. */
-  const updateRule = async (id: string, patch: { text?: string; hard?: boolean }): Promise<void> => {
+  const updateRule = async (id: string, patch: { text?: string; hard?: boolean }): Promise<boolean> => {
+    if (patch.text !== undefined && patch.text.trim() === '') {
+      await toast(EMPTY_TEXT_TOAST)
+      return false
+    }
     const rule = await ruleWithQuery(id)
-    if (rule === undefined) return
-    await deps.store.updateRule(queryOf(rule), id, patch)
+    if (rule === undefined) return false
+    const next = patch.text === undefined ? patch : { ...patch, text: patch.text.trim() }
+    await deps.store.updateRule(queryOf(rule), id, next)
     await redraw()
+    return true
   }
 
   const retireRule = async (id: string): Promise<void> => {
@@ -497,16 +578,18 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
   const noop = async (): Promise<void> => {}
 
   return {
-    onSave: id => guarded($, () => save(id)),
-    onEdit: (id, text) => guarded($, () => save(id, { text })),
+    onSave: id => guarded($, () => oneAtATime(id, () => save(id))),
+    onEdit: (id, text) => guarded($, () => oneAtATime(id, () => save(id, { text }))),
     onChangeScope: (id, scope) => guarded($, () => changeScope(id, scope)),
     onMakeHard: id => guarded($, () => previewHard(id)),
-    onSaveAsHard: id => guarded($, () => save(id, { hard: true })),
+    onSaveAsHard: id => guarded($, () => oneAtATime(id, () => save(id, { hard: true }))),
     onDismiss: (id, reason: DismissReason) =>
-      guarded($, () => dismiss(id, reason === 'not_rule' ? 'offer_not_rule' : 'offer_dismissed')),
-    onReplace: id => guarded($, () => save(id)),
-    onKeepBoth: id => guarded($, () => save(id, { keep: true })),
-    onKeepOld: id => guarded($, () => dismiss(id, 'offer_dismissed')),
+      guarded($, () =>
+        oneAtATime(id, () => dismiss(id, reason === 'not_rule' ? 'offer_not_rule' : 'offer_dismissed')),
+      ),
+    onReplace: id => guarded($, () => oneAtATime(id, () => save(id))),
+    onKeepBoth: id => guarded($, () => oneAtATime(id, () => keepBoth(id))),
+    onKeepOld: id => guarded($, () => oneAtATime(id, () => dismiss(id, 'offer_dismissed'))),
     onEditRule: () => guarded($, noop),
     onRetireRule: () => guarded($, noop),
     onRuleEdit: (id, text) => guarded($, () => updateRule(id, { text })),
