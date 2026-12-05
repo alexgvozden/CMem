@@ -421,7 +421,7 @@ Gate: the user signs off the first working capture-and-store loop. In a real ses
   - `node --experimental-strip-types plugins/cmem/scripts/model-compare.ts fetch --models picked --limit 35`, then `score`, against the live API with the key from the env var or `cmem-key`: at least 34 of 35 `is_memory` right and 9 of 10 rule matches, every call routed under the privacy settings, and p90 latency under 1.5 s. It prints the cost of the run, about $0.01.
   - One live classifier call from inside a session, with a key set, shows whether `openrouter.ai` passes the host's web-fetch policy.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 2.3 Prompt listener and offers
 
