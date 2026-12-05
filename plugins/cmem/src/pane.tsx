@@ -1,0 +1,875 @@
+/**
+ * The CMem pane's view, layout B from the 4.1 design: a status line, a tab row
+ * (Offers, Rules, Activity) and the open tab's body, within 24 rows. It draws a
+ * `PaneModel` it is handed and calls a `PaneHandlers` callback per button; it
+ * never reads or writes the store. What only the view needs (the open tab, the
+ * offer shown, the selected rule, the filter, the open dismiss question and the
+ * edit field) lives in `$.state` atoms under `cmem`.
+ *
+ * Every text that came from a prompt, a note or a rule goes through `maskKeys`.
+ */
+
+import { atom, read, update } from 'claude-code'
+import type { Atom, EngineInterface, RenderInput } from 'claude-code'
+
+import { maskKeys } from './key'
+import type { OfferKind, RuleScope } from '../types'
+
+/** The rows the pane fits in, status line and tab row included. */
+export const PANE_ROWS = 24
+
+/** The classifier as the status line names it; `listening` while a call is out. */
+export type ClassifierState = 'on' | 'off' | 'listening' | 'error'
+
+/** A running review of auto-memory notes, per batch. */
+export type ReviewProgress = {
+  batch: number
+  batches: number
+  /** Notes reviewed so far, of `total`. */
+  done: number
+  total: number
+  /** Offers the review has made so far. */
+  offers: number
+}
+
+export type PaneStatus = {
+  /** Whether the OpenRouter key is set; the value itself is never here. */
+  keySet: boolean
+  classifier: ClassifierState
+  shadow: boolean
+  /** Counts of the user's rules and this project's. */
+  yours: number
+  thisProject: number
+  /** This project's name, as in "This project · my-app". */
+  projectName?: string
+  review: ReviewProgress | null
+  /** The last classifier error in words, and its time as shown (`21:05`). */
+  lastError: { text: string; time: string } | null
+  /** The command that sets the key, shown when it is not set. */
+  keyCommand?: string
+}
+
+/** Make hard's dry match: how many of the last calls the rule would refuse. */
+export type PaneHardPreview = { total: number; count: number; calls: string[] }
+
+export type PaneOffer = {
+  id: string
+  kind: OfferKind
+  /** The rule text heard. */
+  text: string
+  scope: RuleScope
+  /** The project the offer was captured in, for "this project (my-app)". */
+  project?: string
+  /** The `when` condition in words, such as "Bash commands that mention npm". */
+  when?: string
+  /** True when the draft has a tool condition, so it may be made hard. */
+  canBeHard: boolean
+  hardPreview?: PaneHardPreview
+  /** The new text's source line on an update or clash; "heard just now" when absent. */
+  heard?: string
+  /** An update's or clash's old rule: its text and source line ("yours · fired 31"). */
+  old?: { text: string; source: string }
+  /** A note clash's auto-memory note: its path as shown and its text. */
+  note?: { path: string; text: string }
+}
+
+/** Where a rule that came from an auto-memory note stands against that note. */
+export type NoteState = 'migrated' | 'differs' | 'clash' | 'proven' | 'removed'
+
+export type PaneRule = {
+  id: string
+  group: RuleScope
+  hard: boolean
+  text: string
+  /** How often the rule fired. */
+  fired: number
+  /** A rule from a note: the note's state, and the date a removed note went. */
+  note?: { state: NoteState; removed?: string }
+}
+
+export type ActivityVerb = 'refused' | 'added' | 'offered' | 'saved' | 'missed'
+
+/** One Activity line: its time as shown (`21:22`), a verb and the text. */
+export type PaneActivity = { time: string; verb: ActivityVerb; text: string }
+
+/** The first-run offer to review the auto-memory notes. */
+export type FirstRunOffer = { notes: number; projects: number }
+
+export type PaneModel = {
+  status: PaneStatus
+  offers: PaneOffer[]
+  rules: PaneRule[]
+  /** Newest first. */
+  activity: PaneActivity[]
+  firstRun: FirstRunOffer | null
+}
+
+export type DismissReason = 'not_rule' | 'not_now'
+
+type Act = void | Promise<void>
+
+/** One callback per button the design names; step 4.2-fn wires them. */
+export type PaneHandlers = {
+  /** New offer: Save. */
+  onSave: (offerId: string) => Act
+  /** New offer: Edit, with the edited text. */
+  onEdit: (offerId: string, text: string) => Act
+  /** New offer: Scope's "change", with the scope to switch to. */
+  onChangeScope: (offerId: string, scope: RuleScope) => Act
+  /** New offer: Make hard, which runs the dry match. */
+  onMakeHard: (offerId: string) => Act
+  /** New offer: Save as hard, under the dry match. */
+  onSaveAsHard: (offerId: string) => Act
+  /** New offer: Dismiss, then Not a rule or Not now. */
+  onDismiss: (offerId: string, reason: DismissReason) => Act
+  /** Update: Replace. */
+  onReplace: (offerId: string) => Act
+  /** Update or clash: Keep both. */
+  onKeepBoth: (offerId: string) => Act
+  /** Update: Keep old. */
+  onKeepOld: (offerId: string) => Act
+  /** Note clash: Edit the rule, with the rule's new text. */
+  onEditRule: (offerId: string, text: string) => Act
+  /** Note clash: Retire the rule. */
+  onRetireRule: (offerId: string) => Act
+  /** Rules: Edit, with the new text. */
+  onRuleEdit: (ruleId: string, text: string) => Act
+  /** Rules: Make hard or Make soft. */
+  onRuleSetHard: (ruleId: string, hard: boolean) => Act
+  /** Rules: Retire. */
+  onRuleRetire: (ruleId: string) => Act
+  /** Rules: Restore a removed note. */
+  onRestore: (ruleId: string) => Act
+  /** Rules: Remove all proven. */
+  onRemoveAllProven: () => Act
+  /** First run: Review. */
+  onReview: () => Act
+  /** First run: Not now. */
+  onNotNow: () => Act
+}
+
+export type PaneTab = 'offers' | 'rules' | 'activity'
+type PaneEdit = { kind: 'offer' | 'clash' | 'rule'; id: string }
+
+const tabAtom = atom({ plugin: 'cmem', key: 'paneTab' } as const, null as PaneTab | null)
+const offerIndexAtom = atom({ plugin: 'cmem', key: 'offerIndex' } as const, 0)
+const selectedRuleAtom = atom({ plugin: 'cmem', key: 'selectedRule' } as const, null as string | null)
+const filterAtom = atom({ plugin: 'cmem', key: 'ruleFilter' } as const, '')
+const dismissAtom = atom({ plugin: 'cmem', key: 'dismissAsk' } as const, null as string | null)
+const editAtom = atom({ plugin: 'cmem', key: 'paneEdit' } as const, null as PaneEdit | null)
+
+/** Where the view keeps its own state: reads and writes by atom. */
+export type PaneViewStore = {
+  read: <T>(item: Atom<T>) => Promise<T>
+  update: <T>(item: Atom<T>, fn: (value: T) => T) => Promise<void>
+}
+
+/** The view's state in `$.state`; a write redraws the drawings that read it. */
+function atomStore($: EngineInterface): PaneViewStore {
+  return {
+    read: async item => (await read($, item)) ?? item.initial,
+    update: async (item, fn) => {
+      await update($, item, fn)
+    },
+  }
+}
+
+/** The amber accent of the design. */
+const ACCENT = 'warning'
+
+const EMPTY_HINT = 'When you correct Claude, or say "always" or "never", CMem offers to save it here.'
+const KEY_COMMAND = 'pwsh -File <plugin>/scripts/cmem-key.ps1 set'
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/** A text from a prompt, note or rule, masked and on one line. */
+function shown(text: string): string {
+  return maskKeys(text).replace(/\s+/g, ' ').trim()
+}
+
+/** The status line's parts; the one that needs attention is in the accent. */
+function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean }> {
+  const parts: Array<{ text: string; alert?: boolean }> = [{ text: 'CMem' }]
+  if (!status.keySet) {
+    parts.push({ text: 'key not set', alert: true }, { text: 'capture off' })
+  } else {
+    parts.push({ text: 'key set' })
+    if (status.shadow) parts.push({ text: 'shadow mode', alert: true })
+    else if (status.classifier === 'listening') parts.push({ text: 'listening…' })
+    else if (status.classifier === 'error') parts.push({ text: 'classifier error', alert: true })
+    else parts.push({ text: `classifier ${status.classifier}` })
+  }
+  if (status.review) parts.push({ text: `review ${status.review.done} of ${status.review.total}` })
+  parts.push({ text: `${status.yours} yours` }, { text: `${status.thisProject} this project` })
+  return parts
+}
+
+/** The line a notice block shows: the first plain, the rest dim. */
+type NoticeLine = { text: string; dim?: boolean }
+
+function noticeLines(status: PaneStatus): NoticeLine[] {
+  if (!status.keySet) {
+    return [
+      { text: 'Capture is off: no OpenRouter key.' },
+      { text: 'Run this in your own terminal, not in the chat:', dim: true },
+      { text: status.keyCommand ?? KEY_COMMAND },
+      { text: 'Your saved rules still apply.', dim: true },
+    ]
+  }
+  if (status.classifier === 'error') {
+    const error = status.lastError
+    const words = error ? shown(error.text).replace(/[.\s]+$/, '') : ''
+    return [
+      {
+        text: error
+          ? `The classifier could not be reached at ${error.time}${words ? `: ${words}` : ''}.`
+          : 'The classifier could not be reached.',
+      },
+      { text: 'Nothing was blocked. Your saved rules still apply.', dim: true },
+      { text: 'CMem tries again with your next prompt.', dim: true },
+    ]
+  }
+  return []
+}
+
+function scopeWords(scope: RuleScope, project?: string): string {
+  if (scope === 'user') return 'yours (all projects)'
+  return project ? `this project (${project})` : 'this project'
+}
+
+function ruleLine(rule: PaneRule): string {
+  const mark = rule.hard ? '● hard' : '○'
+  const base = `${mark}  ${shown(rule.text)}`
+  if (rule.note?.state === 'removed') {
+    return `${base}   note removed${rule.note.removed ? ` ${rule.note.removed}` : ''} ·`
+  }
+  const tag = rule.note ? `  [${rule.note.state}]` : ''
+  return `${base}   fired ${rule.fired}${tag}`
+}
+
+/**
+ * Splits `avail` rows between groups of `counts` rows: all of a group when it
+ * fits, else as many as share fairly, with one row kept for "and N more".
+ */
+export function fitGroups(counts: number[], avail: number): number[] {
+  const total = counts.reduce((sum, n) => sum + n, 0)
+  if (total <= avail) return [...counts]
+  const shown = counts.map(() => 0)
+  let left = avail - counts.filter(n => n > 0).length
+  for (let pass = 0; pass < 2; pass++) {
+    let moved = true
+    while (left > 0 && moved) {
+      moved = false
+      for (let i = 0; i < counts.length && left > 0; i++) {
+        if (shown[i]! < counts[i]!) {
+          shown[i]! += 1
+          left -= 1
+          moved = true
+        }
+      }
+    }
+    // A group drawn whole needs no "and N more": its kept row goes back.
+    left += counts.filter((n, i) => n > 0 && shown[i] === n).length
+    if (pass === 0 && counts.some((n, i) => n > 0 && shown[i] === n)) continue
+    break
+  }
+  return shown
+}
+
+/**
+ * Draws the pane from `model`, for the `ui.render` hook on the CMem pane. The
+ * handlers run on presses; the view clears its own dismiss question and edit
+ * field after the handler it opened is called. `view` defaults to the `$.state`
+ * atoms; a test, whose own hooks hold no plugin state, hands in its own.
+ */
+export async function renderPaneView(
+  $: EngineInterface,
+  e: RenderInput<'Pane'>,
+  model: PaneModel,
+  handlers: PaneHandlers,
+  view: PaneViewStore = atomStore($),
+) {
+  const { Box, Text, Button, Input } = $.ui.resolve(e)
+  const cols = Math.max(20, e.props.bodyColumns || 60)
+  const rowsOf = (text: string) => Math.max(1, Math.ceil(text.length / cols))
+
+  const picked = await view.read(tabAtom)
+  const offerIndex = (await view.read(offerIndexAtom)) ?? 0
+  const selectedId = await view.read(selectedRuleAtom)
+  const filter = (await view.read(filterAtom)) ?? ''
+  const dismissAsk = await view.read(dismissAtom)
+  const edit = await view.read(editAtom)
+
+  const { status, offers, rules, activity, firstRun } = model
+  const tab: PaneTab = picked ?? (offers.length > 0 || firstRun ? 'offers' : 'rules')
+
+  const setTab = (to: PaneTab) => view.update(tabAtom, () => to)
+  const closeEdit = () => view.update(editAtom, () => null)
+  const toggleEdit = (to: PaneEdit) =>
+    view.update(editAtom, open => (open && open.kind === to.kind && open.id === to.id ? null : to))
+  const noop = () => undefined
+
+  let used = 0
+  const body: unknown[] = []
+
+  // Row 1: the status line.
+  const statusLine = (
+    <Box key="status" flexDirection="row">
+      {statusParts(status).map((part, index) => (
+        <Text key={`status-${index}`} dimColor={!part.alert} color={part.alert ? ACCENT : undefined} wrap="truncate-end">
+          {index === 0 ? part.text : ` · ${part.text}`}
+        </Text>
+      ))}
+    </Box>
+  )
+  used += 1
+
+  // Row 2: the tab row, the open tab bold in the accent.
+  const tabs: Array<{ id: PaneTab; label: string }> = [
+    { id: 'offers', label: `Offers ${offers.length}` },
+    { id: 'rules', label: `Rules ${rules.length}` },
+    { id: 'activity', label: 'Activity' },
+  ]
+  const tabRow = (
+    <Box key="tabs" flexDirection="row">
+      {tabs.map((item, index) => (
+        <Box key={`tab-box-${item.id}`} flexDirection="row">
+          {index > 0 && <Text dimColor> · </Text>}
+          <Button key={`tab-${item.id}`} plain label={item.label} onPress={() => setTab(item.id)}>
+            <Text bold={item.id === tab} underline={item.id === tab} color={item.id === tab ? ACCENT : undefined}>
+              {item.label}
+            </Text>
+          </Button>
+        </Box>
+      ))}
+    </Box>
+  )
+  used += 1
+
+  // A notice block under the tabs on every tab: no key, or the last error.
+  const notice = noticeLines(status)
+  notice.forEach((line, index) => {
+    body.push(
+      <Text key={`notice-${index}`} dimColor={line.dim === true}>
+        {line.text}
+      </Text>,
+    )
+    used += rowsOf(line.text)
+  })
+
+  const more = (key: string, n: number) => (
+    <Text key={key} dimColor>
+      and {n} more
+    </Text>
+  )
+
+  if (tab === 'offers') drawOffers()
+  else if (tab === 'rules') drawRules()
+  else drawActivity()
+
+  return (
+    <Box flexDirection="column">
+      {statusLine}
+      {tabRow}
+      {body}
+    </Box>
+  )
+
+  function drawOffers(): void {
+    if (status.shadow) {
+      const banner = 'Shadow mode: CMem lists what it would have offered. Nothing can be saved.'
+      body.push(
+        <Text key="shadow-banner" dimColor>
+          {banner}
+        </Text>,
+      )
+      used += rowsOf(banner)
+    }
+
+    if (firstRun) {
+      const heading = `Review ${plural(firstRun.notes, 'memory note')} from ${plural(firstRun.projects, 'project')}?`
+      const sent = 'Each note goes to OpenRouter (no training, no retention) and comes back here as an offer.'
+      const kept = 'No note is changed or deleted.'
+      body.push(
+        <Text key="first-run-heading" bold>
+          {heading}
+        </Text>,
+        <Text key="first-run-sent" dimColor>
+          {sent}
+        </Text>,
+        <Text key="first-run-kept" dimColor>
+          {kept}
+        </Text>,
+        <Box key="first-run-actions" flexDirection="row">
+          <Button key="review" variant="primary" onPress={() => handlers.onReview()}>
+            Review
+          </Button>
+          <Button key="review-not-now" onPress={() => handlers.onNotNow()}>
+            Not now
+          </Button>
+        </Box>,
+      )
+      used += rowsOf(heading) + rowsOf(sent) + rowsOf(kept) + 1
+    }
+
+    if (status.review) {
+      const r = status.review
+      const line = `Review: batch ${r.batch} of ${r.batches} · ${r.done} of ${plural(r.total, 'note')} · ${plural(r.offers, 'offer')}`
+      body.push(
+        <Text key="review-progress" dimColor wrap="truncate-end">
+          {line}
+        </Text>,
+      )
+      used += 1
+    }
+
+    if (offers.length === 0) {
+      if (!firstRun && !status.review) {
+        body.push(
+          <Text key="offers-empty" dimColor>
+            {EMPTY_HINT}
+          </Text>,
+        )
+        used += rowsOf(EMPTY_HINT)
+      }
+      return
+    }
+
+    const index = Math.min(Math.max(0, offerIndex), offers.length - 1)
+    const offer = offers[index]!
+    if (offer.kind === 'new') drawNewOffer(offer, index)
+    else drawChangeOffer(offer)
+
+    // The other offers, one line each, after the card.
+    const others = offers.map((item, at) => ({ item, at })).filter(({ at }) => at !== index)
+    const room = PANE_ROWS - used
+    if (others.length === 0 || room <= 0) return
+    const fits = others.length <= room ? others.length : room - 1
+    for (const { item, at } of others.slice(0, fits)) {
+      body.push(
+        <Text key={`offer-line-${item.id}`} dimColor wrap="truncate-end">
+          {cut(`Offer ${at + 1} of ${offers.length}: ${shown(item.text)}`, cols)}
+        </Text>,
+      )
+    }
+    if (fits < others.length) body.push(more('offers-more', others.length - fits))
+    used += Math.min(room, others.length)
+  }
+
+  function cardHeading(heading: string, index: number | undefined): void {
+    body.push(
+      <Box key="offer-heading" flexDirection="row">
+        <Text bold>{heading}</Text>
+        {index !== undefined && offers.length > 1 && (
+          <Box key="offer-nav" flexDirection="row">
+            <Text> </Text>
+            <Button
+              key="offer-prev"
+              plain
+              label="‹"
+              onPress={() => view.update(offerIndexAtom, () => (index - 1 + offers.length) % offers.length)}
+            />
+            <Text> </Text>
+            <Button
+              key="offer-next"
+              plain
+              label="›"
+              onPress={() => view.update(offerIndexAtom, () => (index + 1) % offers.length)}
+            />
+          </Box>
+        )}
+      </Box>,
+    )
+    used += 1
+  }
+
+  function drawNewOffer(offer: PaneOffer, index: number): void {
+    const shadow = status.shadow
+    const id = offer.id
+    cardHeading(shadow ? 'Would have offered' : `Offer ${index + 1} of ${offers.length}`, index)
+
+    const quoted = `"${cut(shown(offer.text), cols * 3 - 2)}"`
+    body.push(<Text key={`offer-text-${id}`}>{quoted}</Text>)
+    used += rowsOf(quoted)
+
+    if (!shadow && edit?.kind === 'offer' && edit.id === id) {
+      body.push(
+        <Input
+          key={`edit-field-${id}`}
+          value={maskKeys(offer.text)}
+          submitLabel="Save"
+          onSubmit={async (value: string) => {
+            await handlers.onEdit(id, value)
+            await closeEdit()
+          }}
+        />,
+      )
+      used += 1
+    }
+
+    const project = offer.project ?? status.projectName
+    const other: RuleScope = offer.scope === 'user' ? 'project' : 'user'
+    body.push(
+      <Box key={`offer-scope-${id}`} flexDirection="row">
+        <Text dimColor wrap="truncate-end">
+          Scope: {scopeWords(offer.scope, project)}
+        </Text>
+        {!shadow && <Text dimColor> · </Text>}
+        {!shadow && (
+          <Button key={`scope-${id}`} plain label="change" onPress={() => handlers.onChangeScope(id, other)} />
+        )}
+      </Box>,
+    )
+    used += 1
+
+    if (offer.when) {
+      body.push(
+        <Text key={`offer-when-${id}`} dimColor wrap="truncate-end">
+          When: {cut(shown(offer.when), cols - 6)}
+        </Text>,
+      )
+      used += 1
+    }
+
+    const preview = offer.hardPreview
+    if (offer.canBeHard && preview && !shadow) {
+      const head =
+        preview.total === 0
+          ? 'No tool calls yet in this session.'
+          : `This rule would refuse ${preview.count} of the last ${plural(preview.total, 'tool call')}.`
+      body.push(
+        <Text key={`hard-head-${id}`} dimColor>
+          {head}
+        </Text>,
+      )
+      used += rowsOf(head)
+      // Keep a row for Save as hard and one for the buttons below it.
+      const room = Math.max(0, PANE_ROWS - used - 2)
+      preview.calls.slice(0, room).forEach((call, at) => {
+        body.push(
+          <Text key={`hard-call-${id}-${at}`} dimColor wrap="truncate-end">
+            {cut(shown(call), cols)}
+          </Text>,
+        )
+        used += 1
+      })
+      body.push(
+        <Box key={`hard-save-row-${id}`} flexDirection="row">
+          <Button key={`hard-save-${id}`} variant="primary" onPress={() => handlers.onSaveAsHard(id)}>
+            Save as hard
+          </Button>
+        </Box>,
+      )
+      used += 1
+    }
+
+    if (dismissAsk === id) {
+      const answer = async (reason: DismissReason) => {
+        await handlers.onDismiss(id, reason)
+        await view.update(dismissAtom, () => null)
+      }
+      body.push(
+        <Box key={`dismiss-ask-${id}`} flexDirection="row">
+          <Text>Why dismiss? </Text>
+          <Button key={`not-rule-${id}`} onPress={() => answer('not_rule')}>
+            Not a rule
+          </Button>
+          <Button key={`not-now-${id}`} onPress={() => answer('not_now')}>
+            Not now
+          </Button>
+        </Box>,
+      )
+      used += 1
+      return
+    }
+
+    // In shadow mode only Dismiss is live; the rest are drawn dim.
+    body.push(
+      <Box key={`offer-actions-${id}`} flexDirection="row">
+        <Button
+          key={`save-${id}`}
+          variant={shadow ? undefined : 'primary'}
+          dimColor={shadow}
+          onPress={shadow ? noop : () => handlers.onSave(id)}
+        >
+          Save
+        </Button>
+        <Button
+          key={`edit-${id}`}
+          dimColor={shadow}
+          onPress={shadow ? noop : () => toggleEdit({ kind: 'offer', id })}
+        >
+          Edit
+        </Button>
+        {offer.canBeHard && !preview && (
+          <Button key={`hard-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onMakeHard(id)}>
+            Make hard
+          </Button>
+        )}
+        <Button key={`dismiss-${id}`} onPress={() => view.update(dismissAtom, () => id)}>
+          Dismiss
+        </Button>
+      </Box>,
+    )
+    used += 1
+  }
+
+  /** An update or a clash: the old rule (or the note) beside the new text. */
+  function drawChangeOffer(offer: PaneOffer): void {
+    const id = offer.id
+    const shadow = status.shadow
+    const noteClash = offer.kind === 'clash' && offer.note !== undefined
+    const heading = shadow
+      ? 'Would have offered'
+      : offer.kind === 'update'
+        ? 'Update to a rule you have'
+        : noteClash
+          ? 'Clash: a memory note and a rule disagree'
+          : 'Clash: a new rule and a rule you have disagree'
+    cardHeading(heading, offers.indexOf(offer))
+
+    const pair = (key: string, label: string, text: string, source: string, bright: boolean) => {
+      const line = `${label}: ${cut(shown(text), cols * 2 - label.length - 2)}`
+      body.push(
+        <Text key={`${key}-text`} bold={bright}>
+          {line}
+        </Text>,
+        <Text key={`${key}-source`} dimColor wrap="truncate-end">
+          {cut(shown(source), cols)}
+        </Text>,
+      )
+      used += rowsOf(line) + 1
+    }
+
+    const old = offer.old ?? { text: '', source: '' }
+    if (noteClash) {
+      pair(`note-${id}`, 'Note', offer.note!.text, offer.note!.path, false)
+      pair(`rule-${id}`, 'Rule', old.text, old.source, false)
+    } else {
+      pair(`old-${id}`, 'Old', old.text, old.source, false)
+      pair(`new-${id}`, 'New', offer.text, offer.heard ?? 'heard just now', true)
+    }
+
+    if (noteClash && !shadow && edit?.kind === 'clash' && edit.id === id) {
+      body.push(
+        <Input
+          key={`edit-rule-field-${id}`}
+          value={maskKeys(old.text)}
+          submitLabel="Save"
+          onSubmit={async (value: string) => {
+            await handlers.onEditRule(id, value)
+            await closeEdit()
+          }}
+        />,
+      )
+      used += 1
+    }
+
+    // In shadow mode only the button that changes nothing is live.
+    if (noteClash) {
+      body.push(
+        <Box key={`clash-actions-${id}`} flexDirection="row">
+          <Button
+            key={`edit-rule-${id}`}
+            variant={shadow ? undefined : 'primary'}
+            dimColor={shadow}
+            onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}
+          >
+            Edit the rule
+          </Button>
+          <Button key={`keep-both-${id}`} onPress={() => handlers.onKeepBoth(id)}>
+            Keep both
+          </Button>
+          <Button key={`retire-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onRetireRule(id)}>
+            Retire the rule
+          </Button>
+        </Box>,
+      )
+    } else {
+      body.push(
+        <Box key={`update-actions-${id}`} flexDirection="row">
+          <Button
+            key={`replace-${id}`}
+            variant={shadow ? undefined : 'primary'}
+            dimColor={shadow}
+            onPress={shadow ? noop : () => handlers.onReplace(id)}
+          >
+            Replace
+          </Button>
+          <Button key={`keep-both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepBoth(id)}>
+            Keep both
+          </Button>
+          <Button key={`keep-old-${id}`} onPress={() => handlers.onKeepOld(id)}>
+            Keep old
+          </Button>
+        </Box>,
+      )
+    }
+    used += 1
+  }
+
+  function drawRules(): void {
+    if (rules.length === 0) {
+      body.push(
+        <Text key="rules-empty">No rules yet.</Text>,
+        <Text key="rules-empty-hint" dimColor>
+          {EMPTY_HINT}
+        </Text>,
+      )
+      used += 1 + rowsOf(EMPTY_HINT)
+      return
+    }
+
+    body.push(
+      <Input
+        key="rules-filter"
+        label="Filter:"
+        placeholder="type to filter"
+        value={filter}
+        onInput={(value: string) => view.update(filterAtom, () => value)}
+        onSubmit={(value: string) => view.update(filterAtom, () => value)}
+      />,
+    )
+    used += 1
+
+    const needle = filter.trim().toLowerCase()
+    const matching = needle ? rules.filter(rule => shown(rule.text).toLowerCase().includes(needle)) : rules
+    const groups: Array<{ scope: RuleScope; heading: string; rows: PaneRule[] }> = [
+      { scope: 'user', heading: 'Yours', rows: matching.filter(rule => rule.group === 'user') },
+    ]
+    if (status.projectName || rules.some(rule => rule.group === 'project')) {
+      groups.push({
+        scope: 'project',
+        heading: status.projectName ? `This project · ${status.projectName}` : 'This project',
+        rows: matching.filter(rule => rule.group === 'project'),
+      })
+    }
+
+    const proven = rules.filter(rule => rule.note?.state === 'proven').length
+    const editing = edit?.kind === 'rule'
+    // Rows kept for the group headings, the footer, the action row and the edit field.
+    const fixed = groups.length + (proven > 0 ? 1 : 0) + 1 + (editing ? 1 : 0)
+    const fits = fitGroups(
+      groups.map(group => group.rows.length),
+      PANE_ROWS - used - fixed,
+    )
+    const visible = groups.flatMap((group, at) => group.rows.slice(0, fits[at]))
+    const selected = visible.find(rule => rule.id === selectedId) ?? visible[0]
+
+    groups.forEach((group, at) => {
+      body.push(
+        <Text key={`group-${group.scope}`} bold>
+          {group.heading} ({group.rows.length})
+        </Text>,
+      )
+      used += 1
+      for (const rule of group.rows.slice(0, fits[at])) {
+        const line = cut(ruleLine(rule), rule.note?.state === 'removed' ? cols - 12 : cols - 2)
+        const isSelected = rule.id === selected?.id
+        body.push(
+          <Box key={`rule-row-${rule.id}`} flexDirection="row">
+            <Button
+              key={`rule-${rule.id}`}
+              plain
+              label={line}
+              variant={isSelected ? 'primary' : undefined}
+              dimColor={rule.note?.state === 'removed'}
+              onPress={() => view.update(selectedRuleAtom, () => rule.id)}
+            />
+            {rule.note?.state === 'removed' && (
+              <Button key={`restore-${rule.id}`} onPress={() => handlers.onRestore(rule.id)}>
+                Restore
+              </Button>
+            )}
+          </Box>,
+        )
+        used += 1
+      }
+      const hidden = group.rows.length - (fits[at] ?? 0)
+      if (hidden > 0) {
+        body.push(more(`group-more-${group.scope}`, hidden))
+        used += 1
+      }
+    })
+
+    if (proven > 0) {
+      body.push(
+        <Box key="proven-row" flexDirection="row">
+          <Button key="remove-proven" onPress={() => handlers.onRemoveAllProven()}>
+            {`Remove all proven (${proven})`}
+          </Button>
+        </Box>,
+      )
+      used += 1
+    }
+
+    if (!selected) return
+
+    if (editing && edit?.id === selected.id) {
+      body.push(
+        <Input
+          key="rule-edit-field"
+          value={maskKeys(selected.text)}
+          submitLabel="Save"
+          onSubmit={async (value: string) => {
+            await handlers.onRuleEdit(selected.id, value)
+            await closeEdit()
+          }}
+        />,
+      )
+      used += 1
+    }
+
+    body.push(
+      <Box key="rule-actions" flexDirection="row">
+        <Text>Selected: </Text>
+        <Button key="rule-edit" onPress={() => toggleEdit({ kind: 'rule', id: selected.id })}>
+          Edit
+        </Button>
+        <Button key="rule-hard" onPress={() => handlers.onRuleSetHard(selected.id, !selected.hard)}>
+          {selected.hard ? 'Make soft' : 'Make hard'}
+        </Button>
+        <Button key="rule-retire" onPress={() => handlers.onRuleRetire(selected.id)}>
+          Retire
+        </Button>
+      </Box>,
+    )
+    used += 1
+  }
+
+  function drawActivity(): void {
+    const room = PANE_ROWS - used
+    if (activity.length === 0 || room <= 0) return
+    const fits = activity.length <= room ? activity.length : room - 1
+    activity.slice(0, fits).forEach((item, at) => {
+      const room = Math.max(10, cols - item.time.length - 11)
+      let text = cut(shown(item.text), room)
+      if (item.verb === 'missed' && !/nothing was blocked/i.test(item.text)) {
+        // The reason is cut, never the words that say nothing was blocked.
+        const tail = ' Nothing was blocked.'
+        const reason = shown(item.text).replace(/[.\s]+$/, '')
+        const short = cut(reason, Math.max(10, room - tail.length - 1))
+        text = short.endsWith('…') ? `${short}${tail}` : `${short}.${tail}`
+      }
+      body.push(
+        <Box key={`activity-${at}`} flexDirection="row">
+          <Text dimColor>{`${item.time}  `}</Text>
+          <Text color={item.verb === 'refused' ? ACCENT : undefined} dimColor={item.verb === 'missed'}>
+            {`${item.verb.padEnd(7)}  `}
+          </Text>
+          <Text dimColor={item.verb === 'missed'} wrap="truncate-end">
+            {text}
+          </Text>
+        </Box>,
+      )
+    })
+    if (fits < activity.length) body.push(more('activity-more', activity.length - fits))
+    used += Math.min(room, activity.length)
+  }
+}

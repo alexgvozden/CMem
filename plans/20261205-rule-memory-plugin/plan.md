@@ -521,7 +521,7 @@ The pane gets its design first (step 4.1). It splits into a UI part and a functi
   - Render tests cover each state.
   - The pane never shows the key's value.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 #### 4.2-fn Pane actions and data
 

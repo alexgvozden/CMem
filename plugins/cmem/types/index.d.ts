@@ -88,6 +88,18 @@ declare module 'claude-code' {
       scopeOverrides: Record<string, 'user' | 'project'>
       /** Make hard's dry match by offer id, until the offer is saved or dismissed. */
       hardPreviews: Record<string, { total: number; count: number; calls: string[] }>
+      /** The pane's open tab; null until the person picks one, so the pane picks. */
+      paneTab: 'offers' | 'rules' | 'activity' | null
+      /** The offer card shown, as an index into the offers list. */
+      offerIndex: number
+      /** The rule the action row acts on, by id, or null for the first one shown. */
+      selectedRule: string | null
+      /** The Rules tab's filter text, as typed. */
+      ruleFilter: string
+      /** The offer whose "Why dismiss?" question is open, by id, or null. */
+      dismissAsk: string | null
+      /** The open edit field: an offer's text, a clash's rule, or a saved rule. */
+      paneEdit: { kind: 'offer' | 'clash' | 'rule'; id: string } | null
     }
   }
 }
