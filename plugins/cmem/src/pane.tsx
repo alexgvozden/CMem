@@ -52,7 +52,16 @@ export type PaneStatus = {
 }
 
 /** CMem-only while it is on: since when (`6 Dec`), the trial day, and whether it was kept. */
-export type CmemOnlyStatus = { since: string; day: number; trialDays: number; kept: boolean }
+export type CmemOnlyStatus = {
+  since: string
+  day: number
+  trialDays: number
+  kept: boolean
+  /** From the day after the last trial day: that last day's date (`6 Dec`). */
+  ended?: string
+  /** A restore that left this many files not put back. */
+  failed?: number
+}
 
 /** The pane's CMem-only line: the open Turn on question, and a failure or the restore command. */
 export type PaneCmemOnly = {
@@ -257,25 +266,38 @@ function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean 
   if (only === null) parts.push({ text: 'auto memory on' })
   else if (only !== undefined) {
     parts.push({
-      text: only.kept
-        ? `CMem-only: on since ${only.since}, kept`
-        : `CMem-only: on since ${only.since}, day ${only.day} of ${only.trialDays}`,
-      alert: trialEnds(only),
+      text:
+        only.failed !== undefined
+          ? `Restore failed: ${only.failed} files, see /cmem-only status`
+          : only.kept
+            ? `CMem-only: on since ${only.since}, kept`
+            : only.ended !== undefined
+              ? `CMem-only: on since ${only.since}, trial ended`
+              : `CMem-only: on since ${only.since}, day ${only.day} of ${only.trialDays}`,
+      alert: only.failed !== undefined || trialEnds(only),
     })
   }
   parts.push({ text: `${status.yours} yours` }, { text: `${status.thisProject} this project` })
   return parts
 }
 
-/** The trial's last day or later, while it was not kept. */
+/** The trial's last day or later, while it was not kept and no restore failed. */
 function trialEnds(only: CmemOnlyStatus | null | undefined): boolean {
-  return only != null && !only.kept && only.day >= only.trialDays
+  return only != null && !only.kept && only.failed === undefined && only.day >= only.trialDays
 }
 
 /** The CMem-only lines under the notices: the trial's end, a failure, the restore command. */
 function cmemOnlyLines(model: PaneModel): NoticeLine[] {
   const lines: NoticeLine[] = []
-  if (trialEnds(model.status.cmemOnly)) lines.push({ text: 'Trial ends today: open the stats, then Keep or Restore' })
+  const only = model.status.cmemOnly
+  if (trialEnds(only)) {
+    lines.push({
+      text:
+        only?.ended !== undefined
+          ? `Trial ended on ${only.ended}: keep or restore`
+          : 'Trial ends today: open the stats, then Keep or Restore',
+    })
+  }
   const notice = model.cmemOnly?.notice
   if (notice) {
     lines.push({ text: shown(notice.text), dim: notice.command !== undefined })

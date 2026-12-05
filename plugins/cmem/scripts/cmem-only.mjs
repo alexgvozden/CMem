@@ -56,16 +56,36 @@ function ioOf(opts) {
   return opts.io || nodeIo()
 }
 
-/** Home folder, read at call time so tests can point it at a temp folder. */
-export function resolveHome(opts = {}) {
+/**
+ * The `.claude` folder Claude Code uses: CLAUDE_CONFIG_DIR when set (it is that folder
+ * itself), else the home folder's `.claude`. `opts.home` and `io` are the tests' seams.
+ */
+export function resolveClaudeDir(opts = {}) {
   const io = ioOf(opts)
-  return opts.home || io.env('HOME') || io.env('USERPROFILE') || io.homedir()
+  if (opts.home) return io.path.join(opts.home, '.claude')
+  const config = io.env('CLAUDE_CONFIG_DIR')
+  if (config) return config
+  return io.path.join(io.homedir(), '.claude')
+}
+
+/** A backup's timestamp as `on` names it: `2026-12-06T10-00-00-000Z`, or with `-1` after a clash. */
+export const TIMESTAMP_RE = /^\d{4}-\d\d-\d\dT[\d-]+Z(-\d+)?$/
+
+/**
+ * The trial day: day 1 is the start's local calendar day, day 2 the next local day.
+ * The same count as `trialDay` in src/pane-actions.ts; keep the two alike.
+ */
+export function trialDay(started, now) {
+  const s = new Date(started)
+  if (Number.isNaN(s.getTime())) return 1
+  const dayOf = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  return Math.max(1, Math.round((dayOf(now) - dayOf(s)) / DAY_MS) + 1)
 }
 
 export function cmemOnlyPaths(opts = {}) {
   const io = ioOf(opts)
   const j = io.path.join
-  const claude = j(resolveHome({ ...opts, io }), '.claude')
+  const claude = resolveClaudeDir({ ...opts, io })
   const cmem = j(claude, 'cmem')
   return {
     claude,
@@ -120,9 +140,12 @@ function writeSettings(io, file, data, oldText) {
   io.rename(tmp, file)
 }
 
+/** Writes JSON through a temp file in the same folder, then renames it into place. */
 function writeJson(io, file, data) {
   io.mkdirp(io.path.dirname(file))
-  io.writeBytes(file, JSON.stringify(data, null, 2) + '\n')
+  const tmp = `${file}.cmem-tmp`
+  io.writeBytes(tmp, JSON.stringify(data, null, 2) + '\n')
+  io.rename(tmp, file)
 }
 
 function copyFile(io, from, to) {
@@ -215,6 +238,67 @@ function priorLabel(v) {
   return v === 'absent' ? 'absent' : JSON.stringify(v)
 }
 
+/** The old value recorded in the newest backup's manifest (not `skip`), or undefined. */
+function newestManifestPrior(io, paths, skip) {
+  let names = []
+  try {
+    names = io.list(paths.backups).filter((d) => d.dir && d.name !== skip).map((d) => d.name)
+  } catch {
+    return undefined
+  }
+  const order = (n) => {
+    const m = /^(.*Z)(?:-(\d+))?$/.exec(n)
+    return m ? [m[1], Number(m[2] ?? 0)] : [n, 0]
+  }
+  names.sort((a, b) => {
+    const [x, i] = order(a)
+    const [y, k] = order(b)
+    return x < y ? -1 : x > y ? 1 : i - k
+  })
+  for (const n of names.reverse()) {
+    const m = readJsonOrNull(io, io.path.join(paths.backups, n, 'manifest.json'))
+    if (m && typeof m === 'object' && has(m, 'prior')) return m.prior
+  }
+  return undefined
+}
+
+/**
+ * autoMemoryEnabled's old value in these settings, or 'absent'. A false that an earlier
+ * trial may have left (its state lost) takes the newest manifest's old value instead.
+ */
+function priorOf(io, paths, data, skip) {
+  if (!has(data, KEY)) return 'absent'
+  if (data[KEY] === false) {
+    const fromManifest = newestManifestPrior(io, paths, skip)
+    if (fromManifest !== undefined) return fromManifest
+  }
+  return data[KEY]
+}
+
+function segmentsOf(p) {
+  return String(p).split(/[\\/]+/)
+}
+
+/** True when `original` is a file under `<claude>/projects/<name>/memory/`, with no `..`. */
+function isMemoryPath(io, paths, original) {
+  if (typeof original !== 'string' || original === '') return false
+  if (segmentsOf(original).some((s) => s === '..' || s === '.')) return false
+  const root = io.path.resolve(paths.projects)
+  const full = io.path.resolve(original)
+  if (!full.startsWith(root + io.path.sep)) return false
+  const parts = segmentsOf(full.slice(root.length + 1))
+  return parts.length >= 3 && parts[0] !== '' && parts[1] === 'memory' && parts.slice(2).every((s) => s !== '')
+}
+
+/** The backup copy's full path for a manifest entry, or null when it would leave `backupDir`. */
+function backupSource(io, backupDir, rel) {
+  if (typeof rel !== 'string' || rel === '') return null
+  const segs = segmentsOf(rel)
+  if (segs.some((s) => s === '' || s === '.' || s === '..' || s.includes(':'))) return null
+  const src = io.path.join(backupDir, ...segs)
+  return io.path.resolve(src).startsWith(io.path.resolve(backupDir) + io.path.sep) ? src : null
+}
+
 /** Turns CMem-only on: a verified backup first, then autoMemoryEnabled false. Returns {code, lines}. */
 export function cmemOnlyOn(opts = {}) {
   const io = ioOf(opts)
@@ -250,7 +334,7 @@ export function cmemOnlyOn(opts = {}) {
     }
     if (!first.missing) copyFile(io, paths.settings, j(backupDir, 'settings.json'))
     copyFile(io, opts.scriptPath || io.scriptPath, j(backupDir, 'restore.mjs'))
-    const prior = has(first.data, KEY) ? first.data[KEY] : 'absent'
+    const prior = priorOf(io, paths, first.data, ts)
     writeJson(io, j(backupDir, 'manifest.json'), { created: io.now().toISOString(), prior, files: entries })
   } catch (e) {
     lines.push(`CMem-only failed: the backup could not be written (${e.message}). Nothing was switched.`)
@@ -278,17 +362,28 @@ export function cmemOnlyOn(opts = {}) {
     lines.push(`CMem-only failed: ${fresh.reason}. Nothing was switched.`)
     return { code: 1, lines }
   }
-  const prior = has(fresh.data, KEY) ? fresh.data[KEY] : 'absent'
+  const prior = priorOf(io, paths, fresh.data, ts)
+  // The state (backup and old value) goes first, so a failed settings write leaves a way back.
+  try {
+    writeJson(io, paths.state, { state: 'on', backup: ts, prior, started: io.now().toISOString(), ended: null, outcome: null })
+  } catch (e) {
+    lines.push(`CMem-only failed: ${paths.state} could not be written (${e.message}). Nothing was switched.`)
+    return { code: 1, lines }
+  }
   fresh.data[KEY] = false
-  writeSettings(io, paths.settings, fresh.data, fresh.text)
-  writeJson(io, paths.state, { state: 'on', backup: ts, prior, started: io.now().toISOString(), ended: null, outcome: null })
+  try {
+    writeSettings(io, paths.settings, fresh.data, fresh.text)
+  } catch (e) {
+    lines.push(`CMem-only failed: ${paths.settings} could not be written (${e.message}). The backup is at ${backupDir}; run off to undo.`)
+    return { code: 1, lines }
+  }
 
   const keys = [...new Set(files.map((f) => f.key))]
   lines.push(`Backed up ${entries.length} files from ${keys.length} projects to ${backupDir}`)
   lines.push(`all ${entries.length} hashes equal`)
   lines.push(`autoMemoryEnabled is now false (was ${priorLabel(prior)}). It applies to new sessions.`)
   for (const w of findOverrides(io, paths, fresh.data, keys)) lines.push(`Warning: ${w}`)
-  lines.push(`Restore: node ${j(backupDir, 'restore.mjs')} off`)
+  lines.push(`Restore: node "${j(backupDir, 'restore.mjs')}" off`)
   return { code: 0, lines }
 }
 
@@ -302,6 +397,11 @@ export function cmemOnlyOff(opts = {}) {
   const j = io.path.join
   const lines = []
   const state = readJsonOrNull(io, paths.state)
+  // Like `on` twice: only `restore <timestamp>` restores again on purpose.
+  if (!opts.timestamp && state && state.state === 'off') {
+    lines.push('CMem-only is already off.')
+    return { code: 0, lines }
+  }
   let backupDir = null
   if (opts.timestamp) backupDir = j(paths.backups, opts.timestamp)
   else if (opts.scriptDir && io.exists(j(opts.scriptDir, 'manifest.json'))) backupDir = opts.scriptDir
@@ -339,9 +439,21 @@ export function cmemOnlyOff(opts = {}) {
     lines.push(`autoMemoryEnabled set back to ${JSON.stringify(prior)}. It applies to new sessions.`)
   }
 
-  const differ = []
+  // A file that failed, was refused, or still differs from its backup afterwards.
+  const failed = []
   for (const e of manifest.files) {
-    const src = j(backupDir, ...e.backup.split('/'))
+    const original = e && e.original
+    if (!isMemoryPath(io, paths, original)) {
+      lines.push(`${original}: refused, not under ${j(paths.projects, '<project>', 'memory')}`)
+      failed.push(String(original))
+      continue
+    }
+    const src = backupSource(io, backupDir, e.backup)
+    if (!src) {
+      lines.push(`${original}: refused, its backup ${e.backup} is outside ${backupDir}`)
+      failed.push(original)
+      continue
+    }
     try {
       if (!io.exists(e.original)) {
         copyFile(io, src, e.original)
@@ -365,15 +477,25 @@ export function cmemOnlyOff(opts = {}) {
     } catch {
       ok = false
     }
-    if (!ok) differ.push(e.original)
+    if (!ok) failed.push(e.original)
   }
-  if (differ.length === 0) lines.push(`all ${manifest.files.length} hashes equal`)
-  else lines.push(`${differ.length} of ${manifest.files.length} files differ from the backup: ${differ.join(', ')}`)
+  const total = manifest.files.length
+  const ours = state && state.backup === ts
+  const { failed: _lastFailed, ...kept } = ours ? state : {}
+  if (failed.length > 0) {
+    // CMem-only stays on, so the pane shows the failure and `off` tries again.
+    lines.push(`Restore failed: ${failed.length} of ${total} files: ${failed.join(', ')}`)
+    const record = { state: 'on', ended: null, outcome: 'restore-failed', failed: failed.length }
+    if (ours) writeJson(io, paths.state, { ...kept, ...record })
+    else if (!state || state.state !== 'on') writeJson(io, paths.state, { backup: ts, prior, started: state?.started ?? null, ...record })
+    return { code: 1, lines }
+  }
+  lines.push(`all ${total} hashes equal`)
 
   const ended = io.now().toISOString()
-  if (state && state.backup === ts) writeJson(io, paths.state, { ...state, state: 'off', ended, outcome: 'restored' })
+  if (ours) writeJson(io, paths.state, { ...kept, state: 'off', ended, outcome: 'restored' })
   else if (!state || state.state !== 'on') writeJson(io, paths.state, { state: 'off', backup: ts, prior, started: state?.started ?? null, ended, outcome: 'restored' })
-  return { code: differ.length === 0 ? 0 : 1, lines }
+  return { code: 0, lines }
 }
 
 /** Records the outcome kept: auto memory stays off and the backup stays. */
@@ -399,8 +521,7 @@ export function cmemOnlyStatus(opts = {}) {
   const lines = [`CMem-only: ${state.state}${state.outcome ? ` (outcome ${state.outcome})` : ''}`]
   if (state.backup) lines.push(`backup: ${state.backup} at ${io.path.join(paths.backups, state.backup)}`)
   if (state.state === 'on' && state.started) {
-    const day = Math.floor((io.now().getTime() - Date.parse(state.started)) / DAY_MS) + 1
-    lines.push(`trial day: ${day} (since ${state.started})`)
+    lines.push(`trial day: ${trialDay(state.started, io.now())} (since ${state.started})`)
   }
   const manifestPath = state.backup ? io.path.join(paths.backups, state.backup, 'manifest.json') : null
   const manifest = manifestPath && io.exists(manifestPath) ? readJsonOrNull(io, manifestPath) : null
@@ -422,7 +543,7 @@ export function runCmemOnly(argv, opts = {}) {
     case 'off':
       return cmemOnlyOff({ ...o, scriptDir })
     case 'restore':
-      return arg ? cmemOnlyOff({ ...o, timestamp: arg }) : { code: 2, lines: [USAGE] }
+      return arg && TIMESTAMP_RE.test(arg) ? cmemOnlyOff({ ...o, timestamp: arg }) : { code: 2, lines: [USAGE] }
     case 'keep':
       return cmemOnlyKeep(o)
     case 'status':
@@ -438,7 +559,16 @@ if (proc && Array.isArray(proc.argv) && /(cmem-only|restore)\.mjs$/i.test(proc.a
   proc.exitCode = 1
 } else if (proc && typeof proc.getBuiltinModule === 'function' && Array.isArray(proc.argv) && proc.argv[1]) {
   const io = nodeIo()
-  if (io.path.resolve(proc.argv[1]) === io.scriptPath) {
+  const fs = proc.getBuiltinModule('node:fs')
+  // Real paths on both sides, so a start through a symlink or junction still runs.
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p)
+    } catch {
+      return io.path.resolve(p)
+    }
+  }
+  if (real(proc.argv[1]) === real(io.scriptPath)) {
     const r = runCmemOnly(proc.argv.slice(2), { io })
     for (const l of r.lines) console.log(l)
     proc.exitCode = r.code

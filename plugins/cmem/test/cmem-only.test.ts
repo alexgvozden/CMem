@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { cmemOnlyOff, cmemOnlyOn, cmemOnlyStatus, runCmemOnly } from '../scripts/cmem-only.mjs'
+import { cmemOnlyOff, cmemOnlyOn, cmemOnlyPaths, cmemOnlyStatus, runCmemOnly, trialDay } from '../scripts/cmem-only.mjs'
+import { cmemOnlyStatus as paneStatus } from '../src/pane-actions'
 
 // The test runner allows no node: imports, so the script's functions run here against an
 // in-memory file system through their `io` option; HOME and USERPROFILE point at a temp home.
@@ -51,7 +52,8 @@ function memIo(files: Map<string, string>, env: Record<string, string> = { HOME,
     path: posix,
     scriptPath: SCRIPT,
     env: (n: string) => env[n],
-    homedir: () => '/nowhere',
+    // Like os.homedir(): the env's home, so CLAUDE_CONFIG_DIR is the only other way in.
+    homedir: () => env.HOME || env.USERPROFILE || '/nowhere',
     now: () => new Date('2026-12-06T10:00:00.000Z'),
     sha256: (d: string) => hash(String(d)),
     readBytes: need,
@@ -65,10 +67,8 @@ function memIo(files: Map<string, string>, env: Record<string, string> = { HOME,
       files.set(b, need(a))
       files.delete(a)
     },
-    mkdirp: (d: string) => {
-      dirs.add(d)
-      addDirs(`${d}/x`)
-    },
+    // Adds d and every parent, as mkdir -p does.
+    mkdirp: (d: string) => addDirs(`${d}/x`),
     exists: (p: string) => files.has(p) || dirs.has(p),
     list: (d: string) => {
       if (!dirs.has(d)) throw new Error(`ENOENT: ${d}`)
@@ -254,4 +254,118 @@ test('a settings.json that does not parse stops the script with nothing changed'
   expect(h.files).toEqual(snapshot)
   expect(h.dirs.has(`${CLAUDE}/cmem`)).toBe(false)
   expect(runCmemOnly(['restore'], h.opts).code).toBe(2)
+})
+
+const TS = '2026-12-06T10-00-00-000Z'
+
+test('off twice says it is already off and changes nothing; restore <timestamp> still restores', () => {
+  const h = makeHome()
+  const before = notes(h)
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  expect(cmemOnlyOff(h.opts).code).toBe(0)
+  // A note written after the restore must survive a second off.
+  h.files.set(`${MEM_A}/tabs.md`, 'edited after the restore\n')
+  const snapshot = new Map(h.files)
+  const second = cmemOnlyOff(h.opts)
+  expect(second.code).toBe(0)
+  expect(second.lines).toEqual(['CMem-only is already off.'])
+  expect(h.files).toEqual(snapshot)
+  const again = runCmemOnly(['restore', TS], h.opts)
+  expect(again.code).toBe(0)
+  expect(again.lines).toContain(`${MEM_A}/tabs.md: changed, kept in ${BACKUPS}/${TS}/displaced/proj-a/tabs.md, put back`)
+  expect(notes(h)).toEqual(before)
+})
+
+test('a settings write that fails leaves the state naming the backup and the old value, so off undoes it', () => {
+  const h = makeHome({ ...OTHER_KEYS, autoMemoryEnabled: true })
+  const text = h.files.get(SETTINGS)
+  const rename = h.io.rename
+  h.io.rename = (a: string, b: string) => {
+    if (b === SETTINGS) throw new Error('EPERM')
+    rename(a, b)
+  }
+  const r = cmemOnlyOn(h.opts)
+  expect(r.code).toBe(1)
+  expect(r.lines.join('\n')).toBe(`CMem-only failed: ${SETTINGS} could not be written (EPERM). The backup is at ${BACKUPS}/${TS}; run off to undo.`)
+  expect(h.files.get(SETTINGS)).toBe(text)
+  expect(stateOf(h)).toEqual({ state: 'on', backup: TS, prior: true, started: '2026-12-06T10:00:00.000Z', ended: null, outcome: null })
+  expect(h.files.has(`${STATE}.cmem-tmp`)).toBe(false)
+  h.io.rename = rename
+  expect(cmemOnlyOff(h.opts).code).toBe(0)
+  expect(settingsOf(h)).toEqual({ ...OTHER_KEYS, autoMemoryEnabled: true })
+})
+
+test('with the state lost and settings still false, on takes the old value from the newest manifest', () => {
+  const h = makeHome({ ...OTHER_KEYS, autoMemoryEnabled: true })
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  h.files.delete(STATE)
+  expect(settingsOf(h).autoMemoryEnabled).toBe(false)
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  expect(stateOf(h).backup).toBe(`${TS}-1`)
+  expect(stateOf(h).prior).toBe(true)
+  expect(JSON.parse(h.files.get(`${BACKUPS}/${TS}-1/manifest.json`) as string).prior).toBe(true)
+  expect(cmemOnlyOff(h.opts).code).toBe(0)
+  expect(settingsOf(h).autoMemoryEnabled).toBe(true)
+})
+
+test('CLAUDE_CONFIG_DIR wins over the home folder, and printed commands quote a path with a space', () => {
+  expect(cmemOnlyPaths({ io: memIo(new Map(), { HOME }).io }).settings).toBe(SETTINGS)
+  const cfg = '/tmp/my home/claude config'
+  const files = new Map<string, string>()
+  files.set(`${cfg}/settings.json`, '{}\n')
+  files.set(`${cfg}/projects/p/memory/MEMORY.md`, '- [A](a.md)\n')
+  files.set(SCRIPT, SCRIPT_TEXT)
+  const { io } = memIo(files, { HOME, CLAUDE_CONFIG_DIR: cfg })
+  expect(cmemOnlyPaths({ io }).state).toBe(`${cfg}/cmem/cmem-only.json`)
+  const r = cmemOnlyOn({ io })
+  expect(r.code).toBe(0)
+  expect(r.lines[r.lines.length - 1]).toBe(`Restore: node "${cfg}/cmem/backup/${TS}/restore.mjs" off`)
+  expect(JSON.parse(files.get(`${cfg}/settings.json`) as string)).toEqual({ autoMemoryEnabled: false })
+  expect([...files.keys()].some(p => p.startsWith(`${HOME}/`))).toBe(false)
+})
+
+test('a manifest naming a file outside the memory folders, or a backup path with .., is refused and recorded as restore-failed', () => {
+  const h = makeHome()
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  const manifestPath = `${BACKUPS}/${TS}/manifest.json`
+  const manifest = JSON.parse(h.files.get(manifestPath) as string)
+  const tabs = manifest.files.find((e: { original: string }) => e.original.endsWith('/tabs.md'))
+  manifest.files.push({ ...tabs, original: SETTINGS })
+  manifest.files.push({ ...tabs, original: `${MEM_A}/../../../settings.json` })
+  const pnpm = manifest.files.find((e: { original: string }) => e.original.endsWith('/use-pnpm.md'))
+  pnpm.backup = '../../../settings.json'
+  h.files.set(manifestPath, JSON.stringify(manifest))
+  const settingsText = h.files.get(SETTINGS)
+  const r = cmemOnlyOff(h.opts)
+  expect(r.code).toBe(1)
+  expect(r.lines).toContain(`${SETTINGS}: refused, not under ${CLAUDE}/projects/<project>/memory`)
+  expect(r.lines).toContain(`${MEM_A}/use-pnpm.md: refused, its backup ../../../settings.json is outside ${BACKUPS}/${TS}`)
+  expect(r.lines[r.lines.length - 1]).toBe(`Restore failed: 3 of 7 files: ${MEM_A}/use-pnpm.md, ${SETTINGS}, ${MEM_A}/../../../settings.json`)
+  // Only autoMemoryEnabled went back; the refused targets were not written.
+  expect(h.files.get(SETTINGS)).not.toBe(settingsText)
+  expect(settingsOf(h)).toEqual(OTHER_KEYS)
+  expect(stateOf(h)).toEqual({ state: 'on', backup: TS, prior: 'absent', started: '2026-12-06T10:00:00.000Z', ended: null, outcome: 'restore-failed', failed: 3 })
+  expect(paneStatus(stateOf(h), new Date('2026-12-06T12:00:00.000Z'))?.failed).toBe(3)
+})
+
+test('restore needs a timestamp in the backup format', () => {
+  const h = makeHome()
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  const snapshot = new Map(h.files)
+  for (const bad of ['../x', '..', 'C:/x', '2026-12-06', `${TS}/..`]) {
+    expect(runCmemOnly(['restore', bad], h.opts).code).toBe(2)
+  }
+  expect(h.files).toEqual(snapshot)
+  expect(runCmemOnly(['restore', TS], h.opts).code).toBe(0)
+})
+
+test('the trial day counts local calendar days, the same in the script and the pane', () => {
+  const started = new Date(2026, 11, 5, 23, 0)
+  const morning = new Date(2026, 11, 6, 8, 0)
+  expect(trialDay(started.toISOString(), morning)).toBe(2)
+  expect(paneStatus({ state: 'on', backup: TS, started: started.toISOString() }, morning)?.day).toBe(2)
+  expect(trialDay(started.toISOString(), new Date(2026, 11, 5, 23, 30))).toBe(1)
+  const last = new Date(2026, 11, 12, 9, 0)
+  expect(trialDay(started.toISOString(), last)).toBe(8)
+  expect(paneStatus({ state: 'on', backup: TS, started: started.toISOString() }, last)?.ended).toBe('11 Dec')
 })

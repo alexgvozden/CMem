@@ -355,6 +355,28 @@ test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore
   await ui.unmount()
 })
 
+test('cmem-only after the trial: the end date to keep or restore; a failed restore in the status part', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 9, trialDays: 7, kept: false, ended: '6 Dec' } },
+    rules: RULES,
+    cmemOnly: { confirm: null, notice: null },
+  }
+  const { ui, box } = await mountView($, on, model)
+  const drawn = await lines(ui)
+  expect(drawn[0]).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, trial ended · 6 yours · 4 this project')
+  expect(drawn).toContain('Trial ended on 6 Dec: keep or restore')
+  expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
+
+  box.model = { ...model, status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 2, trialDays: 7, kept: false, failed: 2 } } }
+  await ui.redraw()
+  const failed = await lines(ui)
+  expect(failed[0]).toBe('CMem · key set · classifier on · Restore failed: 2 files, see /cmem-only status · 6 yours · 4 this project')
+  expect(failed.some(l => l.startsWith('Trial ')))
+    .toBe(false)
+  await ui.unmount()
+})
+
 test('cmem-only confirm: counts, folder and new sessions, then Turn on or Cancel', async ($, on) => {
   const model: PaneModel = {
     ...baseModel(),

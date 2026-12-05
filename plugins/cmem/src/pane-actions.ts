@@ -32,6 +32,7 @@ import {
 import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
 import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
+import { join } from './paths'
 import type {
   ClassifierState,
   CmemOnlyStatus,
@@ -88,7 +89,9 @@ export type CmemOnlyFile = {
   state: 'on' | 'off'
   backup?: string
   started?: string
-  outcome?: 'kept' | 'restored' | null
+  outcome?: 'kept' | 'restored' | 'restore-failed' | null
+  /** With outcome `restore-failed`: how many files were not put back. */
+  failed?: number
 }
 
 /** Reads `<root>/cmem-only.json`; a missing or bad file gives null (auto memory on). */
@@ -107,18 +110,35 @@ export async function readCmemOnly(fs: Pick<FileSystem, 'read' | 'exists'>, root
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+/**
+ * The trial day: day 1 is the start's local calendar day, day 2 the next local day.
+ * The same count as `trialDay` in scripts/cmem-only.mjs; keep the two alike.
+ */
+export function trialDay(started: Date, now: Date): number {
+  if (Number.isNaN(started.getTime())) return 1
+  const dayOf = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  return Math.max(1, Math.round((dayOf(now) - dayOf(started)) / 86_400_000) + 1)
+}
+
+const shortDate = (d: Date) => `${d.getDate()} ${MONTHS[d.getMonth()]}`
+
 /** The status line's CMem-only part: null unless it is on; day 1 is the start day, in local days. */
 export function cmemOnlyStatus(file: CmemOnlyFile | null, now: Date): CmemOnlyStatus | null {
   if (file?.state !== 'on') return null
+  const kept = file.outcome === 'kept'
+  const failed = file.outcome === 'restore-failed' ? { failed: Math.max(1, Number(file.failed) || 0) } : {}
   const started = new Date(file.started ?? '')
-  if (Number.isNaN(started.getTime())) return { since: '?', day: 1, trialDays: TRIAL_DAYS, kept: file.outcome === 'kept' }
-  const dayOf = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
-  const day = Math.max(1, Math.round((dayOf(now) - dayOf(started)) / 86_400_000) + 1)
+  if (Number.isNaN(started.getTime())) return { since: '?', day: 1, trialDays: TRIAL_DAYS, kept, ...failed }
+  const day = trialDay(started, now)
+  // From the day after the last trial day: the date the trial ended.
+  const last = new Date(started.getFullYear(), started.getMonth(), started.getDate() + TRIAL_DAYS - 1)
   return {
-    since: `${started.getDate()} ${MONTHS[started.getMonth()]}`,
+    since: shortDate(started),
     day,
     trialDays: TRIAL_DAYS,
-    kept: file.outcome === 'kept',
+    kept,
+    ...(day > TRIAL_DAYS ? { ended: shortDate(last) } : {}),
+    ...failed,
   }
 }
 
@@ -913,11 +933,14 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     if (dep === undefined) return
     const backup = (await readCmemOnly(dep.fs, dep.root))?.backup
     const result = await dep.run(['off'])
-    const command = backup ? `node ${dep.root}/backup/${backup}/restore.mjs off` : undefined
+    // Quoted, so a home folder with a space still pastes as one path.
+    const command = backup ? `node "${join(dep.root, 'backup', backup, 'restore.mjs')}" off` : undefined
+    const out = result.stdout.trim().split(/\r?\n/)
+    const why = out.find(l => l.startsWith('Restore failed:')) ?? out[0]
     const text =
       result.exitCode === 0
         ? 'Auto memory is back on in new sessions. The same from a terminal:'
-        : `CMem-only could not restore: ${cut(maskKeys(result.stdout.trim().split(/\r?\n/)[0] || `exit ${result.exitCode}`), 200)}`
+        : `CMem-only could not restore: ${cut(maskKeys(why || `exit ${result.exitCode}`), 200)}`
     await update($, cmemOnlyNotice, () => (command === undefined ? { text } : { text, command }))
     await redraw()
   }

@@ -24,6 +24,17 @@ export function storeRoot(home: string): string {
   return join(toPosix(home), '.claude', 'cmem')
 }
 
+/**
+ * The `.claude` folder as scripts/cmem-only.mjs finds it (keep the two alike):
+ * CLAUDE_CONFIG_DIR, that folder itself, when set; else the home folder's `.claude`,
+ * the home read as Node's os.homedir() does (USERPROFILE first on Windows, HOME elsewhere).
+ */
+export function claudeDir(env: Record<string, string | undefined>, platform: string | undefined): string | undefined {
+  if (env.CLAUDE_CONFIG_DIR) return toPosix(env.CLAUDE_CONFIG_DIR)
+  const home = platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE
+  return home ? join(toPosix(home), '.claude') : undefined
+}
+
 /** Rules for every project: `<root>/rules/user.json`. */
 export function userRulesPath(root: string): string {
   return join(root, 'rules', 'user.json')

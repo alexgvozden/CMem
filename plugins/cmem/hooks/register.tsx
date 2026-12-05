@@ -25,7 +25,7 @@ import {
   setFirstRunOffer,
 } from '../src/pane-actions'
 import type { PaneEventLine } from '../src/pane-actions'
-import { join, projectKey, storeRoot } from '../src/paths'
+import { claudeDir, join, projectKey, storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
   REVIEW_BUSY,
@@ -283,15 +283,33 @@ function redrawPane($: EngineInterface): void {
     .catch(() => {})
 }
 
-/** The last folder of the session's path, as the pane's project name. */
 /** The one line `/cmem-only` answers with no args or a wrong one. */
 const CMEM_ONLY_USAGE = 'usage: /cmem-only on | off | keep | status | restore <timestamp>'
+
+/** A backup's timestamp; the same pattern as TIMESTAMP_RE in scripts/cmem-only.mjs. */
+const CMEM_ONLY_TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d-]+Z(-\d+)?$/
 
 /** Runs `scripts/cmem-only.mjs` with these args, as `/cmem-only` and the pane's CMem-only line do. */
 function runCmemOnlyScript($: EngineInterface, args: string[]) {
   return $.process.run(['node', `${$.plugin.root}/scripts/cmem-only.mjs`, ...args], { timeoutMs: 60_000 })
 }
 
+/**
+ * Where the script keeps `cmem-only.json` and `backup/`: `<claude dir>/cmem`, the folder
+ * found as the script finds it (CLAUDE_CONFIG_DIR first). Falls back to the store root.
+ */
+async function cmemOnlyRoot($: EngineInterface, root: string): Promise<string> {
+  try {
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined>; platform?: string } }).process
+    const env = proc?.env ?? { CLAUDE_CONFIG_DIR: (await $.env.get('CLAUDE_CONFIG_DIR')) || undefined }
+    const dir = claudeDir(env, proc?.platform)
+    return dir ? join(dir, 'cmem') : root
+  } catch {
+    return root
+  }
+}
+
+/** The last folder of the session's path, as the pane's project name. */
 function projectNameOf(cwd: string | undefined): string | undefined {
   if (cwd === undefined) return undefined
   const parts = cwd.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
@@ -407,6 +425,7 @@ export const register: Register = on => {
 
     const fs = fsOf($)
     const store = await storeFor(root, fs)
+    const onlyRoot = await cmemOnlyRoot($, root)
     const project = await projectFor($, sessionCwd)
     const model = await buildPaneModel({
       store,
@@ -421,7 +440,7 @@ export const register: Register = on => {
       ...(await readPaneState($)),
       // Migrated or differs: notes are only read; a differs gets one clash offer.
       notes: { fs, root, store, now: () => new Date(), log: event => appendEvent($, root, event).catch(() => {}) },
-      cmemOnlyFile: { fs, root },
+      cmemOnlyFile: { fs, root: onlyRoot },
     })
     const handlers = paneHandlers($, {
       store,
@@ -429,7 +448,7 @@ export const register: Register = on => {
       recentCalls: () => sessionCalls,
       ...(project === undefined ? {} : { project }),
       // The CMem-only line runs the same script `/cmem-only` runs.
-      cmemOnly: { run: args => runCmemOnlyScript($, args), fs, root },
+      cmemOnly: { run: args => runCmemOnlyScript($, args), fs, root: onlyRoot },
       // The first-run card's Review runs the same job `/cmem-review` runs.
       firstRun: {
         review: async (stage, flags) => {
@@ -687,7 +706,7 @@ export const register: Register = on => {
       .filter(Boolean)
     const [verb, ts, ...extra] = args
     const plain = ['on', 'off', 'keep', 'status'].includes(verb ?? '') && ts === undefined
-    const restore = verb === 'restore' && ts !== undefined && /^[\w.-]+$/.test(ts) && extra.length === 0
+    const restore = verb === 'restore' && ts !== undefined && CMEM_ONLY_TIMESTAMP.test(ts) && extra.length === 0
     if (!plain && !restore) return { text: CMEM_ONLY_USAGE }
     try {
       const result = await runCmemOnlyScript($, args)

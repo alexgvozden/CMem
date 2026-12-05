@@ -918,7 +918,7 @@ test('16: Restore runs off and shows the command that works outside the pane', a
   expect(runner.calls).toEqual([['off']])
   expect((await readPaneState(engine)).cmemOnlyNotice).toEqual({
     text: 'Auto memory is back on in new sessions. The same from a terminal:',
-    command: `node ${ROOT}/backup/20261206-090000/restore.mjs off`,
+    command: `node "${ROOT}/backup/20261206-090000/restore.mjs" off`,
   })
 
   await handlers.onCmemOnlyKeep()
