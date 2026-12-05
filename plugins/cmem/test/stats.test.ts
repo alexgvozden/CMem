@@ -35,7 +35,7 @@ test('parseEvents skips the bad line and masks an sk-or- string', () => {
   expect(reasons).toContain('bad answer sk-or-****')
 })
 
-test('weeklyStats counts each week exactly, shadow offers apart', () => {
+test('weeklyStats counts each week exactly, shadow and unshown offers apart', () => {
   const stats = weeklyStats(parseEvents(LOG), NOW)
   expect(stats.events).toBe(16)
   expect(stats.weeks).toEqual([
@@ -45,8 +45,8 @@ test('weeklyStats counts each week exactly, shadow offers apart', () => {
       offersShown: 2,
       accepted: 0,
       dismissed: 0,
-      notRule: 2,
-      falsePerDay: 0.7,
+      notRule: 0,
+      falsePerDay: 0,
       restated: 0,
       injected: 1,
       refused: 0,
@@ -58,9 +58,9 @@ test('weeklyStats counts each week exactly, shadow offers apart', () => {
       current: false,
       offersShown: 1,
       accepted: 1,
-      dismissed: 1,
-      notRule: 1,
-      falsePerDay: 1,
+      dismissed: 0,
+      notRule: 0,
+      falsePerDay: 0,
       restated: 1,
       injected: 2,
       refused: 1,
@@ -70,11 +70,29 @@ test('weeklyStats counts each week exactly, shadow offers apart', () => {
   ])
 })
 
+test('weeklyStats counts an offer accepted without an offer_shown only when it was shown', () => {
+  const events = parseEvents(
+    [
+      '{"ts":"2026-12-01T10:00:00","type":"offer_accepted","offerId":"note-1","ruleId":"r-1"}',
+      '{"ts":"2026-12-01T10:01:00","type":"offer_dismissed","offerId":"note-2"}',
+      '{"ts":"2026-12-01T10:02:00","type":"offer_not_rule","offerId":"note-3"}',
+      '{"ts":"2026-12-01T10:03:00","type":"offer_shown","offerId":"pane-1"}',
+      '{"ts":"2026-12-01T10:04:00","type":"offer_accepted","offerId":"pane-1","ruleId":"r-2"}',
+    ].join('\n'),
+  )
+  const [week] = weeklyStats(events, NOW).weeks
+
+  expect(week?.offersShown).toBe(1)
+  expect(week?.accepted).toBe(1)
+  expect(week?.dismissed).toBe(0)
+  expect(week?.notRule).toBe(0)
+})
+
 test('renderStatsHtml carries the counts and no key or text', () => {
   const html = renderStatsHtml(weeklyStats(parseEvents(LOG), NOW))
   expect(html).toContain('2026-11-30 (this week)')
   expect(html).toContain('2026-11-23')
-  expect(html).toContain('<td>0.7</td>')
+  expect(html).toContain('<td>0.0</td>')
   expect(html).toContain('<td>2</td>')
   expect(html).not.toContain('sk-or')
   expect(html).not.toContain('bad answer')

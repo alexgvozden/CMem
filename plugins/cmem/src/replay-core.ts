@@ -7,7 +7,7 @@
 
 import { guardCall } from './guard.ts'
 import { buildRuleBlock } from './inject.ts'
-import { matchPrompt } from './match.ts'
+import { hasToolCondition, matchPrompt } from './match.ts'
 import type { ToolCall } from './match.ts'
 import { MODELS_CONFIG } from './models.ts'
 import { buildBody } from './or-request.ts'
@@ -287,7 +287,7 @@ function replayUserMessage(rule: Rule): string {
     `Pattern: ${when.match ?? '(none)'}`,
     `Words: ${(when.words ?? []).join(', ') || '(none)'}`,
     `Always: ${when.always === true ? 'yes' : 'no'}`,
-    when.tools !== undefined && when.tools.length > 0
+    rule.hard === true && hasToolCondition(rule.when)
       ? 'Write one tool call this rule governs.'
       : 'Write one prompt this rule governs.',
   ].join('\n')
@@ -314,7 +314,9 @@ function responseAnswer(body: unknown): Answer | null {
 }
 
 function actionFor(rule: Rule, answer: Answer): ReplayAction | null {
-  if (rule.when?.tools !== undefined && rule.when.tools.length > 0) {
+  // The guard refuses only a hard rule with a tool condition; every other rule
+  // is a prompt rule, even when it lists tools.
+  if (rule.hard === true && hasToolCondition(rule.when)) {
     const tool = answer.tool.trim()
     if (tool.length === 0) return null
     return { type: 'tool', tool, input: answer.input }
@@ -481,6 +483,10 @@ export async function runMigrated(options: MigratedOptions): Promise<MigratedSum
   }
 
   const rules = (await listAutoMemoryRules(fsImpl, root)).slice(0, limit)
+  if (rules.length === 0) {
+    log('0 migrated rules')
+    return { results: [], calls: 0, failures: 0, spent: 0, stopped: false, allPassed: true }
+  }
   const results: MigratedRuleResult[] = []
   let calls = 0
   let failures = 0
@@ -543,7 +549,7 @@ export async function runMigrated(options: MigratedOptions): Promise<MigratedSum
 
   const nowStamp = now().toISOString()
   const passing = results.filter((result) => result.pass)
-  if (passing.length > 0) await mergeProof(fsImpl, root, passing, nowStamp)
+  if (results.length > 0) await mergeProof(fsImpl, root, results, nowStamp)
 
   for (const result of results) {
     log(
@@ -560,7 +566,7 @@ export async function runMigrated(options: MigratedOptions): Promise<MigratedSum
     failures,
     spent,
     stopped,
-    allPassed: results.length > 0 && passing.length === results.length,
+    allPassed: results.length === passing.length,
   }
 }
 
@@ -571,7 +577,7 @@ function finish(
   cost: number,
   rawPath: string,
 ): MigratedRuleResult {
-  const expect = rule.hard ? 'refused' : 'injected'
+  const expect = rule.hard === true && hasToolCondition(rule.when) ? 'refused' : 'injected'
   if (action === null) {
     return {
       ruleId: rule.id,
@@ -606,7 +612,7 @@ function finish(
 async function mergeProof(
   fsImpl: ReplayFs,
   root: string,
-  passing: readonly MigratedRuleResult[],
+  results: readonly MigratedRuleResult[],
   updated: string,
 ): Promise<void> {
   const file = joinPath(root, 'proof.json')
@@ -615,9 +621,17 @@ async function mergeProof(
     existing !== undefined && typeof existing === 'object'
       ? (existing as { updated?: string; rules?: Record<string, unknown> })
       : {}
-  const rules = doc.rules !== undefined && typeof doc.rules === 'object' ? { ...doc.rules } : {}
-  for (const result of passing) {
-    rules[result.ruleId] = { pass: true, action: result.action, at: updated }
+  const previous = doc.rules !== undefined && typeof doc.rules === 'object' ? { ...doc.rules } : {}
+  const active = new Set((await listAutoMemoryRules(fsImpl, root)).map((rule) => rule.id))
+  const checked = new Set(results.map((result) => result.ruleId))
+  // An entry for a rule that was not checked keeps its old value, unless that
+  // rule is retired or no longer in the store; a checked rule takes this run's pass.
+  const rules: Record<string, unknown> = {}
+  for (const [id, entry] of Object.entries(previous)) {
+    if (active.has(id) && !checked.has(id)) rules[id] = entry
+  }
+  for (const result of results) {
+    rules[result.ruleId] = { pass: result.pass, action: result.action, at: updated }
   }
   await fsImpl.write(file, `${JSON.stringify({ updated, rules }, null, 2)}\n`)
 }

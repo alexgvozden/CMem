@@ -71,6 +71,9 @@ function emptyBucket(): Bucket {
 export function weeklyStats(events: readonly EventLine[], now: Date): WeeklyStats {
   const buckets = new Map<string, Bucket>()
   const current = weekOf(now)
+  // Offers the pane showed; only their accepted, dismissed and not-rule events
+  // count, so a note offer never logs `offer_shown` and never adds a count.
+  const shown = new Set<string>()
 
   for (const event of events) {
     if (typeof event.ts !== 'string') continue
@@ -88,15 +91,16 @@ export function weeklyStats(events: readonly EventLine[], now: Date): WeeklyStat
     switch (event.type) {
       case 'offer_shown':
         if (event.shadow !== true) bucket.offersShown += 1
+        if (typeof event.offerId === 'string') shown.add(event.offerId)
         break
       case 'offer_accepted':
-        bucket.accepted += 1
+        if (shown.has(event.offerId)) bucket.accepted += 1
         break
       case 'offer_dismissed':
-        bucket.dismissed += 1
+        if (shown.has(event.offerId)) bucket.dismissed += 1
         break
       case 'offer_not_rule':
-        bucket.notRule += 1
+        if (shown.has(event.offerId)) bucket.notRule += 1
         break
       case 'rule_repeated':
         bucket.restated += 1

@@ -21,7 +21,17 @@ import { fileURLToPath } from 'node:url'
 import { buildClassifyRequest, PROMPT_VERSION } from '../src/or-request.ts'
 import { passesPrefilter } from '../src/prefilter.ts'
 import { KEY_ENV, maskKeys } from '../src/key.ts'
-import { median, normalizeScope, parseAnswer, percentile, round, scoreModel } from '../src/model-score.ts'
+import {
+  median,
+  normalizeScope,
+  P90_BAR,
+  parseAnswer,
+  percentile,
+  round,
+  ROUTED_BAR,
+  scoreModel,
+  VALID_BAR,
+} from '../src/model-score.ts'
 import type { Item, ModelScore, RawRecord, Usage } from '../src/model-score.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -35,11 +45,6 @@ const MAX_ATTEMPTS = 4 // one send plus up to three retries
 const CALL_TIMEOUT_MS = 10_000
 const PER_MODEL_CONCURRENCY = 2
 
-// A model qualifies only when it is routed at least 98% of the time, returns
-// valid JSON at least 99% of the time, and keeps p90 latency under 1.5 s.
-const ROUTED_BAR = 0.98
-const VALID_BAR = 0.99
-const P90_BAR = 1500
 // A model failing more than this share of its calls is stopped mid-run.
 const FAILED_SHARE = 0.1
 

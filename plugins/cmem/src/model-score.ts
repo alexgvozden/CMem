@@ -5,6 +5,11 @@
  * store and passes it in.
  */
 
+/** A model qualifies only when routed at least 98%, valid JSON at least 99%, p90 under 1.5 s. */
+export const ROUTED_BAR = 0.98
+export const VALID_BAR = 0.99
+export const P90_BAR = 1500
+
 export type Rule = { id: string; scope: string; text: string }
 
 export type Item = {
@@ -228,7 +233,7 @@ export function scoreModel(
   const validJsonShare = total > 0 ? validJson / total : 0
   const p90Ms = percentile(sorted, 90)
   const failed = failureReason !== undefined
-  const qualified = !failed && routedShare >= 0.98 && validJsonShare >= 0.99 && p90Ms !== null && p90Ms < 1500
+  const qualified = !failed && routedShare >= ROUTED_BAR && validJsonShare >= VALID_BAR && p90Ms !== null && p90Ms < P90_BAR
 
   return {
     model,
