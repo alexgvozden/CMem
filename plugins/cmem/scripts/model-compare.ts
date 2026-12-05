@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url'
 import { buildClassifyRequest, PROMPT_VERSION } from '../src/or-request.ts'
 import { passesPrefilter } from '../src/prefilter.ts'
 import { KEY_ENV, maskKeys } from '../src/key.ts'
+import { median, normalizeScope, parseAnswer, percentile, round, scoreModel } from '../src/model-score.ts'
+import type { Item, ModelScore, RawRecord, Usage } from '../src/model-score.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
@@ -41,77 +43,9 @@ const P90_BAR = 1500
 // A model failing more than this share of its calls is stopped mid-run.
 const FAILED_SHARE = 0.1
 
-const REQUIRED_FIELDS = ['is_memory', 'kind', 'scope', 'updates', 'text', 'when', 'instead']
-const WHEN_FIELDS = ['tools', 'match', 'words', 'always']
-
 type Flags = Record<string, string | boolean | undefined>
 
 type Rule = { id: string; scope: string; text: string }
-
-type Item = {
-  id: string
-  text: string
-  is_memory: boolean
-  kind?: string
-  scope_ok: string[]
-  updates?: string | null
-  when?: { tools?: string[]; match?: string; words?: string[] }
-  instead?: string | null
-  category?: string
-  tag?: string
-  source: 'eval-set' | 'eval-paraphrases' | 'set'
-  rules: Rule[]
-}
-
-type Usage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cost?: number }
-
-type RawRecord = {
-  model: string
-  item: string
-  cacheKey: string
-  status: number | null
-  ok: boolean
-  routed: boolean
-  kind: string
-  latencyMs: number
-  body: unknown
-  provider: string | null
-  usage: Usage | null
-  attempts: number
-  error: string | null
-  retryAfterMs: number | null
-  startedAt: string
-  endedAt: string
-}
-
-type ModelScore = {
-  model: string
-  family: string
-  calls: number
-  routed: number
-  routedShare: number
-  providers: string[]
-  validJson: number
-  validJsonShare: number
-  precision: number
-  recall: number
-  f1: number
-  scopeAccuracy: number | null
-  updatesAccuracy: number | null
-  whenQuality: number | null
-  insteadGiven: number | null
-  medianMs: number | null
-  p90Ms: number | null
-  maxMs: number | null
-  cost: number
-  tokensInPerCall: number
-  tokensOutPerCall: number
-  qualified: boolean
-  failures: number
-  /** True when `fetch` stopped sending this model for too many failures. */
-  failed: boolean
-  failureReason: string | null
-}
 
 // ---------------------------------------------------------------- args
 
@@ -374,27 +308,6 @@ function bodyFor(model: string, item: Item): Record<string, unknown> {
   return buildClassifyRequest({ model, prompt: item.text, rules: item.rules })
 }
 
-function parseAnswer(body: unknown): Record<string, unknown> | null {
-  if (!body || typeof body !== 'object') return null
-  const choices = (body as { choices?: unknown }).choices
-  if (!Array.isArray(choices) || choices.length === 0) return null
-  const content = (choices[0] as { message?: { content?: unknown } })?.message?.content
-  if (typeof content !== 'string') return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(content)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const obj = parsed as Record<string, unknown>
-  for (const field of REQUIRED_FIELDS) if (!(field in obj)) return null
-  const when = obj.when
-  if (!when || typeof when !== 'object') return null
-  for (const field of WHEN_FIELDS) if (!(field in (when as Record<string, unknown>))) return null
-  return obj
-}
-
 function isNoEndpoints(status: number, body: unknown): boolean {
   if (status === 404) return true
   let text = ''
@@ -433,23 +346,6 @@ function usageOf(body: unknown): Usage | null {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function median(sorted: number[]): number | null {
-  if (sorted.length === 0) return null
-  const mid = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
-}
-
-function percentile(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
-  return sorted[idx]
-}
-
-function round(n: number, digits = 3): number {
-  const f = 10 ** digits
-  return Math.round(n * f) / f
 }
 
 // ---------------------------------------------------------------- raw store
@@ -887,143 +783,6 @@ async function runFetch(flags: Flags): Promise<void> {
 
 // ---------------------------------------------------------------- score stage
 
-function normalizeScope(scope: string): string {
-  return scope === 'global' ? 'user' : scope
-}
-
-function scoreModel(
-  model: string,
-  family: string,
-  items: Item[],
-  recordsByItem: Map<string, RawRecord>,
-  failureReason?: string,
-): ModelScore {
-  const records = items.map((item) => ({ item, record: recordsByItem.get(item.id) ?? null }))
-  const calls = records.filter((r) => r.record !== null).length
-
-  let routed = 0
-  let validJson = 0
-  const providers = new Set<string>()
-  const latencies: number[] = []
-  let cost = 0
-  let tokensIn = 0
-  let tokensOut = 0
-  let failureCount = 0
-
-  for (const { record } of records) {
-    if (!record) {
-      failureCount += 1
-      continue
-    }
-    if (record.routed) routed += 1
-    if (record.ok && parseAnswer(record.body)) validJson += 1
-    if (record.provider) providers.add(record.provider)
-    if (Number.isFinite(record.latencyMs)) latencies.push(record.latencyMs)
-    cost += record.usage?.cost ?? 0
-    tokensIn += record.usage?.prompt_tokens ?? 0
-    tokensOut += record.usage?.completion_tokens ?? 0
-    if (!record.ok) failureCount += 1
-  }
-
-  let tp = 0
-  let fp = 0
-  let fn = 0
-  let scopeTotal = 0
-  let scopeCorrect = 0
-  let updateTotal = 0
-  let updateCorrect = 0
-  let whenChecks = 0
-  let whenPassed = 0
-  let insteadTotal = 0
-  let insteadGiven = 0
-
-  for (const { item, record } of records) {
-    const answer = record ? parseAnswer(record.body) : null
-    const predictedMemory = answer ? answer.is_memory === true : false
-    if (item.is_memory && predictedMemory) tp += 1
-    else if (!item.is_memory && predictedMemory) fp += 1
-    else if (item.is_memory && !predictedMemory) fn += 1
-
-    if (item.is_memory) {
-      scopeTotal += 1
-      const allowed = new Set(item.scope_ok.map(normalizeScope))
-      if (answer && typeof answer.scope === 'string' && allowed.has(normalizeScope(answer.scope))) scopeCorrect += 1
-    }
-
-    if (item.updates) {
-      updateTotal += 1
-      if (answer && answer.updates === item.updates) updateCorrect += 1
-    }
-
-    if (item.when) {
-      const expectedTools = item.when.tools ?? []
-      const expectedWords = item.when.words ?? []
-      const gotTools = Array.isArray(answer?.when ? (answer.when as { tools?: unknown }).tools : null)
-        ? ((answer!.when as { tools: unknown[] }).tools as unknown[]).map((t) => String(t).toLowerCase())
-        : []
-      const gotWords = Array.isArray(answer?.when ? (answer.when as { words?: unknown }).words : null)
-        ? ((answer!.when as { words: unknown[] }).words as unknown[]).map((w) => String(w).toLowerCase())
-        : []
-      for (const tool of expectedTools) {
-        whenChecks += 1
-        if (gotTools.includes(tool.toLowerCase())) whenPassed += 1
-      }
-      for (const word of expectedWords) {
-        whenChecks += 1
-        const needle = word.toLowerCase()
-        if (gotWords.some((w) => w.includes(needle) || needle.includes(w))) whenPassed += 1
-      }
-    }
-
-    if (item.instead) {
-      insteadTotal += 1
-      if (answer && typeof answer.instead === 'string' && answer.instead.trim().length > 0) insteadGiven += 1
-    }
-  }
-
-  const precision = tp + fp > 0 ? tp / (tp + fp) : 0
-  const recall = tp + fn > 0 ? tp / (tp + fn) : 0
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0
-  const sorted = [...latencies].sort((a, b) => a - b)
-
-  // The denominator is the item set, not the records present: a missing item
-  // counts as not routed and not valid, so a partial model cannot qualify.
-  const total = items.length
-  const routedShare = total > 0 ? routed / total : 0
-  const validJsonShare = total > 0 ? validJson / total : 0
-  const p90Ms = percentile(sorted, 90)
-  const failed = failureReason !== undefined
-  const qualified = !failed && routedShare >= ROUTED_BAR && validJsonShare >= VALID_BAR && p90Ms !== null && p90Ms < P90_BAR
-
-  return {
-    model,
-    family,
-    calls,
-    routed,
-    routedShare: round(routedShare, 4),
-    providers: [...providers].sort(),
-    validJson,
-    validJsonShare: round(validJsonShare, 4),
-    precision: round(precision, 4),
-    recall: round(recall, 4),
-    f1: round(f1, 4),
-    scopeAccuracy: scopeTotal > 0 ? round(scopeCorrect / scopeTotal, 4) : null,
-    updatesAccuracy: updateTotal > 0 ? round(updateCorrect / updateTotal, 4) : null,
-    whenQuality: whenChecks > 0 ? round(whenPassed / whenChecks, 4) : null,
-    insteadGiven: insteadTotal > 0 ? round(insteadGiven / insteadTotal, 4) : null,
-    medianMs: median(sorted),
-    p90Ms,
-    maxMs: sorted.length > 0 ? sorted[sorted.length - 1] : null,
-    cost: round(cost, 6),
-    tokensInPerCall: calls > 0 ? round(tokensIn / calls, 1) : 0,
-    tokensOutPerCall: calls > 0 ? round(tokensOut / calls, 1) : 0,
-    qualified,
-    failures: failureCount,
-    failed,
-    failureReason: failureReason ?? null,
-  }
-}
-
 async function readAllScores(
   rawRoot: string,
   models: string[],
@@ -1193,7 +952,7 @@ async function runScore(flags: Flags): Promise<void> {
   await fs.writeFile(p.scores, JSON.stringify(output, null, 2), 'utf8')
 
   console.log('score: run', run, 'items', items.length)
-  console.log('model\tcalls\trouted\tvalid\tprec\trecall\tf1\tscope\twhen\tmed\tp90\tcost\tqualified')
+  console.log('model\tcalls\trouted\tvalid\tprec\trecall\tf1\tscope\tfa/100\tmissed\twhen\tmed\tp90\tworst\tcost\tqualified')
   for (const s of scores) {
     console.log(
       [
@@ -1205,9 +964,12 @@ async function runScore(flags: Flags): Promise<void> {
         s.recall,
         s.f1,
         s.scopeAccuracy ?? '-',
+        s.falseOffersPer100 ?? '-',
+        s.missedRules,
         s.whenQuality ?? '-',
         s.medianMs ?? '-',
         s.p90Ms ?? '-',
+        s.maxMs ?? '-',
         `$${s.cost}`,
         s.failed ? 'failed' : s.qualified ? 'yes' : 'no',
       ].join('\t'),
@@ -1310,6 +1072,8 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
         <td>${pct(s.validJsonShare)}</td>
         <td>${s.f1}</td>
         <td>${pct(s.scopeAccuracy)}</td>
+        <td>${s.falseOffersPer100 ?? '-'}</td>
+        <td>${s.missedRules}</td>
         <td>${s.medianMs ?? '-'} / ${s.p90Ms ?? '-'} / ${s.maxMs ?? '-'}</td>
         <td>${money(c.byTokens ?? c.measured)}</td>
         <td>${money(m.byTokens ?? m.measured)}</td>
@@ -1328,9 +1092,10 @@ function reportHtml(scoresDoc: Record<string, unknown>, prices: PriceMap): strin
           <tr><th>Valid JSON</th><td>${s.validJson} (${pct(s.validJsonShare)})</td><th>Failures</th><td>${s.failures}</td></tr>
           <tr><th>Precision</th><td>${s.precision}</td><th>Recall</th><td>${s.recall}</td></tr>
           <tr><th>F1</th><td>${s.f1}</td><th>Scope accuracy</th><td>${pct(s.scopeAccuracy)}</td></tr>
+          <tr><th>False offers / 100</th><td>${s.falseOffersPer100 ?? '-'}</td><th>Missed rules</th><td>${s.missedRules}</td></tr>
           <tr><th>Updates/clash</th><td>${pct(s.updatesAccuracy)}</td><th>When quality</th><td>${pct(s.whenQuality)}</td></tr>
           <tr><th>Instead given</th><td>${pct(s.insteadGiven)}</td><th>Providers</th><td>${escapeHtml(s.providers.join(', ') || '-')}</td></tr>
-          <tr><th>Latency median/p90/max</th><td>${s.medianMs ?? '-'} / ${s.p90Ms ?? '-'} / ${s.maxMs ?? '-'} ms</td><th>Cost</th><td>${money(s.cost)}</td></tr>
+          <tr><th>Latency median/p90/worst</th><td>${s.medianMs ?? '-'} / ${s.p90Ms ?? '-'} / ${s.maxMs ?? '-'} ms</td><th>Cost</th><td>${money(s.cost)}</td></tr>
           <tr><th>Tokens in/out per call</th><td>${s.tokensInPerCall} / ${s.tokensOutPerCall}</td><th>Per 1000 calls</th><td>${money(c.byTokens)} by tokens, ${money(c.measured)} measured</td></tr>
         </table>
       </details>`
@@ -1433,7 +1198,7 @@ ${missedSection}
 
 <h2>Ranked models</h2>
 <div class="wrap"><table>
-  <tr><th>#</th><th>Model</th><th>Qualified</th><th>Routed</th><th>Valid JSON</th><th>F1</th><th>Scope</th><th>Median / p90 / max ms</th><th>Per 1000 calls</th><th>Per month</th><th>Once (103 notes)</th></tr>
+  <tr><th>#</th><th>Model</th><th>Qualified</th><th>Routed</th><th>Valid JSON</th><th>F1</th><th>Scope</th><th>False offers / 100</th><th>Missed rules</th><th>Median / p90 / worst ms</th><th>Per 1000 calls</th><th>Per month</th><th>Once (103 notes)</th></tr>
   ${rows}
 </table></div>
 <div class="note">Per month = 1,360 typed messages × ${pct(prefilterShare)} passing the pre-filter (upper bound). "Per 1000 calls" uses saved prices × measured tokens, falling back to measured usage cost. Synthetic data only.</div>
@@ -1521,7 +1286,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error) => {
-  console.error(maskKeys(String((error as Error)?.message ?? error)))
-  process.exitCode = 1
-})
+/** Run only when invoked as a script, so a test can import the scoring function. */
+const invokedDirectly =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error(maskKeys(String((error as Error)?.message ?? error)))
+    process.exitCode = 1
+  })
+}

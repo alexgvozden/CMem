@@ -280,7 +280,7 @@ type BodyInput = {
 }
 
 /** The one place a body is built: fixed privacy settings, then each model's settings. */
-function buildBody({ model, models, system, user, name, schema, maxTokens }: BodyInput): Record<string, unknown> {
+export function buildBody({ model, models, system, user, name, schema, maxTokens }: BodyInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
     messages: [

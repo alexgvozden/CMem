@@ -641,7 +641,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
 
 - Files: `plugins/cmem/scripts/replay.ts`, `plugins/cmem/scripts/model-compare.ts`, their tests with synthetic fixtures only
 - The builder never reads `data/`; the main thread runs the experiments over the 6.2a sets and records only counts.
-- Status: todo
+- Status: done 2026-12-06
 
 ### 6.3 README and install
 

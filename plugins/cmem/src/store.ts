@@ -1,7 +1,7 @@
 import type { Offer, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhen } from '../types'
 
-import { maskKeys } from './key'
-import { offersPath, projectRulesPath, userRulesPath } from './paths'
+import { maskKeys } from './key.ts'
+import { offersPath, projectRulesPath, userRulesPath } from './paths.ts'
 
 /**
  * The file system the store writes through. `rename` is required so every write

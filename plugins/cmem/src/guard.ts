@@ -4,8 +4,8 @@
  * wires it to the store, and its tests need no fakes.
  */
 
-import { hasToolCondition, matchTool } from './match'
-import type { MatchOptions, ToolCall } from './match'
+import { hasToolCondition, matchTool } from './match.ts'
+import type { MatchOptions, ToolCall } from './match.ts'
 import type { Rule } from '../types'
 
 /** A hard rule that refuses the call, with the text the model receives. */
