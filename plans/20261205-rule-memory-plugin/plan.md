@@ -631,6 +631,18 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
 - Size: M
 - Status: todo
 
+#### 6.2a The two sets in `data/` (Q16)
+
+- Files: `ideas/CMEM-IDEA-001-memory-that-listens-and-applies-rules/data/paraphrased-100.json` and `replay-cases.json` (gitignored, never committed)
+- Built on Claude (Opus medium): personal data. 100 paraphrased messages in the `eval-paraphrases.json` format, about half rules; about 7 replay cases (rule, project, action, expected result). No names or copied sentences.
+- Status: todo
+
+#### 6.2b `replay.ts` and the two experiments
+
+- Files: `plugins/cmem/scripts/replay.ts`, `plugins/cmem/scripts/model-compare.ts`, their tests with synthetic fixtures only
+- The builder never reads `data/`; the main thread runs the experiments over the 6.2a sets and records only counts.
+- Status: todo
+
 ### 6.3 README and install
 
 - Files: `README.md`
@@ -771,6 +783,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q15.** Batch 0's bar of at most 2 reference or user rules (step 5.1) assumes those notes record facts, but on real data such notes often state instructions in their own words ("use X", "write a script first"); in batch 0, 5 of the 9 did, and 2 more were facts the classifier turned into rules. Meeting the bar would drop real rules (found at the 5.1 landing). Default: A.
   - A. Keep the offers as built: each waits for the user's Save, nothing is saved on its own, and the user dismisses the fact-derived ones in the pane (the default taken overnight)
   - B. Drop reference and user notes from the review unless their description is a direct instruction, as a `fix` step
+- **Q16.** Step 6.2 runs over "the 100 paraphrased messages" and "the about 7 failed-rule cases kept in `data/`", but neither set was in `data/` when the step started (found 2026-12-06). Default: A.
+  - A. Build both sets locally on Claude from the user's own chats, paraphrased, in the gitignored `data/` folder (step 6.2a), then run the experiments over them (step 6.2b); third-party builders never read `data/` (the default taken overnight)
+  - B. The user supplies the sets; 6.2b waits for them
 
 ## Later
 
@@ -781,6 +796,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - Shared team rules committed to a repo.
 - Writing accepted rules back into CLAUDE.md or `.claude/rules/`.
 - A public marketplace listing.
+- A review lock across two Claude sessions running at once (the Phase 5 review; one session is single-flight from step 5-fix2).
 
 ## Where the run stands
 
