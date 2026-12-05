@@ -166,17 +166,125 @@ function sameSetting(a: unknown, b: unknown): boolean {
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
 export function buildClassifyRequest({ model, prompt, rules, models, system }: ClassifyRequestInput): Record<string, unknown> {
+  return buildBody({
+    model,
+    models,
+    system: system === 'review' ? reviewSystemPrompt(rules) : classifySystemPrompt(rules),
+    user: prompt.slice(0, PROMPT_MAX_CHARS),
+    name: 'memory',
+    schema: CLASSIFY_SCHEMA,
+    maxTokens: MAX_TOKENS,
+  })
+}
+
+/** Bump when the clash prompt changes; the clash stage caches on it. */
+export const CLASH_PROMPT_VERSION = 'c1'
+
+/** The longest note text sent in a clash check, in characters. */
+export const CLASH_NOTE_MAX_CHARS = 1200
+
+/** The longest clash request, in characters of notes. */
+export const CLASH_PROMPT_MAX_CHARS = 24000
+
+/** The clash answer's token budget. */
+export const CLASH_MAX_TOKENS = 800
+
+/** The clash answer: each note that contradicts a saved rule or another note. */
+export const CLASH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['clashes'],
+  properties: {
+    clashes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['note', 'rule', 'other_note', 'reason'],
+        properties: {
+          note: { type: 'string' },
+          rule: { type: ['string', 'null'] },
+          other_note: { type: ['string', 'null'] },
+          reason: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const
+
+/** One note in a clash check, with the short id the model answers with. */
+export type ClashNote = { id: string; text: string }
+
+/** What `buildClashRequest` takes. */
+export type ClashRequestInput = {
+  model: string
+  models?: readonly string[]
+  /** The project's notes and the user-scope notes, each with a short id. */
+  notes: readonly ClashNote[]
+  /** The active rules in scope. */
+  rules: readonly RuleInScope[]
+}
+
+/** The system prompt for the clash check (step 5.3). */
+export function clashSystemPrompt(): string {
+  return [
+    'You compare auto-memory notes that a coding agent saved with the rules it follows. Find each note that contradicts a saved rule or another note: following one would break the other. Notes that agree, repeat each other or are about different things are not clashes.',
+    '',
+    'For each clash give note: the note\'s id; rule: the saved rule\'s id, or null; other_note: the other note\'s id, or null. Exactly one of rule and other_note is set. reason: one short sentence. List each pair once. Use only ids that appear below. When nothing clashes, clashes is [].',
+    '',
+    'Reply with JSON only.',
+  ].join('\n')
+}
+
+/** The user message for a clash check: the rules, then the notes. */
+export function clashUserMessage(notes: readonly ClashNote[], rules: readonly RuleInScope[]): string {
+  const parts = ['Saved rules:', formatRules(rules), '', 'Notes:']
+  let used = 0
+  for (const note of notes) {
+    const text = note.text.slice(0, CLASH_NOTE_MAX_CHARS)
+    if (used + text.length > CLASH_PROMPT_MAX_CHARS) break
+    used += text.length
+    parts.push(`[${note.id}]`, text, '')
+  }
+  return parts.join('\n')
+}
+
+/** Builds the clash check's body, with the same privacy settings as every call. */
+export function buildClashRequest({ model, models, notes, rules }: ClashRequestInput): Record<string, unknown> {
+  return buildBody({
+    model,
+    models,
+    system: clashSystemPrompt(),
+    user: clashUserMessage(notes, rules),
+    name: 'clashes',
+    schema: CLASH_SCHEMA,
+    maxTokens: CLASH_MAX_TOKENS,
+  })
+}
+
+type BodyInput = {
+  model: string
+  models?: readonly string[]
+  system: string
+  user: string
+  name: string
+  schema: unknown
+  maxTokens: number
+}
+
+/** The one place a body is built: fixed privacy settings, then each model's settings. */
+function buildBody({ model, models, system, user, name, schema, maxTokens }: BodyInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
     messages: [
-      { role: 'system', content: system === 'review' ? reviewSystemPrompt(rules) : classifySystemPrompt(rules) },
-      { role: 'user', content: prompt.slice(0, PROMPT_MAX_CHARS) },
+      { role: 'system', content: system },
+      { role: 'user', content: user },
     ],
     response_format: {
       type: 'json_schema',
-      json_schema: { name: 'memory', strict: true, schema: CLASSIFY_SCHEMA },
+      json_schema: { name, strict: true, schema },
     },
-    max_tokens: MAX_TOKENS,
+    max_tokens: maxTokens,
     temperature: 0,
     usage: { include: true },
     provider: { data_collection: 'deny', zdr: true, require_parameters: true },

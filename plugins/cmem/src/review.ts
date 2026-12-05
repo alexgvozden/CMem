@@ -12,12 +12,14 @@ import { OPENROUTER_URL, isClassifyAnswer } from './classify'
 import { draftFor, isRuleRepeated, offerKind } from './capture'
 import { maskKeys } from './key'
 import { MODELS_CONFIG } from './models'
-import { REVIEW_PROMPT_VERSION, buildClassifyRequest } from './or-request'
+import { CLASH_PROMPT_VERSION, REVIEW_PROMPT_VERSION, buildClashRequest, buildClassifyRequest } from './or-request'
+import type { ClashNote } from './or-request'
 import { join, projectKey, toPosix } from './paths'
-import type { FileSystem, Store } from './store'
+import type { AddOfferInput, FileSystem, Store } from './store'
 import type { Rule } from '../types'
 
-export const STAGES = ['scan', 'fetch', 'classify', 'offers'] as const
+/** `clash` (step 5.3) runs after `offers`, once per project rather than per note. */
+export const STAGES = ['scan', 'fetch', 'classify', 'offers', 'clash'] as const
 export type Stage = (typeof STAGES)[number]
 export type ItemStatus = 'pending' | 'done' | 'skipped' | 'failed'
 
@@ -106,6 +108,13 @@ export type ReviewEvent = {
   stopped?: string
 }
 
+/** A clash offer the clash check made: ids only, never a note's text. */
+export type NoteClashEvent = {
+  type: 'note_clash'
+  offerId: string
+  ruleId?: string
+}
+
 export type ReviewDeps = {
   fs: ReviewFs
   /** `<home>/.claude/projects`: read only. */
@@ -123,6 +132,8 @@ export type ReviewDeps = {
   sleep: (ms: number) => Promise<unknown>
   random?: () => number
   log: (event: ReviewEvent) => void | Promise<void>
+  /** The `clash` stage's `note_clash` events. */
+  logClash?: (event: NoteClashEvent) => void | Promise<void>
 }
 
 export type TypeCounts = { notes: number; rules: number; complete: number }
@@ -169,6 +180,14 @@ export function rawPath(root: string, item: Pick<ManifestItem, 'dir' | 'file'>):
 export function cachePath(root: string, key: string): string {
   return join(reviewDir(root), 'cache', `${key}.json`)
 }
+/** The clash stage's per-project record: the key it last asked under and how that went. */
+export function clashStatePath(root: string): string {
+  return join(reviewDir(root), 'clash.json')
+}
+/** Every clash offer ever made, by offer id, so none is made twice. */
+export function clashesPath(root: string): string {
+  return join(reviewDir(root), 'clashes.json')
+}
 /** The first-run offer's answer: `{"declined": "<ISO time>"}` once the person says Not now. */
 export function firstRunPath(root: string): string {
   return join(reviewDir(root), 'first-run.json')
@@ -196,6 +215,70 @@ export async function writeFirstRunDecline(
   iso: string,
 ): Promise<void> {
   await fs.write(firstRunPath(root), JSON.stringify({ declined: iso }) + '\n')
+}
+
+// Clash offers, made once ------------------------------------------------------
+
+/** One clash offer the plugin made, in `review/clashes.json`. */
+export type ClashRecord = {
+  /** A migrated rule that differs from its note, a note against a rule, or two notes. */
+  kind: 'differs' | 'rule' | 'note'
+  key: string
+  rule?: string
+  /** The other note of two that clash: its path and its first 200 characters. */
+  other?: { path: string; text: string }
+  created: string
+}
+
+/** The offer id for a clash key: the same clash always has the same id. */
+export function clashOfferId(key: string): string {
+  return `o-clash-${sha256Hex(key).slice(0, 12)}`
+}
+
+/** Every clash offer made so far; a missing or bad file is none. */
+export async function readClashes(
+  fs: Pick<FileSystem, 'read' | 'exists'>,
+  root: string,
+): Promise<Record<string, ClashRecord>> {
+  try {
+    const path = clashesPath(root)
+    if (!(await fs.exists(path))) return {}
+    const parsed = JSON.parse(await fs.read(path)) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, ClashRecord>) : {}
+  } catch {
+    return {}
+  }
+}
+
+let clashChain: Promise<unknown> = Promise.resolve()
+
+/**
+ * Adds a clash offer unless one with the same key was ever made, then records
+ * it. One at a time in this process, so two renders never add it twice.
+ * Answers the new offer's id, or undefined when it was made before.
+ */
+export function addClashOnce(
+  fs: FileSystem,
+  root: string,
+  store: Pick<Store, 'addOffer'>,
+  record: Omit<ClashRecord, 'created'>,
+  offer: Omit<AddOfferInput, 'id' | 'kind'>,
+  iso: string,
+): Promise<string | undefined> {
+  const run = clashChain.then(async () => {
+    const id = clashOfferId(record.key)
+    const made = await readClashes(fs, root)
+    if (made[id] !== undefined) return undefined
+    await store.addOffer({ ...offer, kind: 'clash', id })
+    made[id] = { ...record, created: iso }
+    const path = clashesPath(root)
+    const tmp = `${path}.tmp-${Date.now()}`
+    await fs.write(tmp, JSON.stringify(made, null, 2) + '\n')
+    await fs.rename(tmp, path)
+    return id
+  })
+  clashChain = run.catch(() => {})
+  return run
 }
 
 // SHA-256, pure TS ----------------------------------------------------------
@@ -459,6 +542,41 @@ const PREVIOUS: Record<Stage, Stage | undefined> = {
   fetch: 'scan',
   classify: 'fetch',
   offers: 'classify',
+  clash: 'offers',
+}
+
+/** The clash answer: each note that contradicts a saved rule or another note. */
+export type ClashAnswer = {
+  clashes: { note: string; rule: string | null; other_note: string | null; reason: string }[]
+}
+
+export function isClashAnswer(value: unknown): value is ClashAnswer {
+  const list = (value as { clashes?: unknown } | null)?.clashes
+  return (
+    Array.isArray(list) &&
+    list.every(
+      (c) =>
+        c !== null &&
+        typeof c === 'object' &&
+        typeof c.note === 'string' &&
+        (c.rule === null || typeof c.rule === 'string') &&
+        (c.other_note === null || typeof c.other_note === 'string') &&
+        typeof c.reason === 'string',
+    )
+  )
+}
+
+/** One project's entry in `review/clash.json`. */
+type ClashGroupState = { key: string; status: ItemStatus; attempts: number; lastError: string | null; updated: string }
+
+/** The clash cache key: models, clash prompt version, the note hashes and the rule texts. */
+export function clashKeyFor(noteHashes: readonly string[], rules: readonly Pick<Rule, 'id' | 'text'>[]): string {
+  const notes = [...noteHashes].sort().join(',')
+  const texts = rules
+    .map((rule) => `${rule.id}=${rule.text}`)
+    .sort()
+    .join('\n')
+  return sha256Hex(`${reviewModels().join(',')}\n${CLASH_PROMPT_VERSION}\n${notes}\n${texts}`)
 }
 
 const FATAL_STATUS = new Set([401, 402, 403])
@@ -604,7 +722,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
   // The other stages: select, then batches -----------------------------------
   const previous = PREVIOUS[stage]
   const eligible = (item: ManifestItem): boolean => {
-    if (!wanted(item)) return false
+    // The clash stage selects projects, not notes; see `runClash` below.
+    if (stage === 'clash' || !wanted(item)) return false
     if (flags.onlyFailed) return item.stage === stage && item.status === 'failed'
     if (item.stage === previous && item.status === 'done') return true
     if (item.stage === stage && item.status === 'pending') return true
@@ -619,7 +738,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
   let selected = [...byKey.values()].filter(eligible).sort((a, b) => (a.key < b.key ? -1 : 1))
   if (flags.limit !== undefined) selected = selected.slice(0, flags.limit)
   summary.selected = selected.length
-  if (flags.dryRun || selected.length === 0) return summary
+  if (stage !== 'clash' && (flags.dryRun || selected.length === 0)) return summary
 
   if (stage === 'classify' && (!deps.key || !deps.fetch)) {
     summary.stopped = 'no OpenRouter key is set'
@@ -658,7 +777,10 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
   }
 
   /** One call, raced against the 10 s timeout. */
-  const callOnce = async (body: string): Promise<CallResult & { retry?: boolean; retryAfterMs?: number }> => {
+  const callOnce = async (
+    body: string,
+    valid: (answer: unknown) => boolean,
+  ): Promise<CallResult & { retry?: boolean; retryAfterMs?: number }> => {
     const fetch = deps.fetch as ReviewFetch
     const call = (async () => {
       const res = await fetch(OPENROUTER_URL, {
@@ -713,17 +835,21 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     } catch {
       return { error: 'bad_json' }
     }
-    if (!isClassifyAnswer(answer)) return { error: 'bad_json' }
+    if (!valid(answer)) return { error: 'bad_json' }
     const model = typeof envelope.model === 'string' && envelope.model ? envelope.model : reviewModels()[0]
-    return { answer, model }
+    // A clash answer is carried in the same slot; its caller checks it again.
+    return { answer: answer as ClassifyAnswer, model }
   }
 
   /** A call with up to 3 retries on a timeout, 429 or 5xx, backing off with jitter. */
-  const callWithRetry = async (body: string): Promise<CallResult> => {
+  const callWithRetry = async (
+    body: string,
+    valid: (answer: unknown) => boolean = isClassifyAnswer,
+  ): Promise<CallResult> => {
     for (let attempt = 0; ; attempt++) {
       if (summary.cost >= COST_CAP_USD) return { error: 'cost_cap', fatal: `the cost cap of $${COST_CAP_USD.toFixed(2)} was reached` }
       summary.calls++
-      const result = await callOnce(body)
+      const result = await callOnce(body, valid)
       if ('answer' in result || !result.retry || attempt >= MAX_RETRIES) return result
       const backoff = Math.min(30_000, 1000 * 2 ** attempt) + Math.floor(random() * 500)
       await deps.sleep(Math.min(60_000, Math.max(backoff, result.retryAfterMs ?? 0)))
@@ -816,6 +942,225 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     return { status: 'done', patch: { offerId: offer.id, result: kind } }
   }
 
+  if (stage === 'clash') return runClash()
+
+  /**
+   * The clash stage (step 5.3): per project, one call asks which of its notes,
+   * and of the notes about the user, contradict an active rule in scope or
+   * each other. A project is asked again only when its key (models, prompt
+   * version, note hashes, rule texts) changed, or with `--reprocess`.
+   */
+  async function runClash(): Promise<ReviewSummary> {
+    type ClashCache = { answer: ClashAnswer; model: string; cacheKey: string; created: string }
+    type Unit = { group: string; own: ManifestItem[]; notes: ManifestItem[]; rules: Rule[]; key: string }
+
+    const fetched = [...byKey.values()].filter((item) => item.hash !== undefined).sort((a, b) => (a.key < b.key ? -1 : 1))
+    const answers = new Map<string, ClassifyAnswer>()
+    for (const item of fetched) {
+      const entry = item.cacheKey ? await readCache(item.cacheKey) : undefined
+      if (entry) answers.set(item.key, entry.answer)
+    }
+    const aboutUser = fetched.filter((item) => {
+      const answer = answers.get(item.key)
+      return answer !== undefined && answer.is_memory && answer.scope === 'user'
+    })
+    const groups = new Map<string, ManifestItem[]>()
+    for (const item of fetched) {
+      const group = item.project ?? `dir:${item.dir}`
+      groups.set(group, [...(groups.get(group) ?? []), item])
+    }
+
+    let state: Record<string, ClashGroupState> = {}
+    try {
+      if (await fs.exists(clashStatePath(root))) state = JSON.parse(await fs.read(clashStatePath(root))) ?? {}
+    } catch {
+      state = {}
+    }
+
+    const units: Unit[] = []
+    for (const group of [...groups.keys()].sort()) {
+      const own = groups.get(group) ?? []
+      if (!own.some(wanted)) continue
+      const notes = [...own, ...aboutUser.filter((item) => !own.includes(item))]
+      const rules = await rulesFor(own[0]?.project)
+      units.push({ group, own, notes, rules, key: clashKeyFor(notes.map((n) => `${n.key}#${n.hash}`), rules) })
+    }
+    let chosen = units.filter((unit) => {
+      const s = state[unit.group]
+      if (flags.onlyFailed) return s?.status === 'failed'
+      if (flags.reprocess || s === undefined || s.key !== unit.key || s.status === 'pending') return true
+      return s.status === 'failed' && s.attempts < MAX_ATTEMPTS
+    })
+    // Batch 0 is the first 3 projects with notes: `--limit` counts projects here.
+    if (flags.limit !== undefined) chosen = chosen.slice(0, flags.limit)
+    summary.selected = chosen.length
+    summary.projects = chosen.length
+    summary.notes = chosen.reduce((n, unit) => n + unit.own.length, 0)
+    if (flags.dryRun || chosen.length === 0) return summary
+    if (!deps.key || !deps.fetch) {
+      summary.stopped = 'no OpenRouter key is set'
+      return summary
+    }
+    if (!deps.store) {
+      summary.stopped = 'no store'
+      return summary
+    }
+    const store = deps.store
+
+    const readClashCache = async (key: string): Promise<ClashCache | undefined> => {
+      try {
+        const path = cachePath(root, `clash-${key}`)
+        if (!(await fs.exists(path))) return undefined
+        const entry = JSON.parse(await fs.read(path)) as ClashCache
+        return entry && entry.cacheKey === key && isClashAnswer(entry.answer) ? entry : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    const processUnit = async (unit: Unit): Promise<Outcome> => {
+      const ids = unit.notes.map((_, i) => `n${i + 1}`)
+      const texts: string[] = []
+      for (const note of unit.notes) {
+        const text = await fs.read(rawPath(root, note))
+        if (sha256Hex(text) !== note.hash) return { status: 'failed', error: 'raw_changed' }
+        texts.push(text)
+      }
+      let entry = flags.reprocess ? undefined : await readClashCache(unit.key)
+      if (entry) summary.cached++
+      else {
+        const [primary, fallback] = reviewModels()
+        const notes: ClashNote[] = ids.map((id, i) => ({ id, text: texts[i] ?? '' }))
+        const body = buildClashRequest({
+          model: primary,
+          models: [primary, fallback],
+          notes,
+          rules: unit.rules.map((rule) => ({ id: rule.id, scope: rule.scope, text: rule.text })),
+        })
+        const result = await callWithRetry(JSON.stringify(body), isClashAnswer)
+        if ('error' in result) return { status: 'failed', error: result.error, ...(result.fatal ? { fatal: result.fatal } : {}) }
+        entry = { answer: result.answer as unknown as ClashAnswer, model: result.model, cacheKey: unit.key, created: iso() }
+        await writeDirect(cachePath(root, `clash-${unit.key}`), JSON.stringify(entry))
+      }
+
+      let made = 0
+      for (const clash of entry.answer.clashes) {
+        const i = ids.indexOf(clash.note)
+        const note = unit.notes[i]
+        if (!note) continue
+        const rule = clash.rule === null ? undefined : unit.rules.find((r) => r.id === clash.rule)
+        const j = clash.other_note === null ? -1 : ids.indexOf(clash.other_note)
+        const other = j >= 0 && j !== i ? unit.notes[j] : undefined
+        if (!rule && !other) continue
+        // A migrated rule against its own note is the differs check's, in note-check.ts.
+        if (rule && rule.sourceRef === note.path) continue
+        const answer = answers.get(note.key)
+        const draft =
+          answer && answer.is_memory && answer.text.trim() !== ''
+            ? draftFor(answer, note.project)
+            : {
+                text: excerptOf(texts[i] ?? ''),
+                scope: note.project === undefined ? ('user' as const) : ('project' as const),
+                ...(note.project === undefined ? {} : { project: note.project }),
+              }
+        let record: Omit<ClashRecord, 'created'>
+        let updates: string | null
+        if (rule) {
+          updates = rule.id
+          record = { kind: 'rule', key: `rule|${rule.id}|${rule.text}|${note.path}#${note.hash}`, rule: rule.id }
+        } else {
+          const two = other as ManifestItem
+          const pair = [`${note.path}#${note.hash}`, `${two.path}#${two.hash}`].sort()
+          updates = unit.rules.find((r) => r.sourceRef === two.path)?.id ?? null
+          record = {
+            kind: 'note',
+            key: `note|${pair.join('|')}`,
+            ...(updates === null ? {} : { rule: updates }),
+            other: { path: two.path, text: maskKeys(excerptOf(texts[j] ?? '')) },
+          }
+        }
+        const offerId = await addClashOnce(
+          fs,
+          root,
+          store,
+          record,
+          {
+            draft,
+            updates,
+            note: note.path,
+            excerpt: excerptOf(texts[i] ?? ''),
+            model: entry.model,
+            ...(note.project === undefined ? {} : { project: note.project }),
+          },
+          iso(),
+        )
+        if (offerId === undefined) continue
+        made++
+        if (summary.samples.length < 5) summary.samples.push(maskKeys(draft.text).slice(0, 160))
+        await deps.logClash?.({ type: 'note_clash', offerId, ...(updates === null ? {} : { ruleId: updates }) })
+      }
+      summary.byKind.clash = (summary.byKind.clash ?? 0) + made
+      return made > 0 ? { status: 'done' } : { status: 'skipped' }
+    }
+
+    let stopped: string | undefined
+    for (let start = 0; start < chosen.length && stopped === undefined; start += flags.batchSize) {
+      const batch = chosen.slice(start, start + flags.batchSize)
+      const counts = { done: 0, skipped: 0, failed: 0 }
+      const batchErrors: Record<string, number> = {}
+      await pool(
+        batch,
+        flags.concurrency,
+        async (unit) => {
+          let outcome: Outcome
+          try {
+            outcome = await processUnit(unit)
+          } catch {
+            outcome = { status: 'failed', error: 'io_error' }
+          }
+          const prior = state[unit.group]
+          const attempts = prior !== undefined && prior.key === unit.key ? prior.attempts + 1 : 1
+          state[unit.group] = {
+            key: unit.key,
+            status: outcome.status,
+            attempts,
+            lastError: outcome.status === 'failed' ? maskKeys(outcome.error) : null,
+            updated: iso(),
+          }
+          if (outcome.status === 'failed') {
+            batchErrors[outcome.error] = (batchErrors[outcome.error] ?? 0) + 1
+            if (outcome.fatal && stopped === undefined) stopped = outcome.fatal
+          }
+          counts[outcome.status]++
+        },
+        () => stopped !== undefined,
+      )
+      summary.batches++
+      summary.done += counts.done
+      summary.skipped += counts.skipped
+      summary.failed += counts.failed
+      for (const [k, v] of Object.entries(batchErrors)) summary.errors[k] = (summary.errors[k] ?? 0) + v
+      const handled = counts.done + counts.skipped + counts.failed
+      if (stopped === undefined && handled > 0 && counts.failed / handled > FAILURE_BUDGET) {
+        stopped = `batch ${summary.batches} failed ${counts.failed} of ${handled}, over the 10% budget`
+      }
+      const minutes = Math.max((deps.now() - started) / 60_000, 1e-9)
+      summary.ratePerMin = Math.round(((summary.done + summary.skipped + summary.failed) / minutes) * 10) / 10
+      await writeAtomic(clashStatePath(root), JSON.stringify(state, null, 2) + '\n')
+      await appendProgress({
+        stage,
+        batch: summary.batches,
+        ...counts,
+        left: chosen.length - start - batch.length,
+        errors: batchErrors,
+        ...(stopped === undefined ? {} : { stopped }),
+      })
+      await deps.log({ type: 'review_batch', stage, batch: summary.batches, ...counts, ...(stopped === undefined ? {} : { stopped }) })
+    }
+    if (stopped !== undefined) summary.stopped = stopped
+    return summary
+  }
+
   const process = stage === 'fetch' ? processFetch : stage === 'classify' ? processClassify : processOffers
   // The store's writes stay one at a time.
   const concurrency = stage === 'offers' ? 1 : flags.concurrency
@@ -899,7 +1244,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
 export function formatReviewSummary(summary: ReviewSummary): string {
   const lines: string[] = []
   const what = summary.dryRun ? 'would process' : 'processed'
-  lines.push(`CMem review ${summary.stage}: ${what} ${summary.selected} notes.`)
+  lines.push(`CMem review ${summary.stage}: ${what} ${summary.selected} ${summary.stage === 'clash' ? 'projects' : 'notes'}.`)
   if (!summary.dryRun) {
     lines.push(`Done ${summary.done}, skipped ${summary.skipped}, failed ${summary.failed}, in ${summary.batches} batches.`)
   }

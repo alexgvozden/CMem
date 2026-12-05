@@ -666,7 +666,7 @@ test('4: an error older than the last classifier answer no longer shows', async 
   expect(before.status.classifier).toBe('error')
 })
 
-test('6: Keep both on a note clash changes nothing until Phase 5', async () => {
+test('6: Keep both on a note clash removes the offer and keeps the rule', async () => {
   const files = new Map<string, string>()
   files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-ci' })]))
   files.set(
@@ -680,8 +680,8 @@ test('6: Keep both on a note clash changes nothing until Phase 5', async () => {
   await paneHandlers(engine, { store, log: log.log }).onKeepBoth('o-note')
 
   expect(readJson<Rule[]>(files, userRulesPath(ROOT)).map(item => item.id)).toEqual(['r-ci'])
-  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(1)
-  expect(log.events).toHaveLength(0)
+  expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
+  expect(log.events).toEqual([{ type: 'offer_dismissed', offerId: 'o-note' }])
 })
 
 test('8: an empty Edit is refused with a toast and writes nothing', async () => {

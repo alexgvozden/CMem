@@ -24,7 +24,7 @@ import {
   resolveProjectDir,
   runReview,
 } from '../src/review'
-import type { ReviewDeps, ReviewEvent, ReviewFs } from '../src/review'
+import type { NoteClashEvent, ReviewDeps, ReviewEvent, ReviewFs } from '../src/review'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
 import type { CMemStatus, Rule } from '../types'
@@ -204,6 +204,7 @@ async function reviewDepsFor(
     now: () => Date.now(),
     sleep: ms => $.clock.sleep(ms),
     log: event => appendEvent($, root, event).catch(() => {}),
+    logClash: event => appendEvent($, root, event).catch(() => {}),
   }
 }
 
@@ -230,7 +231,11 @@ let eventWrites = 0
  * into place. Appends are serialised in this process; locking across sessions
  * is deferred.
  */
-function appendEvent($: EngineInterface, root: string, event: CaptureEvent | PaneEvent | ReviewEvent): Promise<void> {
+function appendEvent(
+  $: EngineInterface,
+  root: string,
+  event: CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent,
+): Promise<void> {
   const write = async (): Promise<void> => {
     const fs = fsOf($)
     const path = `${root}/events.jsonl`
@@ -417,6 +422,8 @@ export const register: Register = on => {
       ...(lastClassifyOk === undefined ? {} : { lastClassifyOk }),
       now: new Date(await $.clock.now()),
       ...(await readPaneState($)),
+      // Migrated or differs: notes are only read; a differs gets one clash offer.
+      notes: { fs, root, store, now: () => new Date(), log: event => appendEvent($, root, event).catch(() => {}) },
     })
     const handlers = paneHandlers($, {
       store,
@@ -469,7 +476,7 @@ export const register: Register = on => {
     })
     await $.command.register({
       name: 'cmem-review',
-      description: 'Review auto-memory notes in stages: scan, fetch, classify, offers',
+      description: 'Review auto-memory notes in stages: scan, fetch, classify, offers, clash',
     })
 
     // Step 5.2: the first-run offer. A dry scan counts the notes when no review
@@ -497,6 +504,22 @@ export const register: Register = on => {
     } catch {
       // The offer is optional; a session start must never fail for it.
     }
+
+    // Step 5.3: the clash stage again, in the background. Its cache key covers
+    // the note hashes and the rule texts, so only a change makes a call.
+    void (async () => {
+      homePath ??= await resolveHome($)
+      const root = cmemRoot()
+      const home = homePath
+      if (!home || !root) return
+      const manifest = await readManifest(fsOf($), root)
+      // Nothing to compare until the review has reached its offers.
+      if (!manifest.some(item => item.stage === 'offers')) return
+      const apiKey = await reviewKey($)
+      if (apiKey === undefined) return
+      const summary = await runReview('clash', DEFAULT_FLAGS, await reviewDepsFor($, home, root, apiKey))
+      if (summary.done > 0) redrawPane($)
+    })().catch(() => {})
 
     return next(e)
   })
@@ -637,9 +660,9 @@ export const register: Register = on => {
       if (!homePath || !root) return { text: 'CMem review: the home folder is not known.' }
 
       let apiKey: string | undefined
-      if (parsed.stage === 'classify' && !parsed.flags.dryRun) {
+      if ((parsed.stage === 'classify' || parsed.stage === 'clash') && !parsed.flags.dryRun) {
         const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
-        if (k.status !== 'set') return { text: 'CMem review: no OpenRouter key is set, so classify cannot run.' }
+        if (k.status !== 'set') return { text: `CMem review: no OpenRouter key is set, so ${parsed.stage} cannot run.` }
         apiKey = k.key
       }
 

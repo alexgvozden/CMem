@@ -600,7 +600,7 @@ Removing notes moved to step 8.1 (Q4 changed). This step only checks and offers;
   - Each clash offer has Edit the rule, Keep both and Retire the rule. Each changes the store and logs its event, and none changes the note.
   - `test/note-check.test.ts` uses a temp memory folder and a fake classifier, and covers migrated, differs, a changed note, note against rule, and note against note.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 - The `clash` stage follows step 5.1's job rules: the same raw store, manifest, flags, retries, error budget and cost cap, with calls built by `or-request.ts`. Its batch 0 is the first 3 projects with notes; the user checks those clash offers against the notes before the rest run. The full stage is about 11 project calls plus one call per changed note, under a minute in the foreground, about $0.01. Commands to rerun: `/cmem-review clash`, `/cmem-review clash --only-failed` and `/cmem-review clash --reprocess`.
 
 ## Phase 6: Measure success

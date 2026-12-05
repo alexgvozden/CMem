@@ -16,8 +16,10 @@ import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
 import type { KeyState } from './key'
-import { DEFAULT_FLAGS, readManifest, writeFirstRunDecline } from './review'
-import type { ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
+import { checkNotes, shownNotePath } from './note-check'
+import type { NoteCheckDeps, NoteCheckState } from './note-check'
+import { DEFAULT_FLAGS, readClashes, readManifest, writeFirstRunDecline } from './review'
+import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
 import { hasToolCondition, matchTool } from './match'
 import type { ToolCall } from './match'
 import type {
@@ -49,7 +51,7 @@ export type PaneEvent =
   | { type: 'offer_not_rule'; offerId: string }
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
-export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent) & { ts?: string }
+export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & { ts?: string }
 
 /** A scope the person flipped on an offer, kept here until it is saved. */
 const scopes = atom({ plugin: 'cmem', key: 'scopeOverrides' } as const, {} as Record<string, RuleScope>)
@@ -115,6 +117,8 @@ export type PaneModelDeps = {
   hardPreviews?: Record<string, PaneHardPreview>
   /** The first-run offer's counts, or `null` when there is nothing to offer. */
   firstRun?: FirstRunOffer | null
+  /** Where the review keeps its notes' drafts, for migrated or differs (step 5.3). */
+  notes?: NoteCheckDeps
 }
 
 function pad2(n: number): string {
@@ -201,12 +205,24 @@ function newerThanSuccess(ts: string | undefined, lastOk: number | undefined): b
  * newest twenty events, and the offers still pending.
  */
 export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
-  const offers = await deps.store.listOffers()
   const userRules = await deps.store.listRules({ scope: 'user' }, true)
   const projectRules =
     deps.project === undefined ? [] : await deps.store.listRules({ scope: 'project', project: deps.project }, true)
   const activeUser = userRules.filter(rule => rule.status !== 'retired')
   const activeProject = projectRules.filter(rule => rule.status !== 'retired')
+
+  // Migrated or differs, before the offers are read, so a new clash shows now.
+  let noteStates = new Map<string, NoteCheckState>()
+  let clashRecords: Record<string, ClashRecord> = {}
+  if (deps.notes !== undefined) {
+    try {
+      noteStates = await checkNotes([...activeUser, ...activeProject], deps.notes)
+      clashRecords = await readClashes(deps.notes.fs, deps.notes.root)
+    } catch {
+      // The pane still draws when a note or the review's files cannot be read.
+    }
+  }
+  const offers = await deps.store.listOffers()
 
   const newest = newestClassifierEvent(deps.events)
   let classifier: ClassifierState = 'on'
@@ -252,16 +268,23 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const old = await findNamed(offer.updates, captured)
       if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }
     }
+    if (offer.kind === 'clash' && offer.note) {
+      item.note = { path: shownNotePath(offer.note), text: offer.excerpt }
+      // Two notes that clash, with no rule from the other: the other note sits in the rule's place.
+      const other = clashRecords[offer.id]?.other
+      if (item.old === undefined && other !== undefined) {
+        item.old = { text: other.text, source: shownNotePath(other.path) }
+      }
+    }
     paneOffers.push(item)
   }
 
-  const paneRules: PaneRule[] = [...activeUser, ...activeProject].map(rule => ({
-    id: rule.id,
-    group: rule.scope,
-    hard: rule.hard,
-    text: rule.text,
-    fired: fired(rule),
-  }))
+  const paneRules: PaneRule[] = [...activeUser, ...activeProject].map(rule => {
+    const paneRule: PaneRule = { id: rule.id, group: rule.scope, hard: rule.hard, text: rule.text, fired: fired(rule) }
+    const state = noteStates.get(rule.id)
+    if (state !== undefined) paneRule.note = { state }
+    return paneRule
+  })
 
   const rulesById = new Map([...userRules, ...projectRules].map(rule => [rule.id, rule]))
   const activity: PaneActivity[] = []
@@ -430,7 +453,7 @@ function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope 
 /**
  * The handlers behind every button. Each takes an id, reads the offer or rule
  * afresh, writes through the store, logs the pane events the plan names and
- * redraws. Note and first-run actions belong to Phase 5 and change nothing.
+ * redraws. A note clash's actions change the rule or the offer, never the note.
  */
 export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHandlers {
   const offerById = async (id: string): Promise<Offer | undefined> =>
@@ -543,12 +566,14 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
 
   /**
    * Keep both: adds the new rule beside the old one. On a note clash there is
-   * no new rule, only a note, so like the other note actions it waits for
-   * Phase 5 and changes nothing.
+   * no new rule, only a note, so the offer goes and the rule stays as it is.
    */
   const keepBoth = async (id: string): Promise<boolean> => {
     const offer = await offerById(id)
-    if (offer !== undefined && offer.kind === 'clash' && offer.note != null) return true
+    if (offer !== undefined && offer.kind === 'clash' && offer.note != null) {
+      await dismiss(id, 'offer_dismissed')
+      return true
+    }
     return save(id, { keep: true })
   }
 
@@ -628,6 +653,53 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
 
   const noop = async (): Promise<void> => {}
 
+  /** A clash offer and the rule it names, looked for in the user file and the offer's project. */
+  const clashRule = async (id: string): Promise<{ offer: Offer; rule: Rule } | undefined> => {
+    const offer = await offerById(id)
+    if (offer === undefined || offer.kind !== 'clash' || offer.updates === null) {
+      await toast('That offer is no longer here.')
+      return undefined
+    }
+    const ruleId = offer.updates
+    const user = await deps.store.listRules({ scope: 'user' }, true)
+    let rule = user.find(r => r.id === ruleId)
+    const project = offer.project ?? offer.draft.project ?? deps.project
+    if (rule === undefined && project !== undefined) {
+      rule = (await deps.store.listRules({ scope: 'project', project }, true)).find(r => r.id === ruleId)
+    }
+    if (rule === undefined || rule.status === 'retired') {
+      await toast('The rule this offer names is gone.')
+      return undefined
+    }
+    return { offer, rule }
+  }
+
+  /** Note clash, Edit the rule: the rule takes the new text; the note is left as it is. */
+  const editClashRule = async (id: string, text: string): Promise<boolean> => {
+    if (text.trim() === '') {
+      await toast(EMPTY_TEXT_TOAST)
+      return false
+    }
+    const found = await clashRule(id)
+    if (found === undefined) return false
+    await deps.store.updateRule(queryOf(found.rule), found.rule.id, { text: text.trim() })
+    await deps.store.removeOffer(id)
+    await forget(id)
+    await settle({ type: 'offer_accepted', offerId: id, ruleId: found.rule.id })
+    return true
+  }
+
+  /** Note clash, Retire the rule: the rule is retired; the note is left as it is. */
+  const retireClashRule = async (id: string): Promise<boolean> => {
+    const found = await clashRule(id)
+    if (found === undefined) return false
+    await deps.store.retireRule(queryOf(found.rule), found.rule.id)
+    await deps.store.removeOffer(id)
+    await forget(id)
+    await settle({ type: 'offer_accepted', offerId: id, ruleId: found.rule.id })
+    return true
+  }
+
   /**
    * The first press runs batch 0 (scan, fetch, classify the first 25, then
    * offers) and pauses; once classify has started, a press runs the rest with
@@ -678,8 +750,8 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onReplace: id => guarded($, () => oneAtATime(id, () => save(id))),
     onKeepBoth: id => guarded($, () => oneAtATime(id, () => keepBoth(id))),
     onKeepOld: id => guarded($, () => oneAtATime(id, () => dismiss(id, 'offer_dismissed'))),
-    onEditRule: () => guarded($, noop),
-    onRetireRule: () => guarded($, noop),
+    onEditRule: (id, text) => guarded($, () => oneAtATime(id, () => editClashRule(id, text))),
+    onRetireRule: id => guarded($, () => oneAtATime(id, () => retireClashRule(id))),
     onRuleEdit: (id, text) => guarded($, () => updateRule(id, { text })),
     onRuleSetHard: (id, hard) =>
       guarded($, async () => {
