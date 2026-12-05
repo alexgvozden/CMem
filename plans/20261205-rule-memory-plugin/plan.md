@@ -747,6 +747,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
   - A. The report's recommended primary and fallback (recommended)
   - B. The research's two picks, `google/gemini-3.5-flash-lite` and `qwen/qwen4-35b-a3b`, if both qualify in the report
   - C. Another pair the user names from the report
+  - **Default taken overnight 2026-12-06:** A: primary `qwen/qwen4-35b-a3b`, fallback `deepseek/deepseek-v4.1-flash` (the report's recommendation; `model-report.html` in this folder). B does not hold: `google/gemini-3.5-flash-lite` missed the 1.5 s p90 bar (1509 ms). For the morning review: `upstage/solar-mini-4-5` also qualified, is the fastest and cheapest, and had the best `when` quality of the qualified models. To be confirmed or changed by the user; a change becomes a `fix <n>` step.
 - **Q10.** Which privacy settings does every OpenRouter call require? OpenRouter's docs do not say that `data_collection: "deny"` alone rules out providers that keep prompts without training (Context). Default: A.
   - A. Deny data collection, so no training and no storing: `data_collection: "deny"` and `zdr: true` (recommended)
   - B. `data_collection: "deny"` only: no training, but providers may keep prompts for a time
