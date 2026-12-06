@@ -1256,3 +1256,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 - 2026-12-06 · 8.15 second review: layout ok; Ask Claude's model: Opus; push: yes; release v0.2.1: yes — done 2026-12-06: `IMPROVE_MODEL` set to `opus` and its test; v0.2.1 released (8.13 goes in the next release)
 
 2026-12-06: 8.17-ui done (main thread, Opus high): the Activity tab has a "Show: This chat · All chats" switch, a dim chat tag on rows from other chats (it shortens first, so a missed row keeps "Nothing was blocked."), a `Chat:` line in the details after the time, and details that wrap whole instead of being cut; 361 tests pass, validate passes. 8.17 done. Next: merge 8.18 (d159644 on `step-8.18`), then the user reloads the plugin.
+
+2026-12-06: 8.18 merged into main (27c8d22): the live classifier gets the user's own tools and the repo's name and no longer offers a bug report or feature request as a rule (sample of 20: 0 of 10 bug reports offered, 10 of 10 rules kept, about $0.005). 363 tests pass, validate passes. Not pushed. Next: the user reloads the plugin and goes on with the trial; 8.13 is for later.
