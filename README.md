@@ -143,7 +143,7 @@ A list of what CMem did: rules given to Claude, tool calls refused, and classifi
 
 Claude Code keeps auto-memory notes in `~/.claude/projects/<project>/memory/`. CMem can read them and offer rules from them.
 
-**CMem never changes or deletes a note on its own.** Every change it makes is to its own rules.
+**CMem never changes or deletes a note on its own.** Every change it makes on its own is to its own rules. It removes a note only when you press **Remove note** or **Remove all proven**, and it keeps a copy first. See [Remove a note CMem has proved](#remove-a-note-cmem-has-proved).
 
 ### The first review
 
@@ -189,6 +189,34 @@ A clash offer shows a note and a rule that disagree, with the note's path. You c
 When two notes disagree and no rule is involved, the only choice is **Keep both**. You can then edit the notes yourself.
 
 Once you have run `/cmem-review clash`, CMem runs the clash check again at the start of a session when a note or a rule has changed.
+
+### Remove a note CMem has proved
+
+Once a note is a rule, you may not need the note any more. On the Rules tab, a rule made from a note shows the note's state in brackets, such as `[migrated]` or `[proven]`. It also shows `fired N · trial M`: how often the rule fired in all, and how often during the CMem-only trial.
+
+A note is proven when all of these hold:
+
+- the note still matches its rule, and is in no clash;
+- its rule passed the replay check (`proof.json`);
+- the [CMem-only trial](#the-one-week-trial) ended with **Keep**;
+- you did not have to say the rule again during the trial.
+
+A note in a clash is never proven. If a trial ended with **Restore**, no note is proven until a later trial is kept.
+
+To remove a note, pick its rule and press **Remove note**. If the note is not proven, CMem asks again and says so. Choose **Remove anyway** or **Cancel**. **Remove all proven (N)** removes every proven note and skips the rest. A note that differs from its rule, or is in a clash, cannot be removed.
+
+Before it removes a note, CMem checks that the note still matches the copy it reviewed. If the note has changed, the pane shows its new text and removes nothing. Press **Close** to clear the message.
+
+Remove deletes the note file and its line in that project's `MEMORY.md`. Every other line stays as it was. Before it deletes anything, CMem copies both to `~/.claude/cmem/removed/<project folder>/`:
+
+- `<note file>`: the note as it was;
+- `<note file>.json`: the index line, its position, the note's hash and the date.
+
+If the copy fails, nothing is deleted.
+
+A removed note's rule shows `note removed` and a **Restore** button. Restore puts the file back, and the line back in its place in `MEMORY.md`. If the index has changed since, the line goes at the end. The copy then leaves `removed/`. If another file now sits at the note's path, nothing is restored.
+
+The CMem-only backup is a second copy. If you turned CMem-only on, `~/.claude/cmem/backup/<timestamp>/` still holds every note and `MEMORY.md` as they were then.
 
 ## CMem-only mode
 
@@ -292,4 +320,5 @@ Everything CMem keeps is in `~/.claude/cmem/`:
 | `model-compare/` | Raw results of model comparisons. |
 | `replay/raw/` | The model's saved answers from the replay check of migrated rules, one file per rule. |
 | `proof.json` | Which migrated rules passed the replay check. |
+| `removed/` | Copies of the notes you removed and their index lines, one folder per project. A copy leaves when you restore its note. |
 | `secrets/` | The key file, on Windows and on Linux without `secret-tool`. |
