@@ -893,6 +893,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 
 The whole suite passes (239 tests), validate passes and the key scan finds nothing. Next: the Phase 8 gate, which is the user's: Save in a real session, then Remove and Restore on one proven note. A proven note needs the user's kept CMem-only trial, so Phase 7 and Phase 8 both wait on that week.
 
+2026-12-06: Phase 8 gate answered "Pause until trial ends". Phases 7 and 8 stay `shown`. After the week, the user keeps or restores the trial, then tries Save, Remove and Restore. To resume, paste the same goal again. The pane layout review page (items 1-15, Q14 shadow buttons) is still open for answers.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
