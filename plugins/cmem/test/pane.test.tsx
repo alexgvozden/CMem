@@ -828,8 +828,10 @@ test('activity details: a press shows the row details, a second press hides them
   await ui.press({ plugin: OWNER, key: 'activity-row-a-2' })
   const moved = await lines(ui)
   expect(below(moved)[2]).toBe('› 21:22  added    2 rules to your prompt')
-  // A detail line wider than the pane is cut, not wrapped.
-  expect(moved.some(line => line.startsWith('2 rules: Answer in British English; Run tests on CI'))).toBe(true)
+  // A detail line wider than the pane wraps, whole, and its rows are counted.
+  expect(moved.includes('2 rules: Answer in British English; Run tests on CI, not locally')).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /^2 rules: Answer/ }))?.props.wrap).toBeUndefined()
+  expect(rowsOf(moved)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.press({ plugin: OWNER, key: 'activity-row-a-2' })
   expect(values.get('selectedActivity')).toBe(null)
   const closed = await lines(ui)
@@ -865,6 +867,81 @@ test('activity details trigger: a refused row names the tool and command, an add
   const from = added.indexOf('Details')
   expect(added.slice(from + 1, from + 3)).toEqual(['2026-12-05 21:22:01', 'Matched: tests, CI'])
   expect(rowsOf(added)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+const CHATS: PaneActivity[] = ACTIVITY.map((row, index) => ({
+  ...row,
+  chat: index < 2 ? { label: 'this chat', current: true } : { label: 'my-app 20:40', current: false },
+}))
+
+test('activity scope: Show This chat · All chats, the chosen one marked, a press calls the handler', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    rules: RULES,
+    activity: CHATS.slice(0, 2),
+    activityScope: { scope: 'this', thisChat: 2, allChats: 5 },
+  }
+  const { ui, calls } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  const drawn = await lines(ui)
+  show('activity scope this', drawn)
+  expect(below(drawn)[1]).toBe('Show: This chat · All chats')
+  const chosen = await ui.find({ type: 'Text', text: /^This chat$/ })
+  expect(chosen?.props.bold).toBe(true)
+  expect(chosen?.props.underline).toBe(true)
+  expect(chosen?.props.color).toBe('warning')
+  const other = await ui.find({ type: 'Text', text: /^All chats$/ })
+  expect(other?.props.bold).toBeFalsy()
+  expect(other?.props.color).toBeUndefined()
+  // In This chat no row carries a chat tag.
+  expect(below(drawn)[2]).toBe('  21:22  refused  Run tests on CI, not locally')
+  await ui.press({ plugin: OWNER, key: 'activity-scope-all' })
+  expect(calls.some(call => call[0] === 'onActivityScope' && call[1] === 'all')).toBe(true)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('activity scope: All chats tags rows from other chats, dim, and not those of this chat', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    rules: RULES,
+    activity: CHATS,
+    activityScope: { scope: 'all', thisChat: 2, allChats: 5 },
+  }
+  const { ui } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  const drawn = await lines(ui)
+  show('activity scope all', drawn)
+  expect((await ui.find({ type: 'Text', text: /^All chats$/ }))?.props.bold).toBe(true)
+  expect(below(drawn)[2]).toBe('  21:22  refused  Run tests on CI, not locally')
+  const offered = drawn.find(line => line.startsWith('  21:20  offered'))
+  expect(offered?.startsWith('  21:20  offered  my-app 20:40 · Answer in British')).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /^my-app 20:40 · $/ }))?.props.dimColor).toBe(true)
+  for (const line of drawn) expect(line.length).toBeLessThanOrEqual(COLS)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  // The details name the chat after the time.
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-3' })
+  const opened = await lines(ui)
+  show('activity details chat', opened)
+  const at = opened.indexOf('Details')
+  expect(opened.slice(at + 1, at + 4)).toEqual(['2026-12-05 21:20:40', 'Chat: my-app 20:40', 'Offer: Answer in British English'])
+  expect(rowsOf(opened)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('activity scope: an empty This chat points to All chats', async ($, on) => {
+  const model: PaneModel = {
+    ...baseModel(),
+    rules: RULES,
+    activity: [],
+    activityScope: { scope: 'this', thisChat: 0, allChats: 3 },
+  }
+  const { ui } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  const drawn = await lines(ui)
+  show('activity scope empty', drawn)
+  expect(below(drawn).slice(1, 3)).toEqual(['Show: This chat · All chats', 'Nothing in this chat yet. All chats shows the others.'])
   await ui.unmount()
 })
 

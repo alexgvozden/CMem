@@ -13,6 +13,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 ### Fixed
 
 - A rule's "When:" line lists both its prompt words and its tools, and says "Every prompt" for a rule that always applies.
+- Activity details wrap onto more rows instead of being cut, so a rule's whole text is shown.
 - Leftover temporary event files older than a minute are removed when a session starts.
 - The edit block keeps its buttons in view, and long rules wrap onto the right number of rows.
 - Asking Claude for a clash suggestion no longer stops early; if it fails, the pane says why.

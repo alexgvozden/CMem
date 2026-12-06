@@ -1914,23 +1914,83 @@ export async function renderPaneView(
   }
 
   function drawActivity(): void {
+    // Step 8.17: This chat / All chats, drawn like the tabs, above the list.
+    const scope = model.activityScope
+    if (scope !== undefined && PANE_ROWS - used > 0) {
+      const choices: Array<{ id: 'this' | 'all'; label: string }> = [
+        { id: 'this', label: 'This chat' },
+        { id: 'all', label: 'All chats' },
+      ]
+      body.push(
+        <Box key="activity-scope" flexDirection="row">
+          <Text dimColor>Show: </Text>
+          {choices.map((item, index) => (
+            <Box key={`activity-scope-box-${item.id}`} flexDirection="row">
+              {index > 0 && <Text dimColor> · </Text>}
+              <Button
+                key={`activity-scope-${item.id}`}
+                plain
+                label={item.label}
+                onPress={() => handlers.onActivityScope(item.id)}
+              >
+                <Text
+                  bold={item.id === scope.scope}
+                  underline={item.id === scope.scope}
+                  color={item.id === scope.scope ? ACCENT : undefined}
+                >
+                  {item.label}
+                </Text>
+              </Button>
+            </Box>
+          ))}
+        </Box>,
+      )
+      used += 1
+      if (activity.length === 0 && PANE_ROWS - used > 0) {
+        body.push(
+          <Text key="activity-empty" dimColor>
+            {scope.scope === 'this' && scope.allChats > 0
+              ? 'Nothing in this chat yet. All chats shows the others.'
+              : 'Nothing yet. Rules added to a prompt, refused calls and offers show here.'}
+          </Text>,
+        )
+        used += 1
+      }
+    }
     const all = PANE_ROWS - used
     if (activity.length === 0 || all <= 0) return
     // A selected row's details sit below the list: a gap, the bold "Details" line, then its lines.
     const chosen = selectedActivity == null ? undefined : activity.find(item => item.key === selectedActivity)
-    const detailLines = chosen === undefined ? [] : chosen.details.map(line => cut(shown(line), Math.max(10, cols - 2)))
+    // Step 8.17: the details wrap, so a rule's whole text shows; the chat goes under the time.
+    const chosenDetails =
+      chosen === undefined
+        ? []
+        : chosen.chat === undefined
+          ? chosen.details
+          : [chosen.details[0] ?? '', `Chat: ${chosen.chat.label}`, ...chosen.details.slice(1)]
+    const detailLines = chosenDetails.map(line => shown(line))
+    const detailWrapRows = detailLines.reduce(
+      (sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(10, cols - 2))),
+      0,
+    )
     // The cause and what to do wrap, so a command is never cut.
     const helpLines = (chosen?.help ?? []).map(line => shown(line))
     const helpRows = helpLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(10, cols - 2))), 0)
     // Try again sits on the newest error's row while its prompt is held in memory.
     const canRetry =
       chosen !== undefined && missedPrompt != null && missedPrompt !== '' && chosen.key === status.lastError?.key
-    const detailRows = chosen === undefined ? 0 : 2 + detailLines.length + helpRows + (canRetry ? 1 : 0)
+    const detailRows = chosen === undefined ? 0 : 2 + detailWrapRows + helpRows + (canRetry ? 1 : 0)
     const room = Math.max(1, all - detailRows)
     const fits = activity.length <= room ? activity.length : Math.max(1, room - 1)
     activity.slice(0, fits).forEach((item, at) => {
       const isSelected = item.key === chosen?.key
-      const room = Math.max(10, cols - item.time.length - 13)
+      // In All chats a row from another chat leads with its chat, dim, so it is never mistaken for this one.
+      // The tag gives way first, so a missed row keeps its "Nothing was blocked." in the width.
+      const need = item.verb === 'missed' ? 31 : 12
+      const tagMax = Math.max(6, Math.min(18, cols - item.time.length - 13 - need - 3))
+      const tag =
+        scope?.scope === 'all' && item.chat !== undefined && !item.chat.current ? `${cut(item.chat.label, tagMax)} · ` : ''
+      const room = Math.max(10, cols - item.time.length - 13 - tag.length)
       let text = cut(shown(item.text), room)
       if (item.verb === 'missed' && !/nothing was blocked/i.test(item.text)) {
         // The reason is cut, never the words that say nothing was blocked.
@@ -1946,7 +2006,7 @@ export async function renderPaneView(
           <Button
             key={`activity-row-${item.key}`}
             plain
-            label={`${mark}${item.time}  ${item.verb.padEnd(7)}  ${text}`}
+            label={`${mark}${item.time}  ${item.verb.padEnd(7)}  ${tag}${text}`}
             onPress={() => view.update(selectedActivityAtom, open => (open === item.key ? null : item.key))}
           >
             <Text bold={isSelected} color={isSelected ? ACCENT : undefined}>
@@ -1956,6 +2016,7 @@ export async function renderPaneView(
             <Text color={item.verb === 'refused' ? ACCENT : undefined} dimColor={item.verb === 'missed'}>
               {`${item.verb.padEnd(7)}  `}
             </Text>
+            {tag !== '' && <Text dimColor>{tag}</Text>}
             <Text bold={isSelected} dimColor={item.verb === 'missed'} wrap="truncate-end">
               {text}
             </Text>
@@ -1976,11 +2037,11 @@ export async function renderPaneView(
     detailLines.forEach((line, at) => {
       body.push(
         <Box key={`activity-detail-${at}`} paddingLeft={2}>
-          <Text wrap="truncate-end">{line}</Text>
+          <Text>{line}</Text>
         </Box>,
       )
     })
-    used += detailLines.length
+    used += detailWrapRows
     helpLines.forEach((line, at) => {
       body.push(
         <Box key={`activity-help-${at}`} paddingLeft={2}>
