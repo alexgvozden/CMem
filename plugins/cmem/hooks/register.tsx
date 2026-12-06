@@ -892,6 +892,9 @@ export const register: Register = on => {
       }
 
       // One review at a time: the pane's Review, every stage here and the start-up runs share one lock.
+      // A typed command waits for this session's start-up job (it would otherwise answer busy in a
+      // fresh `claude -p` session); a second command or a pane Review while one runs is still busy.
+      await backgroundClash
       const home = homePath
       const result = await withReviewLock(async () =>
         runReview(parsed.stage, parsed.flags, await reviewDepsFor($, home, root, apiKey)),
