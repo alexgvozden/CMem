@@ -12,7 +12,7 @@ export type { ModelCandidate, ModelSettings, ModelsConfig } from './models.ts'
 export { MODELS_CONFIG } from './models.ts'
 
 /** Bump when the prompt or schema changes; the comparison caches on it. */
-export const PROMPT_VERSION = '4'
+export const PROMPT_VERSION = '5'
 
 /** The classifier prompt holds at most this many characters of the user's prompt. */
 export const PROMPT_MAX_CHARS = 2000
@@ -127,15 +127,31 @@ const REVIEW_ABOUT_LINES = [
   '- "rule" for a lasting rule about a project\'s code, product, content, servers, deploys or data, or about how the user likes work done whatever tool runs it. Use "rule" when is_memory is false.',
 ] as const
 
+/**
+ * The live prompt's line on bug reports (step 8.18): a report or a request to
+ * fix or change something now is no rule, a complaint about a broken rule is.
+ */
+export const NOT_A_RULE_LINE =
+  'A bug report, a feature request, or a request to fix or change something now (also in the user\'s own tools or this repository) is not a rule: is_memory=false, or about "tool" when it is a lasting remark on how one of the user\'s own tools should behave. A complaint that the agent broke a rule the user already gave still is a rule (or a repeat of a saved one).'
+
 /** The classifier system prompt, with the saved rules passed in. */
-export function classifySystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string): string {
+export function classifySystemPrompt(
+  rulesInScope: readonly RuleInScope[],
+  instructions?: string,
+  ownTools?: string,
+  repo?: string,
+): string {
   return [
     'You read one message a developer typed to a coding agent and decide if it states something to remember in future sessions.',
+    '',
+    `Current repository: ${(repo ?? '').trim() || '(unknown)'}`,
     '',
     'Saved rules in scope:',
     formatRules(rulesInScope),
     '',
     'is_memory=true when the message states a standing rule, a preference, or a lasting fact about the project or the user, or changes/removes a saved memory. A complaint that the agent broke a rule again counts (the rule is implied). is_memory=false for one-off instructions for right now, questions, thanks and chit-chat, even if they say "remember" or name a tool.',
+    '',
+    NOT_A_RULE_LINE,
     '',
     'kind: rule for an instruction to do or avoid something; preference for how the user likes things; fact for a lasting detail; update when it replaces or removes a saved rule; clash when it contradicts a saved rule without clearly replacing it; none when is_memory is false. For update and clash, set updates to the id of the saved rule it concerns. If the message only restates a saved rule, set updates to the id of that saved rule. Otherwise null.',
     '',
@@ -148,6 +164,9 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[], instr
     'text: the memory as one short imperative sentence, or "" when is_memory is false.',
     '',
     ...SORTING_LINES,
+    '',
+    OWN_TOOLS_HEADING,
+    (ownTools ?? '').trim() || '(none found)',
     '',
     INSTRUCTIONS_HEADING,
     formatInstructions(instructions),
@@ -212,8 +231,10 @@ export type ClassifyRequestInput = {
   system?: 'capture' | 'review'
   /** The user's CLAUDE.md text, for the `covered` field (review and, from v4, capture). */
   instructions?: string
-  /** The user's own tools, as `formatOwnTools` lists them (review only). */
+  /** The user's own tools, as `formatOwnTools` lists them (review and, from v5, capture). */
   ownTools?: string
+  /** The current repository's name, for the capture prompt (v5). */
+  repo?: string
 }
 
 /** Fields a model's own settings may never touch. */
@@ -243,11 +264,14 @@ function sameSetting(a: unknown, b: unknown): boolean {
 }
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
-export function buildClassifyRequest({ model, prompt, rules, models, system, instructions, ownTools }: ClassifyRequestInput): Record<string, unknown> {
+export function buildClassifyRequest({ model, prompt, rules, models, system, instructions, ownTools, repo }: ClassifyRequestInput): Record<string, unknown> {
   return buildBody({
     model,
     models,
-    system: system === 'review' ? reviewSystemPrompt(rules, instructions, ownTools) : classifySystemPrompt(rules, instructions),
+    system:
+      system === 'review'
+        ? reviewSystemPrompt(rules, instructions, ownTools)
+        : classifySystemPrompt(rules, instructions, ownTools, repo),
     user: prompt.slice(0, PROMPT_MAX_CHARS),
     name: 'memory',
     schema: system === 'review' ? REVIEW_SCHEMA : SORTED_SCHEMA,

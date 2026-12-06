@@ -32,6 +32,7 @@ import {
 } from '../src/pane-actions'
 import type { PaneEventLine } from '../src/pane-actions'
 import { formatOwnTools, readOwnTools } from '../src/own-tools'
+import type { OwnToolsFs } from '../src/own-tools'
 import { claudeDir, join, projectKey, storeRoot, toPosix } from '../src/paths'
 import {
   DEFAULT_FLAGS,
@@ -273,6 +274,29 @@ async function reviewDepsFor(
   }
 }
 
+/** The live prompt's own-tools list, read once a session (step 8.18). */
+let ownToolsState: Promise<string> | undefined
+
+/** The user's own tools for the live classifier, as the review lists them; '' on any failure. */
+function sessionOwnTools($: EngineInterface, home: string): Promise<string> {
+  ownToolsState ??= (async () => {
+    const exists = (path: string) => $.fs.exists(path)
+    const fs: OwnToolsFs = {
+      ...fsOf($),
+      list: async path => (await $.fs.list(path)).map(entry => ({ name: entry.name, kind: entry.kind })),
+    }
+    return formatOwnTools(await readOwnTools(fs, { home: toPosix(home), decode: dir => decodeProjectDir(dir, exists) }))
+  })().catch(() => '')
+  return ownToolsState
+}
+
+/** The working folder's name, as the live prompt names the repository; undefined when unknown. */
+function repoName(cwd: string | undefined): string | undefined {
+  if (!cwd) return undefined
+  const parts = toPosix(cwd).split('/').filter(part => part !== '')
+  return parts[parts.length - 1]
+}
+
 /** The key for a review that calls out, looked up at the press; never logged. */
 async function reviewKey($: EngineInterface): Promise<string | undefined> {
   const k = await key((argv, init) => $.process.run(argv, init), $.plugin.root)
@@ -472,6 +496,8 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
           sleep: ms => $.clock.sleep(ms),
           log: input.log,
           ...(input.instructions ? { instructions: input.instructions } : {}),
+          ...(input.ownTools ? { ownTools: input.ownTools } : {}),
+          ...(input.repo ? { repo: input.repo } : {}),
         })
         if (result !== undefined) lastClassifyOk = Date.now()
         return result
@@ -480,6 +506,8 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
       project,
       settings,
       instructions: () => (homePath ? sessionInstructions($, homePath, sessionCwd) : Promise.resolve('')),
+      ownTools: () => (homePath ? sessionOwnTools($, homePath) : Promise.resolve('')),
+      ...(repoName(sessionCwd) ? { repo: repoName(sessionCwd) } : {}),
       toolNotice: async text => {
         await setToolNotice($, { text })
         redrawPane($)
@@ -706,6 +734,7 @@ export const register: Register = on => {
     sessionCwd = e.cwd
     sessionInteractive = (e as { isInteractive?: boolean }).isInteractive
     instructionsCache = undefined
+    ownToolsState = undefined
     // The tool calls Make hard may dry-match belong to this session alone.
     sessionCalls = []
     // A new session may name another folder: look the project and store up again.

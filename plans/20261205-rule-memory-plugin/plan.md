@@ -1043,7 +1043,7 @@ From the user's trial: CMem offered to save a rule from a prompt that reported a
   - `test/own-tools.test.ts` asserts the live prompt now holds the own-tools heading.
   - A sample check of 20 prompts (10 bug reports or requests, 10 rules) on the live models, about $0.05, cap $0.20: no bug report offered, no rule lost.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 

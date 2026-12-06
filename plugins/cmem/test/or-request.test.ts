@@ -4,7 +4,9 @@ import {
   CANDIDATE_IDS,
   CLASSIFY_SCHEMA,
   MODEL_SETTINGS,
+  NOT_A_RULE_LINE,
   PROMPT_MAX_CHARS,
+  PROMPT_VERSION,
   SORTED_SCHEMA,
   buildClassifyRequest,
   classifySystemPrompt,
@@ -117,4 +119,15 @@ test('the user prompt is cut to 2,000 characters and the rules appear in the sys
 
 test('classifySystemPrompt lists [id] (scope) text', () => {
   expect(classifySystemPrompt(RULES)).toContain('[q1] (project) Run the linter with make lint before opening a PR.\n[q2] (user) Keep commit messages to one line.')
+})
+
+test('the live prompt says a bug report is no rule and names the repository (step 8.18)', () => {
+  expect(PROMPT_VERSION).toBe('5')
+  expect(NOT_A_RULE_LINE).toContain('A bug report, a feature request, or a request to fix or change something now')
+  expect(NOT_A_RULE_LINE).toContain('broke a rule the user already gave still is a rule')
+  const body = buildClassifyRequest({ model: 'm', prompt: 'x', rules: [], repo: 'demo-repo' })
+  const system = (body.messages as Array<{ content: string }>)[0].content
+  expect(system).toContain(NOT_A_RULE_LINE)
+  expect(system).toContain('Current repository: demo-repo')
+  expect(classifySystemPrompt([])).toContain('Current repository: (unknown)')
 })

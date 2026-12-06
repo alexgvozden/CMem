@@ -66,6 +66,10 @@ export type ClassifyInput = {
   log: (event: ClassifyErrorEvent) => void
   /** The user's CLAUDE.md text (step 8.5), for `covered`; '' or absent when none. */
   instructions?: string
+  /** The user's own tools as `formatOwnTools` lists them (step 8.18); '' or absent when none. */
+  ownTools?: string
+  /** The current repository's name (step 8.18). */
+  repo?: string
   /** The clock for the "waited" part of an error's detail; `Date.now` when absent. */
   now?: () => number
 }
@@ -228,12 +232,12 @@ function readAnswer(status: number, text: string, primary: string): Attempt {
  * `error.message` (masked, at most 160 characters): never the request or
  * prompt text, never the key.
  */
-export async function classify({ prompt, rules, key, fetch, sleep, log, instructions, now = Date.now }: ClassifyInput): Promise<ClassifyResult | undefined> {
+export async function classify({ prompt, rules, key, fetch, sleep, log, instructions, ownTools, repo, now = Date.now }: ClassifyInput): Promise<ClassifyResult | undefined> {
   const { primary, fallback } = MODELS_CONFIG.picked
   const started = now()
   const bodies: Record<Who, Record<string, unknown>> = {
-    primary: buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback], instructions }),
-    hedge: buildClassifyRequest({ model: fallback, prompt, rules, models: [fallback, primary], instructions }),
+    primary: buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback], instructions, ownTools, repo }),
+    hedge: buildClassifyRequest({ model: fallback, prompt, rules, models: [fallback, primary], instructions, ownTools, repo }),
   }
   const modelOf: Record<Who, string> = { primary, hedge: fallback }
   const size = JSON.stringify(bodies.primary).length
