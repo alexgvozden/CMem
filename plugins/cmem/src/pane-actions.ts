@@ -44,6 +44,7 @@ import type {
   DismissReason,
   FirstRunOffer,
   PaneActivity,
+  PaneActivityChat,
   PaneClashResult,
   PaneCmemOnly,
   PaneHandlers,
@@ -84,7 +85,22 @@ export type PaneEvent =
 export type RuleChange = 'text' | 'hard' | 'soft'
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
-export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & { ts?: string }
+export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & {
+  ts?: string
+  /** The chat's session id (step 8.17); absent on older lines. */
+  session?: string
+  /** The project folder's base name (step 8.17); absent on older lines. */
+  project?: string
+}
+
+/** The Activity tab's This chat / All chats choice (step 8.17). */
+export type ActivityScope = 'this' | 'all'
+
+/** This chat / All chats, kept for the session; This chat until the person picks. */
+const activityScopeAtom = atom({ plugin: 'cmem', key: 'activityScope' } as const, 'this' as ActivityScope)
+
+/** How many Activity rows the tab keeps, newest first. */
+const ACTIVITY_ROWS = 20
 
 /** A scope the person flipped on an offer, kept here until it is saved. */
 const scopes = atom({ plugin: 'cmem', key: 'scopeOverrides' } as const, {} as Record<string, RuleScope>)
@@ -228,8 +244,10 @@ export async function readPaneState(
   noteNotice: PaneNoteNotice
   toolNotice: PaneToolNotice
   clashResult: ClashResultState
+  activityScope: ActivityScope
 }> {
   return {
+    activityScope: (await read($, activityScopeAtom)) === 'all' ? 'all' : 'this',
     scopeOverrides: (await read($, scopes)) ?? {},
     hardPreviews: (await read($, hardPreviews)) ?? {},
     firstRun: (await read($, firstRunOffer)) ?? null,
@@ -310,6 +328,10 @@ export type PaneModelDeps = {
   key: KeyState
   /** Every line of `events.jsonl`, oldest first. */
   events: PaneEventLine[]
+  /** This chat's session id (step 8.17): its rows say "this chat" and This chat shows only them. */
+  sessionId?: string
+  /** This chat / All chats (step 8.17), from `readPaneState`; 'this' when absent. */
+  activityScope?: ActivityScope
   /** This session's project key, for its rules. */
   project?: string
   /** The project's name as shown, as in "my-app". */
@@ -559,11 +581,17 @@ export function whenWords(when: RuleWhen | undefined): string | undefined {
   if (tools.length === 1 && tools[0] === 'Bash') toolPart = 'Bash commands'
   else if (tools.length > 0) toolPart = `${tools.join(' and ')} calls`
 
-  if (toolPart !== undefined) return pattern === undefined ? toolPart : `${toolPart} that mention ${pattern}`
-  if (pattern !== undefined) return `Tool calls that mention ${pattern}`
-  if (words.length > 0) return `Prompts that mention ${words.join(', ')}`
-  if (when.always === true) return 'Every prompt'
-  return undefined
+  // Step 8.17: the prompt part (its words, or every prompt) and the tool part, both when both are set.
+  let promptPart: string | undefined
+  if (when.always === true) promptPart = 'Every prompt'
+  else if (words.length > 0) promptPart = `Prompts that mention ${words.join(', ')}`
+
+  let callPart: string | undefined
+  if (toolPart !== undefined) callPart = pattern === undefined ? toolPart : `${toolPart} that mention ${pattern}`
+  else if (pattern !== undefined) callPart = `Tool calls that mention ${pattern}`
+
+  const parts = [promptPart, callPart].filter((part): part is string => part !== undefined)
+  return parts.length === 0 ? undefined : parts.join('; ')
 }
 
 /** True when a draft could be made hard: not already hard, with a tool or pattern. */
@@ -737,19 +765,44 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
 
   const rulesById = new Map([...userRules, ...projectRules].map(rule => [rule.id, rule]))
   const activity: PaneActivity[] = []
+  // Step 8.17: each chat's label is its project folder and the time of its first loaded event.
+  const chatStart = new Map<string, PaneEventLine>()
+  for (const event of deps.events) {
+    if (typeof event.session === 'string' && event.session !== '' && !chatStart.has(event.session)) {
+      chatStart.set(event.session, event)
+    }
+  }
+  const chatOf = (event: PaneEventLine): PaneActivityChat => {
+    const session = typeof event.session === 'string' && event.session !== '' ? event.session : undefined
+    if (session === undefined) return { label: 'earlier chat', current: false }
+    if (deps.sessionId !== undefined && session === deps.sessionId) return { label: 'this chat', current: true }
+    const start = chatStart.get(session) ?? event
+    const folder = typeof start.project === 'string' && start.project !== '' ? start.project : 'chat'
+    return { label: `${folder} ${hhmm(start.ts, deps.now)}`, current: false }
+  }
+  // This chat shows only the current session's lines; without a session id there is nothing to tell apart.
+  const scope: ActivityScope = deps.activityScope === 'all' ? 'all' : 'this'
+  const inThisChat = (event: PaneEventLine): boolean => deps.sessionId === undefined || event.session === deps.sessionId
+  const thisChatCount = deps.events.filter(inThisChat).length
   // The key holds the event's place in the log, so two events in one second stay apart.
-  const recent = deps.events.slice(-20)
-  const first = deps.events.length - recent.length
-  for (let i = recent.length - 1; i >= 0; i--) addRow(recent[i] as PaneEventLine, first + i)
-  // The error the header opens keeps its row, even when it is older than the newest twenty.
-  if (errorIndex !== undefined && errorIndex < first) addRow(deps.events[errorIndex] as PaneEventLine, errorIndex)
+  const shown: number[] = []
+  for (let i = deps.events.length - 1; i >= 0 && shown.length < ACTIVITY_ROWS; i--) {
+    if (scope === 'all' || inThisChat(deps.events[i] as PaneEventLine)) shown.push(i)
+  }
+  // The error the header opens keeps its row, even when it is older than the rows shown or from another chat.
+  if (errorIndex !== undefined && !shown.includes(errorIndex)) {
+    shown.push(errorIndex)
+    shown.sort((a, b) => b - a)
+  }
+  for (const index of shown) addRow(deps.events[index] as PaneEventLine, index)
 
   function addRow(event: PaneEventLine, index: number): void {
     const time = hhmm(event.ts, deps.now)
     const key = activityKey(event, index)
     const at = fullTime(event.ts, deps.now)
+    const chat = chatOf(event)
     const push = (verb: PaneActivity['verb'], text: string, more: string[] = [], help?: string[]): void => {
-      activity.push({ key, time, verb, text, details: [at, ...more], ...(help === undefined ? {} : { help }) })
+      activity.push({ key, time, verb, text, details: [at, ...more], chat, ...(help === undefined ? {} : { help }) })
     }
     // A classifier error's details: what happened, the cause in plain words, and what to do.
     const missed = (reason: string | undefined, detail: string | undefined): string[] => [
@@ -779,10 +832,30 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const words = Array.isArray(event.words)
         ? event.words.filter((word): word is string => typeof word === 'string' && word !== '').map(word => maskKeys(word))
         : []
+      // Step 8.17: why each rule came in, on the row and in the details: its own matched words, or every prompt.
+      const lower = new Set(words.map(word => word.toLowerCase()))
+      const broughtBy = (rule: Rule): string[] => {
+        const own = (rule.when?.words ?? []).filter(word => typeof word === 'string' && lower.has(word.toLowerCase()))
+        if (own.length > 0) return own
+        return rule.when?.always === true ? ['every prompt'] : []
+      }
+      const why = rules.map(rule => ({ rule, by: broughtBy(rule) }))
+      const everyPrompt = why.some(item => item.by.includes('every prompt'))
+      const reasons = [
+        ...(words.length > 0 ? [`matched: ${words.join(', ')}`] : []),
+        ...(everyPrompt ? ['every prompt'] : []),
+      ]
+      const count = `${n} ${n === 1 ? 'rule' : 'rules'}`
       push(
         'added',
-        `${n} ${n === 1 ? 'rule' : 'rules'} to your prompt`,
-        [...(words.length > 0 ? [`Matched: ${words.join(', ')}`] : []), ...rules.flatMap(rule => ruleDetails(rule))],
+        reasons.length > 0 ? `${count} · ${reasons.join(' · ')}` : `${count} to your prompt`,
+        [
+          ...(words.length > 0 ? [`Matched: ${words.join(', ')}`] : []),
+          ...why.flatMap(({ rule, by }) => {
+            const [first, ...rest] = ruleDetails(rule)
+            return [first as string, ...(by.length > 0 ? [`Brought in by: ${by.join(', ')}`] : []), ...rest]
+          }),
+        ],
       )
     } else if (event.type === 'offer_shown') {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
@@ -851,6 +924,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     offers: paneOffers,
     rules: paneRules,
     activity,
+    activityScope: { scope, thisChat: thisChatCount, allChats: deps.events.length },
     firstRun: deps.firstRun ?? null,
   }
   if (deps.notes !== undefined) {
@@ -1681,6 +1755,11 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onToolNoticeDismiss: () =>
       guarded($, async () => {
         await update($, toolNotice, () => null)
+        await redraw()
+      }),
+    onActivityScope: scope =>
+      guarded($, async () => {
+        await update($, activityScopeAtom, () => (scope === 'all' ? 'all' : 'this'))
         await redraw()
       }),
     onTryAgain: () =>

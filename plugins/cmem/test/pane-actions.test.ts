@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { buildPaneModel, errorHelp, paneHandlers, readPaneState, retryClashFixes, setFirstRunOffer } from '../src/pane-actions'
+import { buildPaneModel, errorHelp, paneHandlers, readPaneState, retryClashFixes, setFirstRunOffer, whenWords } from '../src/pane-actions'
 import type { NoteRemoveDeps, PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { firstRunPath, manifestPath, readFirstRunDecline, sha256Hex } from '../src/review'
 import type { ReviewSummary } from '../src/review'
@@ -1461,4 +1461,136 @@ test('8.16: a two-note clash gets no fix; an unreadable note shows its excerpt',
   expect(item.note?.text).toBe('excerpt for o-res-4')
   expect(item.resolution).toBe(undefined)
   expect(fake.calls()).toBe(0)
+})
+
+// Step 8.17: which chat, which rule and why.
+
+test('whenWords lists both the words and the tools, and Every prompt for an always rule', () => {
+  expect(whenWords({ words: ['push', 'deploy'] })).toBe('Prompts that mention push, deploy')
+  expect(whenWords({ words: ['push', 'deploy'], tools: ['Bash'], match: 'git push' })).toBe(
+    'Prompts that mention push, deploy; Bash commands that mention git push',
+  )
+  expect(whenWords({ tools: ['Bash'], match: 'rm -rf' })).toBe('Bash commands that mention rm -rf')
+  expect(whenWords({ always: true })).toBe('Every prompt')
+  expect(whenWords({ always: true, tools: ['Edit', 'Write'] })).toBe('Every prompt; Edit and Write calls')
+  expect(whenWords({})).toBeUndefined()
+})
+
+/** Two chats in one demo project and one line from before sessions were kept. */
+const CHAT_EVENTS: PaneEventLine[] = [
+  { ts: '2026-12-06T08:00:00', type: 'rule_denied', ruleId: 'r-1' },
+  { ts: '2026-12-06T09:14:00', session: 's-other', project: 'demo-app', type: 'rule_denied', ruleId: 'r-1' },
+  { ts: '2026-12-06T10:00:00', session: 's-this', project: 'demo-app', type: 'rule_denied', ruleId: 'r-1' },
+  { ts: '2026-12-06T10:05:00', session: 's-other', project: 'demo-app', type: 'rule_denied', ruleId: 'r-1' },
+  { ts: '2026-12-06T10:06:00', session: 's-this', project: 'demo-app', type: 'rule_denied', ruleId: 'r-1' },
+]
+
+test('each Activity row names its chat: this chat, folder and first time, or earlier chat', async () => {
+  const model = await buildPaneModel({
+    store: lists([], [rule({ id: 'r-1', text: 'Run the demo tests first.' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: CHAT_EVENTS,
+    sessionId: 's-this',
+    activityScope: 'all',
+    now: NOW,
+  })
+  expect(model.activity.map(row => `${row.time} ${row.chat?.label} ${row.chat?.current}`)).toEqual([
+    '10:06 this chat true',
+    '10:05 demo-app 09:14 false',
+    '10:00 this chat true',
+    '09:14 demo-app 09:14 false',
+    '08:00 earlier chat false',
+  ])
+  expect(model.activityScope).toEqual({ scope: 'all', thisChat: 2, allChats: 5 })
+})
+
+test('This chat shows only the current session, the default; All chats shows every chat', async () => {
+  const build = (activityScope?: 'this' | 'all') =>
+    buildPaneModel({
+      store: lists([], [rule({ id: 'r-1', text: 'Run the demo tests first.' })]),
+      settings: SETTINGS,
+      key: NOT_SET,
+      events: CHAT_EVENTS,
+      sessionId: 's-this',
+      ...(activityScope === undefined ? {} : { activityScope }),
+      now: NOW,
+    })
+  const mine = await build()
+  expect(mine.activity.map(row => row.time)).toEqual(['10:06', '10:00'])
+  expect(mine.activityScope).toEqual({ scope: 'this', thisChat: 2, allChats: 5 })
+  expect((await build('all')).activity).toHaveLength(5)
+
+  // The newest twenty after the filter: this chat's older rows are not pushed out by another chat's.
+  const busy: PaneEventLine[] = [
+    { ts: '2026-12-06T07:00:00', session: 's-this', project: 'demo-app', type: 'rule_denied', ruleId: 'r-1' },
+    ...Array.from({ length: 25 }, (_, i): PaneEventLine => ({
+      ts: `2026-12-06T08:${String(i).padStart(2, '0')}:00`,
+      session: 's-other',
+      project: 'demo-app',
+      type: 'rule_denied',
+      ruleId: 'r-1',
+    })),
+  ]
+  const filtered = await buildPaneModel({
+    store: lists([], [rule({ id: 'r-1' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: busy,
+    sessionId: 's-this',
+    now: NOW,
+  })
+  expect(filtered.activity.map(row => row.time)).toEqual(['07:00'])
+  const all = await buildPaneModel({
+    store: lists([], [rule({ id: 'r-1' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: busy,
+    sessionId: 's-this',
+    activityScope: 'all',
+    now: NOW,
+  })
+  expect(all.activity).toHaveLength(20)
+})
+
+test('the switch is kept in the session state and redraws the pane', async () => {
+  const { engine, invalidated } = fakeEngine()
+  expect((await readPaneState(engine)).activityScope).toBe('this')
+  const handlers = paneHandlers(engine, { store: lists([], []) as unknown as PaneActionStore, log: async () => {} })
+  await handlers.onActivityScope('all')
+  expect((await readPaneState(engine)).activityScope).toBe('all')
+  expect(invalidated()).toBeGreaterThan(0)
+  await handlers.onActivityScope('this')
+  expect((await readPaneState(engine)).activityScope).toBe('this')
+})
+
+test('an added row names the matched words, or every prompt, and each rule with the word that brought it in', async () => {
+  const rules = [
+    rule({ id: 'r-push', text: 'Run the demo tests before a push.', when: { words: ['push'] } }),
+    rule({ id: 'r-deploy', text: 'Ask before a deploy to the demo server.', when: { words: ['deploy', 'release'] } }),
+    rule({ id: 'r-always', text: 'Answer in short lines.', when: { always: true } }),
+  ]
+  const model = await buildPaneModel({
+    store: lists([], rules),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [
+      { ts: '2026-12-06T21:10:00', type: 'rule_injected', ruleIds: ['r-always'] },
+      { ts: '2026-12-06T21:20:00', type: 'rule_injected', ruleIds: ['r-push', 'r-deploy'], words: ['push', 'deploy'] },
+    ],
+    now: NOW,
+  })
+  expect(model.activity.map(row => `${row.verb} ${row.text}`)).toEqual([
+    'added 2 rules · matched: push, deploy',
+    'added 1 rule · every prompt',
+  ])
+  const [words, always] = model.activity
+  expect(words?.details).toContain('Rule: Run the demo tests before a push.')
+  const push = words!.details.indexOf('Rule: Run the demo tests before a push.')
+  expect(words?.details[push + 1]).toBe('Brought in by: push')
+  const deploy = words!.details.indexOf('Rule: Ask before a deploy to the demo server.')
+  expect(words?.details[deploy + 1]).toBe('Brought in by: deploy')
+  expect(always?.details[1]).toBe('Rule: Answer in short lines.')
+  expect(always?.details[2]).toBe('Brought in by: every prompt')
+  expect(always?.details).toContain('When: Every prompt')
 })

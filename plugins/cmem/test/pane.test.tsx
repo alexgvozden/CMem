@@ -70,6 +70,7 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onCmemOnlyCancel',
     'onCmemOnlyKeep',
     'onTryAgain',
+    'onActivityScope',
   ]
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),

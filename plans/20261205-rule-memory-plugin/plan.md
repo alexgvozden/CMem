@@ -1025,7 +1025,7 @@ From the user's look at the Activity tab: it is unclear whether a rule matched, 
 
 Opus medium: the session and project fields, the tmp cleanup, `whenWords`, the row and filter data in `buildPaneModel`, and their tests.
 
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.17-ui The Activity tab
 

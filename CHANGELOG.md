@@ -7,9 +7,13 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 ### Added
 
 - A clash offer shows the whole note and the whole rule, with the clashing words of each marked and a "Why:" line. Claude (Opus) suggests a rule that settles the clash, and **Accept suggestion** saves it in one press; **Edit** opens it in Merge first.
+- Every event now records which chat and project folder it came from; each Activity row names its chat ("this chat", the folder and the chat's start time, or "earlier chat"), and Activity can show This chat or All chats.
+- An "added" row shows why the rules came in (`2 rules · matched: push, deploy`, or `every prompt`); its details list each rule with the word that brought it in.
 
 ### Fixed
 
+- A rule's "When:" line lists both its prompt words and its tools, and says "Every prompt" for a rule that always applies.
+- Leftover temporary event files older than a minute are removed when a session starts.
 - The edit block keeps its buttons in view, and long rules wrap onto the right number of rows.
 - Asking Claude for a clash suggestion no longer stops early; if it fails, the pane says why.
 - A rule saved from a memory note no longer gets a clash offer when only punctuation, letter case, its trigger words or its "instead" differ from the note's draft. Such offers already waiting are removed.

@@ -54,8 +54,27 @@ export type CMemEvent =
       stopped?: string
     }
 
-/** One line of the log: an event with the time the hook added. */
-export type EventLine = CMemEvent & { ts?: string }
+/**
+ * What the hook adds to every line (step 8.17): the time, the chat's session id
+ * and the project folder's base name. Lines written before 8.17 have neither
+ * `session` nor `project`; they still read.
+ */
+export type EventStamp = { ts?: string; session?: string; project?: string }
+
+/** One line of the log: an event with the time, chat and project the hook added. */
+export type EventLine = CMemEvent & EventStamp
+
+/**
+ * The line the hook writes: the stamp first, then the event, every string
+ * masked. An empty or missing session or project gives no field.
+ */
+export function stampEvent(event: CMemEvent, stamp: EventStamp): EventLine {
+  const out: EventStamp = {}
+  if (stamp.ts !== undefined) out.ts = stamp.ts
+  if (typeof stamp.session === 'string' && stamp.session !== '') out.session = stamp.session
+  if (typeof stamp.project === 'string' && stamp.project !== '') out.project = stamp.project
+  return maskEvent({ ...out, ...event })
+}
 
 /** Masks every string in the value, nested arrays and objects included. */
 export function maskEvent<T>(value: T): T {

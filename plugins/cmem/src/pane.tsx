@@ -176,7 +176,22 @@ export type PaneActivity = {
   details: string[]
   /** A classifier error's cause and what to do, wrapped rather than cut. */
   help?: string[]
+  /** Which chat the row came from (step 8.17); absent only on rows built before it. */
+  chat?: PaneActivityChat
 }
+
+/**
+ * An Activity row's chat (step 8.17): "this chat" for the current session,
+ * the project folder and the time of the chat's first event ("my-app 09:14")
+ * for another, "earlier chat" for a line written before sessions were kept.
+ */
+export type PaneActivityChat = { label: string; current: boolean }
+
+/**
+ * The Activity tab's This chat / All chats switch (step 8.17): the choice and
+ * how many log lines each holds (lines, not rows: a line may draw no row).
+ */
+export type PaneActivityScope = { scope: 'this' | 'all'; thisChat: number; allChats: number }
 
 /** The first-run offer to review the auto-memory notes. */
 export type FirstRunOffer = { notes: number; projects: number }
@@ -187,6 +202,8 @@ export type PaneModel = {
   rules: PaneRule[]
   /** Newest first. */
   activity: PaneActivity[]
+  /** This chat / All chats (step 8.17); absent, there is no switch to draw. */
+  activityScope?: PaneActivityScope
   firstRun: FirstRunOffer | null
   /** The CMem-only line on the Rules tab; absent, it is not drawn. */
   cmemOnly?: PaneCmemOnly
@@ -279,6 +296,8 @@ export type PaneHandlers = {
   onToolNoticeCopy: (surface?: RenderSurface) => Act
   /** Tool notice: Dismiss. */
   onToolNoticeDismiss: () => Act
+  /** Activity: This chat or All chats (step 8.17), kept for the session. */
+  onActivityScope: (scope: 'this' | 'all') => Act
   /** Classifier error: Try again, which reruns capture on the prompt it missed. */
   onTryAgain: () => Act
   /** Any edit: Ask Claude to change it, with the field's text and the request; never saves. */

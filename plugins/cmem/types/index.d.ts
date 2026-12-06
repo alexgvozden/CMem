@@ -96,6 +96,8 @@ declare module 'claude-code' {
       hardPreviews: Record<string, { total: number; count: number; calls: string[] }>
       /** The pane's open tab; null until the person picks one, so the pane picks. */
       paneTab: 'offers' | 'rules' | 'activity' | null
+      /** The Activity tab's This chat / All chats choice (step 8.17); 'this' until picked. */
+      activityScope: 'this' | 'all'
       /** The offer card shown, as an index into the offers list. */
       offerIndex: number
       /** The rule the action row acts on, by id, or null for the first one shown. */

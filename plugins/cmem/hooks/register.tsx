@@ -4,7 +4,7 @@ import type { CMemSettings } from '../src/capture'
 import { capturePrompt, hearsSession, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
-import { maskEvent, readEvents } from '../src/events'
+import { readEvents, stampEvent } from '../src/events'
 import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
 import { instructionRoots, readInstructions, stampFromListing } from '../src/instructions'
@@ -286,6 +286,38 @@ function projectFor($: EngineInterface, cwd: string | undefined): Promise<string
   return projectState
 }
 
+/** This session's id, read once per session; a failure is undefined, never a throw. */
+let sessionIdState: Promise<string | undefined> | undefined
+
+function sessionIdOf($: EngineInterface): Promise<string | undefined> {
+  sessionIdState ??= Promise.resolve()
+    .then(() => $.session.id())
+    .then(id => (typeof id === 'string' && id !== '' ? id : undefined))
+    .catch(() => undefined)
+  return sessionIdState
+}
+
+/** How old a leftover `events.jsonl.tmp-*` must be before a session start removes it. */
+const TMP_MAX_AGE_MS = 60_000
+
+/**
+ * Removes `events.jsonl.tmp-*` files older than a minute, left by a write that
+ * stopped between write and rename. Quiet: any failure is ignored.
+ */
+async function removeStaleEventTmps($: EngineInterface, root: string): Promise<void> {
+  try {
+    if (!(await $.fs.exists(root))) return
+    const now = Date.now()
+    for (const entry of await $.fs.list(root)) {
+      if (entry.kind !== 'file' || !entry.name.startsWith('events.jsonl.tmp-')) continue
+      if (typeof entry.mtimeMs !== 'number' || now - entry.mtimeMs < TMP_MAX_AGE_MS) continue
+      await $.process.run(removeArgv(platformNow(), `${root}/${entry.name}`), { timeoutMs: 15_000 }).catch(() => {})
+    }
+  } catch {
+    // Never fail a session start over a leftover file.
+  }
+}
+
 /** Every append runs after the one before it, so two events never race. */
 let eventChain: Promise<void> = Promise.resolve()
 let eventWrites = 0
@@ -300,7 +332,11 @@ function appendEvent($: EngineInterface, root: string, event: CMemEvent): Promis
   const write = async (): Promise<void> => {
     const fs = fsOf($)
     const path = `${root}/events.jsonl`
-    const line = JSON.stringify(maskEvent({ ts: new Date().toISOString(), ...event }))
+    // Step 8.17: the chat and the project folder on every line; a failed lookup gives no field.
+    const session = await sessionIdOf($)
+    const project = projectNameOf(sessionCwd)
+    const stamp = { ts: new Date().toISOString(), ...(session === undefined ? {} : { session }), ...(project === undefined ? {} : { project }) }
+    const line = JSON.stringify(stampEvent(event, stamp))
     let prior = ''
     try {
       if (await fs.exists(path)) prior = await fs.read(path)
@@ -617,6 +653,7 @@ export const register: Register = on => {
     const store = await storeFor(root, fs)
     const onlyRoot = await cmemOnlyRoot($, root)
     const project = await projectFor($, sessionCwd)
+    const sessionId = await sessionIdOf($)
     // Migrated or differs: notes are only read; a differs gets one clash offer.
     const noteCheck = {
       fs,
@@ -630,6 +667,8 @@ export const register: Register = on => {
       settings: await readSettings(fs, root),
       key: await key((argv, init) => $.process.run(argv, init), $.plugin.root),
       events: (await readEvents(fs, root)) as PaneEventLine[],
+      // Step 8.17: the chat whose rows This chat shows; the choice comes from readPaneState.
+      ...(sessionId === undefined ? {} : { sessionId }),
       ...(project === undefined ? {} : { project }),
       ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
       captureRunning: capturesRunning > 0,
@@ -708,6 +747,8 @@ export const register: Register = on => {
     instructionsCache = undefined
     // The tool calls Make hard may dry-match belong to this session alone.
     sessionCalls = []
+    // A new session has its own id for the events it writes (step 8.17).
+    sessionIdState = undefined
     // A new session may name another folder: look the project and store up again.
     projectState = undefined
     storeState = undefined
@@ -770,6 +811,14 @@ export const register: Register = on => {
     }
     // A headless session has no pane for the first-run card or new clash offers, and its
     // start-up job would hold the review lock while a typed `/cmem-review` runs.
+    // Step 8.17: leftover temporary event files older than a minute go, quietly and
+    // without the start waiting for them, in every session.
+    void (async () => {
+      homePath ??= await resolveHome($)
+      const root = cmemRoot()
+      if (root) await removeStaleEventTmps($, root)
+    })().catch(() => {})
+
     if (sessionInteractive !== false) {
       backgroundClash = backgroundClash
         .then(() => withReviewLock(startUp, { wait: true }))
