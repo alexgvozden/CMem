@@ -684,7 +684,7 @@ This sits after Phase 6 rather than right after steps 5.1 and 5.2, because the t
 
 ## Phase 8: Remove migrated notes when the user chooses
 
-Status: todo
+Status: shown 2026-12-06
 Gate: the user tries Remove and Restore on one proven note.
 
 ### 8.1 Remove migrated notes when the user chooses
@@ -879,6 +879,19 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: 8.1 landed (44086cd code, Opus medium; 0b92b1f README section, Opus high): `src/note-remove.ts` marks a migrated note proven only when its replay passed in `proof.json`, the trial was kept, its rule logged no `rule_repeated` during the trial and it is not in clash; the Rules tab shows `fired N · trial M` and the buttons **Remove note** (a note not proven asks again: **Remove anyway** or **Cancel**), **Remove all proven (N)** and **Restore**. Before removing, the note's hash must equal the review's raw copy, or the pane shows the new text and removes nothing; the note and its index line (with its line ending and position) are copied to `~/.claude/cmem/removed/<project folder>/` first, and a failed copy deletes nothing. A note in clash keeps its migrated or differs state (a new "clash" state broke an existing test) and is still never proven. 219 tests pass, validate passes, the key scan finds nothing. Next: Phase 8 review (Opus high), then the gate, which needs the user's kept trial.
 
 2026-12-06: the user's first live test found three issues (step 8.2). Save failed with "CMem could not do that": the mod runtime has no `process` object, so CMem took the platform to be Linux and renamed files with `mv`, which only worked where Git's tools were on the PATH. 8-fix (6e15e56, 8418b63) now reads the platform from the mod environment (`$.env`: `OS`, the home folder) and renames with PowerShell's Move-Item on Windows through an encoded command. It also brings back the path checks, keeps removed records, deletes before the index and keeps the trial's end. Checked in a real Claude session with Git's tools off the PATH: a throwaway mod using CMem's file layer printed `platform win32`, renamed a file with quotes and `$()` in its name, overwrote an existing file and removed it. 8.2a (74783e2): the prompt with no offer had timed out, so the classifier timeout is now 8 s and runs off the prompt's path. 8.2b-ui (8d19cd8, Opus high) puts blank lines between the pane's sections; the header wraps at 60 columns and fits on one line at 110; the list has one line, "Up next: N offers · M from memory notes", then rows cut with "…" and the scope and source tags on the right. 234 tests pass, validate passes, the key scan finds nothing. A real Save click in the pane is the user's to try in a new session. The 60 and 110 column screenshots are on a review page; Q: hide the offer buttons in shadow mode. Next: Phase 8 review (Opus high), then the gate.
+
+2026-12-06: Phase 8 shown. Phase review (Opus high): no high findings, 2 medium, 7 low. All 9 were fixed in 66828db (8-fix2, Opus high):
+- A note is re-hashed just before it is deleted. If it changed, nothing is deleted and the pane shows the new text.
+- `MEMORY.md` is re-read just before it is written.
+- The note actions run one at a time.
+- Backup names carry a hash of the full path, and a record counts only for its own path.
+- Retire is refused while the rule's note is removed, so Restore stays reachable.
+- If the delete throws, the record is dropped only when the note is still there.
+- The delete command has a 15 s time limit.
+- On Windows the stats report opens with Start-Process.
+- The `OS` variable is read on its own, so a failure there no longer makes CMem take Windows for Linux.
+
+The whole suite passes (239 tests), validate passes and the key scan finds nothing. Next: the Phase 8 gate, which is the user's: Save in a real session, then Remove and Restore on one proven note. A proven note needs the user's kept CMem-only trial, so Phase 7 and Phase 8 both wait on that week.
 
 ## Feedback
 
