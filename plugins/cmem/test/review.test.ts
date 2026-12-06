@@ -15,6 +15,7 @@ import {
   noteTypeOf,
   parseReviewArgs,
   rawPath,
+  readClashes,
   readManifest,
   runReview,
   sha256Hex,
@@ -555,4 +556,64 @@ test('a re-run keeps a still-made offer by id, drops one no longer made, and lea
   const results = Object.fromEntries((await readManifest(deps.fs, ROOT)).map(i => [i.path.split('/').pop(), i]))
   expect(results['a.md']?.offerId).toBe(a.id)
   expect(results['c.md']?.result).toBe('once')
+})
+
+// Step 8.9: clash offers come from the latest run only -------------------------
+
+/** The `[nX]` id the clash message gives the note whose text holds `marker`. */
+function clashIdOf(user: string, marker: string): string {
+  let id = ''
+  for (const line of user.split('\n')) {
+    const m = /^\[(n\d+)\]$/.exec(line)
+    if (m) id = m[1] ?? ''
+    else if (id !== '' && line.includes(marker)) return id
+  }
+  throw new Error(`no note with ${marker}`)
+}
+
+test('a re-asked group drops a pending clash it no longer finds, keeps one found again, and leaves dismissed and other groups', async () => {
+  const files = new Map<string, string>()
+  files.set(`${MEMORY}/a.md`, feedback('a', 'ANOTE'))
+  files.set(`${MEMORY}/b.md`, feedback('b', 'BNOTE'))
+  files.set(`${MEMORY}/c.md`, feedback('c', 'CNOTE'))
+  files.set(`${MEMORY2}/w.md`, feedback('w', 'WNOTE'))
+  // Round 1 finds every note against the rule; round 2 finds only A and B in app.
+  let round = 1
+  const { fetch } = fakeFetch(call => {
+    const format = call.body.response_format as { json_schema?: { name?: string } }
+    if (format?.json_schema?.name !== 'clashes') return undefined
+    const user = (call.body.messages as { content: string }[])[1]?.content ?? ''
+    const markers = user.includes('WNOTE') ? ['WNOTE'] : round === 1 ? ['ANOTE', 'BNOTE', 'CNOTE'] : ['ANOTE', 'BNOTE']
+    const clashes = markers.map(m => ({ note: clashIdOf(user, m), rule: 'r-npm', other_note: null, reason: 'npm' }))
+    return {
+      status: 200,
+      body: { model: 'fake/model', choices: [{ message: { content: JSON.stringify({ clashes }) } }], usage: { cost: 0.0001 } },
+    }
+  })
+  const { deps, store } = setup(files, { fetch, resolveProject: async dir => (dir === DIR ? 'app' : 'web') })
+  await store.addRule({ id: 'r-npm', scope: 'user', text: 'Always use npm.', hard: false })
+  await runAll(deps, ['scan', 'fetch', 'classify', 'offers', 'clash'])
+  const clashOf = async (marker: string) =>
+    (await store.listOffers()).find(o => o.kind === 'clash' && (o.excerpt ?? '').includes(marker))
+  const a = (await clashOf('ANOTE')) as Offer
+  const b = (await clashOf('BNOTE')) as Offer
+  const c = (await clashOf('CNOTE')) as Offer
+  const w = (await clashOf('WNOTE')) as Offer
+  expect([a, b, c, w].every(o => o !== undefined)).toBe(true)
+  const records = await readClashes(deps.fs, ROOT)
+  expect(records[c.id]?.group).toBe('app')
+  expect(records[w.id]?.group).toBe('web')
+
+  // B is dismissed; app alone is asked again (groups sort app before web).
+  await store.removeOffer(b.id)
+  round = 2
+  await runReview('clash', flags({ reprocess: true, limit: 1 }), deps)
+
+  const after = (await store.listOffers()).filter(o => o.kind === 'clash').map(o => o.id)
+  expect(after.sort()).toEqual([a.id, w.id].sort())
+  const left = await readClashes(deps.fs, ROOT)
+  expect(left[c.id]).toBe(undefined)
+  expect(left[b.id]?.kind).toBe('rule')
+  expect(left[a.id]?.kind).toBe('rule')
+  expect(left[w.id]?.group).toBe('web')
 })

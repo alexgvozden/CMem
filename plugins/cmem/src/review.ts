@@ -260,6 +260,8 @@ export type ClashRecord = {
   rule?: string
   /** The other note of two that clash: its path and its first 200 characters. */
   other?: { path: string; text: string }
+  /** The clash stage's project group that made it; none on `differs` records and older ones. */
+  group?: string
   created: string
 }
 
@@ -301,15 +303,67 @@ export function addClashOnce(
   const run = clashChain.then(async () => {
     const id = clashOfferId(record.key)
     const made = await readClashes(fs, root)
-    if (made[id] !== undefined) return undefined
+    const existing = made[id]
+    if (existing !== undefined) {
+      // An older record made again by the clash stage learns its group.
+      if (record.group !== undefined && existing.group === undefined) {
+        made[id] = { ...existing, group: record.group }
+        await writeClashes(fs, root, made)
+      }
+      return undefined
+    }
     // The record is written first, so a crash between the two never makes the offer twice.
     made[id] = { ...record, created: iso }
-    const path = clashesPath(root)
-    const tmp = `${path}.tmp-${Date.now()}`
-    await fs.write(tmp, JSON.stringify(made, null, 2) + '\n')
-    await fs.rename(tmp, path)
+    await writeClashes(fs, root, made)
     await store.addOffer({ ...offer, kind: 'clash', id })
     return id
+  })
+  clashChain = run.catch(() => {})
+  return run
+}
+
+async function writeClashes(fs: FileSystem, root: string, made: Record<string, ClashRecord>): Promise<void> {
+  const path = clashesPath(root)
+  const tmp = `${path}.tmp-${Date.now()}`
+  await fs.write(tmp, JSON.stringify(made, null, 2) + '\n')
+  await fs.rename(tmp, path)
+}
+
+/**
+ * After the clash stage asked a group again: removes that group's pending
+ * `rule` and `note` clash offers this answer did not make again, with their
+ * records, so the same clash can be offered again later. Saved or dismissed
+ * offers (gone from the store) and `differs` offers are left alone. A record
+ * with no group belongs to the group whose own notes hold its offer's note.
+ * Answers the removed offer ids.
+ */
+export function dropStaleClashes(
+  fs: FileSystem,
+  root: string,
+  store: Pick<Store, 'listOffers' | 'removeOffer'>,
+  group: string,
+  ownPaths: readonly string[],
+  keep: ReadonlySet<string>,
+): Promise<string[]> {
+  const run = clashChain.then(async () => {
+    const made = await readClashes(fs, root)
+    const pending = new Map((await store.listOffers()).filter((o) => o.kind === 'clash').map((o) => [o.id, o]))
+    const own = new Set(ownPaths)
+    const removed: string[] = []
+    for (const [id, record] of Object.entries(made)) {
+      if (record.kind !== 'rule' && record.kind !== 'note') continue
+      if (keep.has(id)) continue
+      const offer = pending.get(id)
+      if (!offer) continue
+      const mine = record.group !== undefined ? record.group === group : offer.note !== null && own.has(offer.note)
+      if (!mine) continue
+      // The offer goes first: a crash after it leaves a stale record, never an untracked offer.
+      await store.removeOffer(id)
+      delete made[id]
+      removed.push(id)
+    }
+    if (removed.length > 0) await writeClashes(fs, root, made)
+    return removed
   })
   clashChain = run.catch(() => {})
   return run
@@ -1289,6 +1343,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         summary.byKind['too-long'] = (summary.byKind['too-long'] ?? 0) + cut.length
       }
       let entry = flags.reprocess ? undefined : await readClashCache(unit.key)
+      // Only a fresh answer replaces the group's pending clash offers; a cached one leaves them.
+      const fresh = entry === undefined
       if (entry) summary.cached++
       else {
         const [primary, fallback] = reviewModels()
@@ -1306,6 +1362,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
       }
 
       let made = 0
+      const keep = new Set<string>()
       for (const clash of entry.answer.clashes) {
         const i = ids.indexOf(clash.note)
         const note = unit.notes[i]
@@ -1341,6 +1398,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
             other: { path: two.path, text: maskKeys(excerptOf(texts[j] ?? '')) },
           }
         }
+        record.group = unit.group
+        keep.add(clashOfferId(record.key))
         const offerId = await addClashOnce(
           fs,
           root,
@@ -1361,6 +1420,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         if (summary.samples.length < 5) summary.samples.push(maskKeys(draft.text).slice(0, 160))
         await deps.logClash?.({ type: 'note_clash', offerId, ...(updates === null ? {} : { ruleId: updates }) })
       }
+      if (fresh) await dropStaleClashes(fs, root, store, unit.group, unit.own.map((note) => note.path), keep)
       summary.byKind.clash = (summary.byKind.clash ?? 0) + made
       // A project with notes left out is not done: it is skipped, with the reason `too-long`.
       if (cut.length > 0) return { status: 'skipped' }

@@ -858,7 +858,7 @@ Clash offers grew from 20 to 46 over the re-runs of 8.4 and 8.8. The clash check
     - another group's offers are not touched.
   - Live: run `clash --reprocess` once on the real store. The pending clash offers number no more than one run's answer.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 
