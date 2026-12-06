@@ -824,6 +824,42 @@ The user answered Q14 B. The Rules tab's Edit, Make hard or soft, and Retire eac
 - Size: S
 - Status: done 2026-12-06
 
+### 8.8 Review tells tool and one-run notes from rules
+
+The live re-run of 8.4 found that the review model answered `about: rule` for every note, so 17 of the 34 new offers were about the user's own tools or one run. A first fix at Opus high (prompt `r5`, `about` asked first, and the user's own tools listed in the prompt) brought this to 4 offered with 2 real rules lost. The user chose one more try, with worked examples in the prompt.
+
+- Files: `plugins/cmem/src/or-request.ts`, `src/own-tools.ts` (new), `src/review.ts`, `hooks/register.tsx`, `test/own-tools.test.ts` (new)
+- Acceptance:
+  - The user's own tools are found without naming any plugin: home skills and commands, and plugins from local marketplaces or checked-out repos. They go into the review prompt and its cache key.
+  - Any worked examples in the prompt are invented and generic. None is drawn from the user's notes.
+  - On the labelled set of 34 new-note offers (kept only under `~/.claude/cmem/review/eval/`), the median of 3 runs offers at most 3 of the 17 tool or once notes and loses at most 1 real rule.
+  - Cost cap: $0.60 of OpenRouter spend for the step in total.
+  - Plugin tests and `claude plugin validate` pass, and the keyscan is clean.
+- Result 2026-12-06: `r5` (commit 7880526) is kept. Its 3 runs offered 5, 4 and 3 of the 17 tool or once notes, and lost 0 real rules in each. Worked examples (`r6`) made it worse in every variant tried, offering 6 to 11. Spend was about $0.38.
+- Size: M
+- Status: waiting for you: accept r5, whose median run offers 4 of the 17 against a target of 3
+
+### 8.9 Clash offers come from the latest run only
+
+Clash offers grew from 20 to 46 over the re-runs of 8.4 and 8.8. The clash check answers a little differently each run. Each new note and rule pair it finds becomes a new offer, and `clashes.json` makes sure no offer is ever made twice, so pending offers only ever pile up. The user chose to keep the latest run only.
+
+- Files: `plugins/cmem/src/review.ts` (the clash stage and `addClashOnce`, ~286-315 and ~1234-1360), `test/review.test.ts`
+- Acceptance:
+  - When the clash stage asks again about a project group, it removes that group's pending clash offers of kind `rule` or `note` that this answer did not make again. It also removes their records from `clashes.json`, so the same clash can be offered again later. To know an offer's group, each record stores the group it came from.
+  - The following are never touched:
+    - offers the user saved or dismissed, with their records;
+    - `differs` offers from `note-check.ts`;
+    - offers from live capture or from notes;
+    - groups whose answer came from the cache.
+  - A clash the latest answer makes again keeps its offer id.
+  - Tests in `test/review.test.ts`, with a fake classifier:
+    - a re-asked group drops a pending clash it no longer finds and keeps one it finds again;
+    - a dismissed clash stays dismissed;
+    - another group's offers are not touched.
+  - Live: run `clash --reprocess` once on the real store. The pending clash offers number no more than one run's answer.
+- Size: S
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
