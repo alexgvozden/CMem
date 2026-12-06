@@ -1086,6 +1086,31 @@ From the user's trial after 8.19: Save, Dismiss and Retire may still lag, and no
 - Size: S
 - Status: done 2026-12-06 (with 8.20-fn a save takes about 20 ms, so the word shows too briefly for a screenshot; the drawn top line, wrapped at a narrow width, is checked in `pane.test.tsx`)
 
+### 8.21 Activity details say what triggered and what was added
+
+From the user's trial after 8.20 (2026-12-06): "please format this better so I am clear what are you displaying - prompt, trigger, how you changed the prompt or similar". An added row's details listed `Matched:`, then each rule's `Rule:`, `Scope:`, `Kind:`, `When:` and `Fired` lines run together, so it was not clear which prompt set it off, which words matched which rule, or what CMem put into the prompt. The event keeps no prompt text (`hooks/register.tsx:677` `recordInjection`), while an offer keeps the first 200 characters of its prompt in `offers.json`.
+
+#### 8.21-fn The event keeps a short prompt excerpt
+
+- Files: `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/events.ts`, `plugins/cmem/src/capture.ts` (the event type), `plugins/cmem/test/inject.test.ts`
+- Acceptance:
+  - A `rule_injected` event gets `prompt`: the prompt's first 100 characters, whitespace collapsed, keys masked with `maskKeys`. It stays in the local event log only, as an offer's excerpt does.
+  - A headless or meta prompt is kept the same way; nothing else about the event changes.
+  - Test: an injected prompt with a fake key gives an event whose `prompt` is at most 100 characters and holds no key.
+- Size: S
+- Status: todo
+
+#### 8.21-ui Details with a label column and a block per rule
+
+- Files: `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/src/pane.tsx`, `plugins/cmem/test/pane-actions.test.ts`, `plugins/cmem/test/pane.test.tsx`, CHANGELOG
+- Acceptance:
+  - Every detail line has a dim label in a 10-column gutter (`When`, `Trigger`, `Prompt`, `Matched`, `CMem did`, `Told`, `Offer`, `Heard in`, `Note`, `Reason` and the like), its text after it, and wrapped rows start under the text. `When` holds the time and the chat (`2026-12-06 23:48:05 · this chat`).
+  - An added row: `Trigger` your prompt; `Prompt` the quoted excerpt (older events without one leave the line out); `Matched` all matched words; `CMem did` added N rules to your prompt under "CMem rules for this request"; then, after a blank row, one block per rule: `Rule 1` and its text in bold, `Do instead` when it has one, and dim lines with the words that brought this rule in, its scope, whether it blocks or is added, and its fired count, then what it listens for. Blocks are separated by a blank row.
+  - A refused row: `Trigger` Claude's tool call (the tool); `Command`; `CMem did` refused the call; `Told` the refusal text Claude got (`denyText`); then the rule's block.
+  - Tests with demo data in both test files; screenshots of a real terminal session at about 160 and 100 columns, an added row and a refused row opened, on a review page.
+- Size: M
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -1301,3 +1326,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-06: 8.18 merged into main (27c8d22): the live classifier gets the user's own tools and the repo's name and no longer offers a bug report or feature request as a rule (sample of 20: 0 of 10 bug reports offered, 10 of 10 rules kept, about $0.005). 363 tests pass, validate passes. Not pushed. Next: the user reloads the plugin and goes on with the trial; 8.13 is for later.
 
 2026-12-06: 8.19 merged into main: the pane keeps what it read and re-reads a file only when its size or time changed or CMem wrote it; the note check runs once per session and after a rule or review answer changes. A redraw with nothing changed went from 270 file calls to 3 in the 50-note-rule test. Session start also removes old offers and rules temp files. 368 tests pass, validate passes. Not pushed. Next: the user reloads the plugin.
+
+2026-12-06: 8.20 merged into main (2e0f43e): renames go through a cmd move on Windows (about 20 ms instead of 270–430 ms through PowerShell), and the pane's top line shows Saving…, Dismissing…, Retiring…, Restoring… or Removing… while an action runs. 373 tests pass, validate passes. Not pushed. Next: 8.21, clearer Activity details.

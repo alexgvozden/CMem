@@ -9,9 +9,11 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 - A clash offer shows the whole note and the whole rule, with the clashing words of each marked and a "Why:" line. Claude (Opus) suggests a rule that settles the clash, and **Accept suggestion** saves it in one press; **Edit** opens it in Merge first.
 - Every event now records which chat and project folder it came from; each Activity row names its chat ("this chat", the folder and the chat's start time, or "earlier chat"), and Activity can show This chat or All chats.
 - An "added" row shows why the rules came in (`2 rules · matched: push, deploy`, or `every prompt`); its details list each rule with the word that brought it in.
+- The pane's top line shows Saving…, Dismissing…, Retiring…, Restoring… or Removing… while a button's action runs.
 
 ### Fixed
 
+- Saving, dismissing and retiring are much quicker on Windows: a file is renamed with a cmd move instead of starting PowerShell for each write.
 - A rule's "When:" line lists both its prompt words and its tools, and says "Every prompt" for a rule that always applies.
 - Activity details wrap onto more rows instead of being cut, so a rule's whole text is shown.
 - Leftover temporary event files older than a minute are removed when a session starts.
