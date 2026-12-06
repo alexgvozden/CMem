@@ -591,6 +591,57 @@ test('a second Save while the first runs does nothing', async () => {
   expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-o-1' }])
 })
 
+test('8.20: the top line says Saving… while a Save runs and nothing once it ends', async () => {
+  let release = (): void => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const store: PaneActionStore = {
+    listOffers: async () => [offer({ id: 'o-1' })],
+    addRule: async () => {
+      await gate
+      return rule({ id: 'r-new' })
+    },
+    removeOffer: async () => true,
+    listRules: async () => [],
+    updateRule: async () => undefined,
+    retireRule: async () => undefined,
+  }
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: collect().log })
+
+  const saving = handlers.onSave('o-1')
+  await Promise.resolve()
+  await Promise.resolve()
+  const during = await readPaneState(engine)
+  expect(during.busy).toBe('Saving…')
+  const model = await buildPaneModel({ store, settings: SETTINGS, key: NOT_SET, events: [], now: NOW, busy: during.busy })
+  expect(model.status.busy).toBe('Saving…')
+
+  release()
+  await saving
+  expect((await readPaneState(engine)).busy).toBeNull()
+})
+
+test('8.20: the busy word goes also when the action fails', async () => {
+  const store: PaneActionStore = {
+    listOffers: async () => [offer({ id: 'o-1' })],
+    addRule: async () => {
+      throw new Error('disk full')
+    },
+    removeOffer: async () => true,
+    listRules: async () => [],
+    updateRule: async () => undefined,
+    retireRule: async () => undefined,
+  }
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: collect().log })
+
+  await handlers.onSave('o-1')
+  await handlers.onDismiss('o-1', 'not_rule')
+  expect((await readPaneState(engine)).busy).toBeNull()
+})
+
 test('rules: Edit updates the text, Block if broken refuses a rule with no tool condition, Retire retires', async () => {
   const files = new Map<string, string>()
   files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-1', text: 'Use npm.' })]))

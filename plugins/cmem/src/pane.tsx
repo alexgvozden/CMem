@@ -65,6 +65,8 @@ export type PaneStatus = {
   lastError: { text: string; time: string; key?: string } | null
   /** The command that sets the key, shown when it is not set. */
   keyCommand?: string
+  /** `Saving…` and the like while a button's action runs (step 8.20); absent otherwise. */
+  busy?: string
   /** CMem-only while it is on; `null` when auto memory is on; absent, no part is drawn. */
   cmemOnly?: CmemOnlyStatus | null
 }
@@ -497,6 +499,7 @@ function statusParts(status: PaneStatus): StatusPart[] {
   }
   // The counts are one part, so a narrow pane never splits them over two lines.
   parts.push({ text: `${status.yours} yours · ${status.thisProject} this project` })
+  if (status.busy) parts.push({ text: status.busy })
   return parts
 }
 

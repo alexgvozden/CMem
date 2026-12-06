@@ -139,6 +139,41 @@ export type ClashResultState = {
 
 const clashResult = atom({ plugin: 'cmem', key: 'clashResult' } as const, null as ClashResultState)
 
+/** The word the pane's top line shows while a button's action runs (step 8.20). */
+export type PaneBusy = 'Saving…' | 'Dismissing…' | 'Retiring…' | 'Restoring…' | 'Removing…'
+
+/** The running action's word; `null` when none runs. In memory only. */
+const busyAtom = atom({ plugin: 'cmem', key: 'paneBusy' } as const, null as PaneBusy | null)
+
+/**
+ * The words of the actions running now, oldest first. Module level, like
+ * `offersBusy`; the top line shows the newest, so one ending while another
+ * still runs leaves the other's word.
+ */
+const busyWords: PaneBusy[] = []
+
+/** Shows `word` on the pane's top line while `action` runs; it goes when the action ends or throws. */
+function busyWith<T>($: EngineInterface, word: PaneBusy, action: () => Promise<T>): () => Promise<T> {
+  return async () => {
+    busyWords.push(word)
+    try {
+      await update($, busyAtom, () => word)
+    } catch {
+      // The word is a hint; the action runs without it.
+    }
+    try {
+      return await action()
+    } finally {
+      busyWords.splice(busyWords.indexOf(word), 1)
+      try {
+        await update($, busyAtom, () => busyWords[busyWords.length - 1] ?? null)
+      } catch {
+        // Never throw out of a button.
+      }
+    }
+  }
+}
+
 /** Sets the tool notice the next render shows; `null` takes it away. */
 export async function setToolNotice($: EngineInterface, notice: PaneToolNotice): Promise<void> {
   await update($, toolNotice, () => notice)
@@ -245,8 +280,10 @@ export async function readPaneState(
   toolNotice: PaneToolNotice
   clashResult: ClashResultState
   activityScope: ActivityScope
+  busy: PaneBusy | null
 }> {
   return {
+    busy: (await read($, busyAtom)) ?? null,
     activityScope: (await read($, activityScopeAtom)) === 'all' ? 'all' : 'this',
     scopeOverrides: (await read($, scopes)) ?? {},
     hardPreviews: (await read($, hardPreviews)) ?? {},
@@ -366,6 +403,8 @@ export type PaneModelDeps = {
   toolNotice?: PaneToolNotice
   /** The rule the last clash choice left, from `readPaneState`; its text is read afresh. */
   clashResult?: ClashResultState
+  /** The running action's word for the top line (step 8.20), from `readPaneState`. */
+  busy?: PaneBusy | null
   /** The plugin's folder, for the key command in an error's guidance. */
   pluginRoot?: string
   /**
@@ -952,6 +991,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
   }
   if (deps.noteAsk || deps.noteNotice) model.notes = { confirm: deps.noteAsk ?? null, notice: deps.noteNotice ?? null }
   if (deps.toolNotice) model.toolNotice = deps.toolNotice
+  if (deps.busy) model.status.busy = deps.busy
   if (deps.clashResult) {
     // The rule's text as it is now, so an edit shows; a rule retired or gone takes the result away.
     const left = deps.clashResult
@@ -1707,22 +1747,25 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
   }
 
   return {
-    onSave: id => guarded($, () => oneAtATime(id, () => save(id))),
-    onEdit: (id, text) => guarded($, () => oneAtATime(id, () => save(id, { text }))),
+    onSave: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => save(id)))),
+    onEdit: (id, text) => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => save(id, { text })))),
     onChangeScope: (id, scope) => guarded($, () => changeScope(id, scope)),
     onMakeHard: id => guarded($, () => previewHard(id)),
-    onSaveAsHard: id => guarded($, () => oneAtATime(id, () => save(id, { hard: true }))),
+    onSaveAsHard: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => save(id, { hard: true })))),
     onDismiss: (id, reason: DismissReason) =>
       guarded($, () =>
-        oneAtATime(id, () => dismiss(id, reason === 'not_rule' ? 'offer_not_rule' : 'offer_dismissed')),
+        oneAtATime(
+          id,
+          busyWith($, 'Dismissing…', () => dismiss(id, reason === 'not_rule' ? 'offer_not_rule' : 'offer_dismissed')),
+        ),
       ),
-    onReplace: id => guarded($, () => oneAtATime(id, () => save(id))),
-    onKeepBoth: id => guarded($, () => oneAtATime(id, () => keepBoth(id))),
-    onKeepOld: id => guarded($, () => oneAtATime(id, () => dismiss(id, 'offer_dismissed'))),
-    onBothApply: id => guarded($, () => oneAtATime(id, () => bothApply(id))),
-    onUseNote: id => guarded($, () => oneAtATime(id, () => useNote(id))),
-    onMerge: (id, text) => guarded($, () => oneAtATime(id, () => merge(id, text))),
-    onKeepRule: id => guarded($, () => oneAtATime(id, () => keepRule(id))),
+    onReplace: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => save(id)))),
+    onKeepBoth: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => keepBoth(id)))),
+    onKeepOld: id => guarded($, () => oneAtATime(id, busyWith($, 'Dismissing…', () => dismiss(id, 'offer_dismissed')))),
+    onBothApply: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => bothApply(id)))),
+    onUseNote: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => useNote(id)))),
+    onMerge: (id, text) => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => merge(id, text)))),
+    onKeepRule: id => guarded($, () => oneAtATime(id, busyWith($, 'Saving…', () => keepRule(id)))),
     onClashResultDone: () =>
       guarded($, async () => {
         await update($, clashResult, () => null)
@@ -1741,10 +1784,14 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
         if (updated === undefined) await redraw()
         else await settle({ type: 'rule_edited', ruleId: id, change: hard ? 'hard' : 'soft' })
       }),
-    onRuleRetire: id => guarded($, () => oneNoteAtATime(() => retireRule(id))),
-    onRestore: id => guarded($, () => oneNoteAtATime(() => restoreAction(id))),
-    onRemoveAllProven: () => guarded($, () => oneNoteAtATime(removeAllProven)),
-    onRemoveNote: (id, confirmed) => guarded($, () => oneNoteAtATime(() => removeNoteAction(id, confirmed === true))),
+    onRuleRetire: id => guarded($, () => oneNoteAtATime(busyWith($, 'Retiring…', () => retireRule(id)))),
+    onRestore: id => guarded($, () => oneNoteAtATime(busyWith($, 'Restoring…', () => restoreAction(id)))),
+    onRemoveAllProven: () => guarded($, () => oneNoteAtATime(busyWith($, 'Removing…', removeAllProven))),
+    onRemoveNote: (id, confirmed) => guarded($, () => oneNoteAtATime(
+          confirmed === true
+            ? busyWith($, 'Removing…', () => removeNoteAction(id, true))
+            : () => removeNoteAction(id, false),
+        )),
     onRemoveNoteCancel: () => guarded($, closeNoteQuestion),
     onReview: () => guarded($, reviewFirstRun),
     onNotNow: () => guarded($, declineFirstRun),

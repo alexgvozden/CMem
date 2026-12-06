@@ -371,6 +371,16 @@ test('Block if broken preview: the count, the calls and Save as blocking', async
   await ui.unmount()
 })
 
+test('8.20: the top line ends with the busy word while an action runs', async ($, on) => {
+  const base = baseModel()
+  const { ui } = await mountView($, on, { ...base, status: { ...base.status, busy: 'Saving…' }, offers: [NEW_OFFER] })
+  const drawn = await lines(ui)
+  show('busy', drawn)
+  // At this narrow width the word wraps to its own row, as status parts do.
+  expect(drawn.slice(0, 2)).toEqual(['CMem · key set · classifier on · 6 yours · 4 this project', 'Saving…'])
+  await ui.unmount()
+})
+
 test('update offer: old and new with Use new, Keep both and Keep old, and the hint', async ($, on) => {
   const { ui } = await mountView($, on, { ...baseModel(), offers: [UPDATE_OFFER] })
   const drawn = await lines(ui)

@@ -137,6 +137,8 @@ declare module 'claude-code' {
       toolNotice: { text: string } | null
       /** The last prompt the classifier missed, for Try again; in memory only, never written. */
       missedPrompt: string | null
+      /** The running button action's word for the top line (step 8.20), e.g. "Saving…"; in memory only. */
+      paneBusy: string | null
       /** The rule a note-clash choice left (step 8.14), shown with Edit until Done; in memory only. */
       clashResult: {
         choice: 'both' | 'note' | 'merge' | 'keep'
