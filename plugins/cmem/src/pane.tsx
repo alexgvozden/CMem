@@ -182,6 +182,22 @@ export type PaneModel = {
   notes?: { confirm: PaneNoteAsk; notice: PaneNoteNotice }
   /** The tool notice on the Offers tab (step 8.5); absent or null, it is not drawn. */
   toolNotice?: PaneToolNotice
+  /** The rule a note-clash choice left (step 8.14), on the Offers tab until Done; absent or null, not drawn. */
+  clashResult?: PaneClashResult
+}
+
+/** A note clash's choice: Both apply, Use the note, Merge, or Keep the rule. */
+export type ClashChoice = 'both' | 'note' | 'merge' | 'keep'
+
+/** The rule a clash choice left: the choice, the rule's id and its text now. */
+export type PaneClashResult = { choice: ClashChoice; ruleId: string; text: string } | null
+
+/** The one line that says what a clash choice did. */
+export const CLASH_RESULT_WORDS: Record<ClashChoice, string> = {
+  both: 'Saved: both rules apply',
+  note: "The note's rule replaced the rule",
+  merge: 'Merged rule saved',
+  keep: 'Kept the rule; note linked',
 }
 
 export type DismissReason = 'not_rule' | 'not_now'
@@ -219,6 +235,8 @@ export type PaneHandlers = {
   onMerge: (offerId: string, text: string) => EditAct
   /** Note clash: Keep the rule, which links the note to it. */
   onKeepRule: (offerId: string) => Act
+  /** Clash result: Done, or the person moved to another offer or saved an edit; it goes away. */
+  onClashResultDone: () => Act
   /** Rules: Edit, with the new text. */
   onRuleEdit: (ruleId: string, text: string) => EditAct
   /** Rules: Make hard or Make soft. */
@@ -543,7 +561,8 @@ export async function renderPaneView(
 
   const { status, offers, rules, activity, firstRun } = model
   const toolNotice = model.toolNotice ?? null
-  const tab: PaneTab = picked ?? (offers.length > 0 || firstRun || toolNotice ? 'offers' : 'rules')
+  const clashResult = model.clashResult ?? null
+  const tab: PaneTab = picked ?? (offers.length > 0 || firstRun || toolNotice || clashResult ? 'offers' : 'rules')
 
   const setTab = (to: PaneTab) => view.update(tabAtom, () => to)
   const closeEdit = () => view.update(editAtom, () => null)
@@ -681,8 +700,10 @@ export async function renderPaneView(
         </Box>,
       )
       used += rowsOf(TOOL_NOTICE) + rowsOf(remark) + 1
-      if (offers.length > 0 || firstRun || status.review) body.push(gap('gap-tool-notice'))
+      if (offers.length > 0 || firstRun || status.review || clashResult) body.push(gap('gap-tool-notice'))
     }
+
+    if (clashResult && !status.shadow) drawClashResult(clashResult)
 
     if (firstRun) {
       const heading = `Review ${plural(firstRun.notes, 'memory note')} from ${plural(firstRun.projects, 'project')}?`
@@ -734,7 +755,7 @@ export async function renderPaneView(
     if ((status.review || skippedLine !== '') && offers.length > 0) body.push(gap('gap-review'))
 
     if (offers.length === 0) {
-      if (!firstRun && !status.review && !toolNotice) {
+      if (!firstRun && !status.review && !toolNotice && !clashResult) {
         body.push(
           <Text key="offers-empty" dimColor>
             {EMPTY_HINT}
@@ -780,6 +801,71 @@ export async function renderPaneView(
     used += Math.min(room, others.length)
   }
 
+  /**
+   * What a note-clash choice left (step 8.14): one line on what happened, the
+   * rule's text, and Edit (the Rules tab's edit field for that rule) and Done.
+   */
+  function drawClashResult(result: NonNullable<PaneClashResult>): void {
+    const ruleId = result.ruleId
+    const words = CLASH_RESULT_WORDS[result.choice]
+    const line = cut(shown(result.text), (cols - 2) * 2)
+    const editing = edit?.kind === 'rule' && edit.id === ruleId
+    body.push(
+      <Text key="clash-result-head" bold color={ACCENT} wrap="truncate-end">
+        {cut(words, cols)}
+      </Text>,
+    )
+    used += 1
+    // While the field is open it holds the text, so the line is not drawn twice.
+    if (!editing) {
+      body.push(
+        <Box key="clash-result-text" paddingLeft={2}>
+          <Text>{line}</Text>
+        </Box>,
+      )
+      used += Math.max(1, Math.ceil(line.length / Math.max(1, cols - 2)))
+    }
+    if (editing) {
+      body.push(
+        <Input
+          key="clash-result-edit-field"
+          value={maskKeys(result.text)}
+          submitLabel="Save"
+          onSubmit={async (value: string) => {
+            if ((await handlers.onRuleEdit(ruleId, value)) === false) return
+            await closeEdit()
+            await handlers.onClashResultDone()
+          }}
+        />,
+      )
+      used += 1
+    }
+    body.push(
+      <Box key="clash-result-actions" flexDirection="row" columnGap={2}>
+        <Button key="clash-result-edit" onPress={() => toggleEdit({ kind: 'rule', id: ruleId })}>
+          {editing ? 'Cancel edit' : 'Edit'}
+        </Button>
+        <Button
+          key="clash-result-done"
+          onPress={async () => {
+            if (editing) await closeEdit()
+            await handlers.onClashResultDone()
+          }}
+        >
+          Done
+        </Button>
+      </Box>,
+    )
+    used += 1
+    if (offers.length > 0 || firstRun || status.review) body.push(gap('gap-clash-result'))
+  }
+
+  /** Moving to another offer: the clash result goes, then the index moves. */
+  async function moveTo(next: number): Promise<void> {
+    if (clashResult) await handlers.onClashResultDone()
+    await view.update(offerIndexAtom, () => next)
+  }
+
   function cardHeading(heading: string, index: number | undefined): void {
     body.push(
       <Box key="offer-heading" flexDirection="row">
@@ -791,14 +877,14 @@ export async function renderPaneView(
               key="offer-prev"
               plain
               label="‹"
-              onPress={() => view.update(offerIndexAtom, () => (index - 1 + offers.length) % offers.length)}
+              onPress={() => moveTo((index - 1 + offers.length) % offers.length)}
             />
             <Text> </Text>
             <Button
               key="offer-next"
               plain
               label="›"
-              onPress={() => view.update(offerIndexAtom, () => (index + 1) % offers.length)}
+              onPress={() => moveTo((index + 1) % offers.length)}
             />
           </Box>
         )}

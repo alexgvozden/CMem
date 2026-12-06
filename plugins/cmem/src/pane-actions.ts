@@ -36,11 +36,13 @@ import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSumma
 import { hasToolCondition, matchTool, patternFromWords } from './match'
 import type { ToolCall } from './match'
 import type {
+  ClashChoice,
   ClassifierState,
   CmemOnlyStatus,
   DismissReason,
   FirstRunOffer,
   PaneActivity,
+  PaneClashResult,
   PaneCmemOnly,
   PaneHandlers,
   PaneHardPreview,
@@ -102,6 +104,19 @@ const noteNotice = atom({ plugin: 'cmem', key: 'noteNotice' } as const, null as 
 
 /** A remark about the user's own tool (step 8.5), shown until Dismiss. */
 const toolNotice = atom({ plugin: 'cmem', key: 'toolNotice' } as const, null as PaneToolNotice)
+
+/**
+ * The rule a note-clash choice left (step 8.14): the choice, and the rule's id
+ * and project. In memory only, until Done; the model reads the rule's text.
+ */
+export type ClashResultState = {
+  choice: ClashChoice
+  ruleId: string
+  /** The rule's project, for a project rule outside this session's project. */
+  project?: string
+} | null
+
+const clashResult = atom({ plugin: 'cmem', key: 'clashResult' } as const, null as ClashResultState)
 
 /** Sets the tool notice the next render shows; `null` takes it away. */
 export async function setToolNotice($: EngineInterface, notice: PaneToolNotice): Promise<void> {
@@ -207,6 +222,7 @@ export async function readPaneState(
   noteAsk: PaneNoteAsk
   noteNotice: PaneNoteNotice
   toolNotice: PaneToolNotice
+  clashResult: ClashResultState
 }> {
   return {
     scopeOverrides: (await read($, scopes)) ?? {},
@@ -217,6 +233,7 @@ export async function readPaneState(
     noteAsk: (await read($, noteAsk)) ?? null,
     noteNotice: (await read($, noteNotice)) ?? null,
     toolNotice: (await read($, toolNotice)) ?? null,
+    clashResult: (await read($, clashResult)) ?? null,
   }
 }
 
@@ -320,6 +337,8 @@ export type PaneModelDeps = {
   noteNotice?: PaneNoteNotice
   /** The tool notice (step 8.5), from `readPaneState`. */
   toolNotice?: PaneToolNotice
+  /** The rule the last clash choice left, from `readPaneState`; its text is read afresh. */
+  clashResult?: ClashResultState
   /** The plugin's folder, for the key command in an error's guidance. */
   pluginRoot?: string
 }
@@ -708,6 +727,14 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
   }
   if (deps.noteAsk || deps.noteNotice) model.notes = { confirm: deps.noteAsk ?? null, notice: deps.noteNotice ?? null }
   if (deps.toolNotice) model.toolNotice = deps.toolNotice
+  if (deps.clashResult) {
+    // The rule's text as it is now, so an edit shows; a rule retired or gone takes the result away.
+    const left = deps.clashResult
+    const rule = await findNamed(left.ruleId, left.project)
+    if (rule !== undefined && rule.status !== 'retired') {
+      model.clashResult = { choice: left.choice, ruleId: left.ruleId, text: rule.text } satisfies PaneClashResult
+    }
+  }
   return model
 }
 
@@ -1148,13 +1175,30 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     if (saved && old !== undefined && noteHash !== undefined && offer?.note && old.sourceRef === offer.note) {
       await deps.store.updateRule(queryOf(old), old.id, { noteHash })
     }
+    if (saved) await leaveSaved('both', id, offer)
     return saved
   }
 
+  /**
+   * Holds the rule a clash choice left, for the pane to show with Edit and
+   * Done (step 8.14), and redraws. In memory only.
+   */
+  const leaveResult = async (choice: ClashChoice, ruleId: string, project: string | undefined): Promise<void> => {
+    await update($, clashResult, () => ({ choice, ruleId, ...(project === undefined ? {} : { project }) }))
+    await redraw()
+  }
+
+  /** The rule a save from this offer wrote: its id, under the project the offer was captured in. */
+  const leaveSaved = async (choice: ClashChoice, id: string, offer: Offer | undefined): Promise<void> =>
+    leaveResult(choice, ruleIdFor(id), offer?.project ?? offer?.draft.project)
+
   /** Note clash, Use the note: the note's rule replaces the old one. */
   const useNote = async (id: string): Promise<boolean> => {
-    const noteHash = await noteHashOf(await offerById(id))
-    return save(id, noteHash === undefined ? {} : { noteHash })
+    const offer = await offerById(id)
+    const noteHash = await noteHashOf(offer)
+    const saved = await save(id, noteHash === undefined ? {} : { noteHash })
+    if (saved) await leaveSaved('note', id, offer)
+    return saved
   }
 
   /** Note clash, Merge: one rule with the person's text replaces the old one; the note stays. */
@@ -1163,8 +1207,11 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       await toast(EMPTY_TEXT_TOAST)
       return false
     }
-    const noteHash = await noteHashOf(await offerById(id))
-    return save(id, { text, ...(noteHash === undefined ? {} : { noteHash }) })
+    const offer = await offerById(id)
+    const noteHash = await noteHashOf(offer)
+    const saved = await save(id, { text, ...(noteHash === undefined ? {} : { noteHash }) })
+    if (saved) await leaveSaved('merge', id, offer)
+    return saved
   }
 
   /** What Keep the rule says when the rule already stands for another note. */
@@ -1201,6 +1248,7 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await deps.store.removeOffer(id)
     await forget(id)
     await settle({ type: 'offer_accepted', offerId: id, ruleId: found.rule.id })
+    await leaveResult('keep', found.rule.id, found.rule.project)
     return true
   }
 
@@ -1448,6 +1496,11 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onUseNote: id => guarded($, () => oneAtATime(id, () => useNote(id))),
     onMerge: (id, text) => guarded($, () => oneAtATime(id, () => merge(id, text))),
     onKeepRule: id => guarded($, () => oneAtATime(id, () => keepRule(id))),
+    onClashResultDone: () =>
+      guarded($, async () => {
+        await update($, clashResult, () => null)
+        await redraw()
+      }),
     onRuleEdit: (id, text) => guarded($, () => updateRule(id, { text })),
     onRuleSetHard: (id, hard) =>
       guarded($, async () => {

@@ -124,6 +124,12 @@ declare module 'claude-code' {
       toolNotice: { text: string } | null
       /** The last prompt the classifier missed, for Try again; in memory only, never written. */
       missedPrompt: string | null
+      /** The rule a note-clash choice left (step 8.14), shown with Edit until Done; in memory only. */
+      clashResult: {
+        choice: 'both' | 'note' | 'merge' | 'keep'
+        ruleId: string
+        project?: string
+      } | null
     }
   }
 }

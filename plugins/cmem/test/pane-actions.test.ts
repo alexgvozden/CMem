@@ -886,8 +886,68 @@ function noteClash(old: Partial<Rule> = {}) {
   const handlers = paneHandlers(engine, { store, log: log.log, notes })
   const rules = (): Rule[] => readJson<Rule[]>(files, userRulesPath(ROOT))
   const offers = (): Offer[] => readJson<Offer[]>(files, offersPath(ROOT))
-  return { handlers, rules, offers, log, toasts }
+  return { handlers, rules, offers, log, toasts, store, engine }
 }
+
+/** The clash result the pane draws now, from its state and the rule files. */
+async function clashResultNow(clash: ReturnType<typeof noteClash>) {
+  const state = await readPaneState(clash.engine)
+  const model = await buildPaneModel({
+    store: clash.store,
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    clashResult: state.clashResult,
+  })
+  return { state: state.clashResult, shown: model.clashResult }
+}
+
+test('8.14: each clash choice leaves its rule for the pane to show with Edit', async () => {
+  const both = noteClash()
+  await both.handlers.onBothApply('o-4')
+  expect((await clashResultNow(both)).shown).toEqual({ choice: 'both', ruleId: 'r-o-4', text: 'Run unit tests locally' })
+
+  const note = noteClash()
+  await note.handlers.onUseNote('o-4')
+  expect((await clashResultNow(note)).shown).toEqual({ choice: 'note', ruleId: 'r-o-4', text: 'Run unit tests locally' })
+
+  const merge = noteClash()
+  await merge.handlers.onMerge('o-4', 'Run unit tests locally; the full suite runs on CI')
+  expect((await clashResultNow(merge)).shown).toEqual({
+    choice: 'merge',
+    ruleId: 'r-o-4',
+    text: 'Run unit tests locally; the full suite runs on CI',
+  })
+
+  const keep = noteClash()
+  await keep.handlers.onKeepRule('o-4')
+  expect((await clashResultNow(keep)).shown).toEqual({ choice: 'keep', ruleId: 'r-ci', text: 'Run tests on CI, not locally' })
+})
+
+test('8.14: an edit from the clash result changes that rule; Done clears the result', async () => {
+  const clash = noteClash()
+  await clash.handlers.onBothApply('o-4')
+  expect(await clash.handlers.onRuleEdit('r-o-4', 'Run unit tests locally before each push')).toBe(true)
+  expect(clash.rules().find(item => item.id === 'r-o-4')?.text).toBe('Run unit tests locally before each push')
+  expect(clash.rules().find(item => item.id === 'r-ci')?.text).toBe('Run tests on CI, not locally')
+  expect((await clashResultNow(clash)).shown?.text).toBe('Run unit tests locally before each push')
+
+  expect(await clash.handlers.onClashResultDone()).toBe(true)
+  const done = await clashResultNow(clash)
+  expect(done.state).toBeNull()
+  expect(done.shown).toBeUndefined()
+})
+
+test('8.14: a refused choice and a Keep the rule that only drops the offer leave no result', async () => {
+  const merge = noteClash()
+  await merge.handlers.onMerge('o-4', '   ')
+  expect((await clashResultNow(merge)).state).toBeNull()
+
+  const linked = noteClash({ source: 'auto-memory', sourceRef: '/home/user/.claude/projects/my-app/memory/ci.md' })
+  await linked.handlers.onKeepRule('o-4')
+  expect((await clashResultNow(linked)).state).toBeNull()
+})
 
 test('Both apply keeps the old rule and adds the note rule with the note hash', async () => {
   const { handlers, rules, offers, log } = noteClash()

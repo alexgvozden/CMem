@@ -2,7 +2,15 @@ import type { Atom } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { PANE_ROWS, renderPaneView } from '../src/pane'
-import type { PaneActivity, PaneHandlers, PaneModel, PaneOffer, PaneRule, PaneViewStore } from '../src/pane'
+import type {
+  PaneActivity,
+  PaneClashResult,
+  PaneHandlers,
+  PaneModel,
+  PaneOffer,
+  PaneRule,
+  PaneViewStore,
+} from '../src/pane'
 
 const VIEW = 'cmem-view'
 /**
@@ -47,6 +55,7 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onUseNote',
     'onMerge',
     'onKeepRule',
+    'onClashResultDone',
     'onRuleEdit',
     'onRuleSetHard',
     'onRuleRetire',
@@ -408,6 +417,103 @@ test('note clash between two notes with no rule: only Keep both', async ($, on) 
   await ui.unmount()
 })
 
+const CLASH_RESULT_TEXT = 'Run the unit tests locally before each commit'
+
+test('clash result: each choice says what happened, shows the rule, Edit and Done', async ($, on) => {
+  const words: Array<[NonNullable<PaneClashResult>['choice'], string]> = [
+    ['both', 'Saved: both rules apply'],
+    ['note', "The note's rule replaced the rule"],
+    ['merge', 'Merged rule saved'],
+    ['keep', 'Kept the rule; note linked'],
+  ]
+  // One mount per test: the model changes between the choices.
+  const { ui, calls, box } = await mountView($, on, baseModel())
+  for (const [choice, head] of words) {
+    const clashResult: PaneClashResult = { choice, ruleId: 'r-o-4', text: CLASH_RESULT_TEXT }
+    box.model = { ...baseModel(), clashResult }
+    calls.length = 0
+    await ui.redraw()
+    const drawn = await lines(ui)
+    if (choice === 'both') show('clash result', drawn)
+    // The Offers tab opens on it, with no "no offers" hint under it.
+    expect(below(drawn)[0]).toBe('Offers 0 · Rules 0 · Activity')
+    const at = drawn.indexOf(head)
+    expect(at).toBeGreaterThan(0)
+    expect(drawn.slice(at, at + 3)).toEqual([head, CLASH_RESULT_TEXT, '[ Edit ][ Done ]'])
+    const headText = await ui.find({ type: 'Text', text: new RegExp(`^${head}$`) })
+    expect(headText?.props.bold).toBe(true)
+    expect(headText?.props.color).toBeDefined()
+    expect((await ui.find({ key: 'clash-result-actions' }))?.props.columnGap).toBe(2)
+    expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+    await ui.press({ plugin: OWNER, key: 'clash-result-done' })
+    expect(calls).toEqual([['onClashResultDone']])
+  }
+  await ui.unmount()
+})
+
+test('clash result editing: Edit opens the rule field, Save edits that rule and clears the result', async ($, on) => {
+  const clashResult: PaneClashResult = { choice: 'both', ruleId: 'r-o-4', text: CLASH_RESULT_TEXT }
+  const { ui, calls, values } = await mountView($, on, { ...baseModel(), clashResult })
+  await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
+  expect(values.get('paneEdit')).toEqual({ kind: 'rule', id: 'r-o-4' })
+  const drawn = await lines(ui)
+  show('clash result editing', drawn)
+  expect((await ui.find({ key: 'clash-result-edit-field' }))?.props.value).toBe(CLASH_RESULT_TEXT)
+  expect(drawn).toContain('[ Cancel edit ][ Done ]')
+  // The field holds the text; it is not drawn a second time above it.
+  expect(drawn.filter(line => line === CLASH_RESULT_TEXT)).toEqual([])
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.input({ plugin: OWNER, key: 'clash-result-edit-field', text: 'Run the unit tests before each push', kind: 'submit' })
+  expect(calls).toEqual([['onRuleEdit', 'r-o-4', 'Run the unit tests before each push'], ['onClashResultDone']])
+  expect(values.get('paneEdit')).toBe(null)
+  expect(await ui.find({ key: 'clash-result-edit-field' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('clash result: a failed edit keeps the field and the result; Cancel edit closes the field', async ($, on) => {
+  const clashResult: PaneClashResult = { choice: 'merge', ruleId: 'r-3', text: 'Run tests on CI, not locally' }
+  const { ui, calls } = await mountView($, on, { ...baseModel(), clashResult }, {
+    onRuleEdit: async () => false,
+  })
+  await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
+  await ui.input({ plugin: OWNER, key: 'clash-result-edit-field', text: '', kind: 'submit' })
+  expect(await ui.find({ key: 'clash-result-edit-field' })).toBeDefined()
+  expect(calls).toEqual([])
+  await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
+  expect(await ui.find({ key: 'clash-result-edit-field' })).toBeUndefined()
+  expect(await lines(ui)).toContain('[ Edit ][ Done ]')
+  await ui.unmount()
+})
+
+test('clash result: moving to another offer clears it', async ($, on) => {
+  const clashResult: PaneClashResult = { choice: 'keep', ruleId: 'r-3', text: 'Run tests on CI, not locally' }
+  const { ui, calls, values } = await mountView($, on, { ...baseModel(), offers: [NEW_OFFER, SECOND_OFFER], clashResult })
+  const drawn = await lines(ui)
+  // The result sits above the offer card, a blank row between them.
+  const at = drawn.indexOf('Kept the rule; note linked')
+  expect(drawn.slice(at, at + 5)).toEqual([
+    'Kept the rule; note linked',
+    'Run tests on CI, not locally',
+    '[ Edit ][ Done ]',
+    ' ',
+    'Offer 1 of 2 ‹ ›',
+  ])
+  await ui.press({ plugin: OWNER, key: 'offer-next' })
+  expect(calls).toEqual([['onClashResultDone']])
+  expect(values.get('offerIndex')).toBe(1)
+  await ui.unmount()
+})
+
+test('a shadow pane draws no clash result', async ($, on) => {
+  const model = baseModel()
+  model.status = { ...model.status, shadow: true }
+  const clashResult: PaneClashResult = { choice: 'both', ruleId: 'r-o-4', text: CLASH_RESULT_TEXT }
+  const { ui } = await mountView($, on, { ...model, clashResult })
+  expect(await ui.find({ type: 'Text', text: /^Saved: both rules apply$/ })).toBeUndefined()
+  expect(await ui.find({ key: 'clash-result-done' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('rules: filter, two groups, marks, the action row and the note tags', async ($, on) => {
   const rules: PaneRule[] = [
     ...RULES,
@@ -601,6 +707,36 @@ test('activity details: a press shows the row details, a second press hides them
   const closed = await lines(ui)
   expect(closed.includes('Details')).toBe(false)
   expect(below(closed)[2]).toBe('  21:22  added    2 rules to your prompt')
+  await ui.unmount()
+})
+
+test('activity details trigger: a refused row names the tool and command, an added row the words', async ($, on) => {
+  const activity: PaneActivity[] = ACTIVITY.map(row =>
+    row.key === 'a-1'
+      ? { ...row, details: [row.details[0], 'Tool: Bash', 'Command: npm test -- --watch=false', ...row.details.slice(1)] }
+      : row.key === 'a-2'
+        ? { ...row, details: [row.details[0], 'Matched: tests, CI', ...row.details.slice(1)] }
+        : row,
+  )
+  const { ui } = await mountView($, on, { ...baseModel(), rules: RULES, activity })
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-1' })
+  const drawn = await lines(ui)
+  show('activity details trigger', drawn)
+  const at = drawn.indexOf('Details')
+  expect(drawn.slice(at + 1, at + 5)).toEqual([
+    '2026-12-05 21:22:04',
+    'Tool: Bash',
+    'Command: npm test -- --watch=false',
+    'Rule: Run tests on CI, not locally',
+  ])
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-2' })
+  const added = await lines(ui)
+  show('activity details matched', added)
+  const from = added.indexOf('Details')
+  expect(added.slice(from + 1, from + 3)).toEqual(['2026-12-05 21:22:01', 'Matched: tests, CI'])
+  expect(rowsOf(added)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.unmount()
 })
 

@@ -7,6 +7,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 ### Added
 
 - Activity details show what triggered a row (the prompt an offer was heard in, the refused tool and command, the words that matched) and OpenRouter's own error message.
+- After a note-clash choice (Both apply, Use the note, Merge, Keep the rule) the pane shows the resulting rule with Edit and Done.
 
 ## [0.2.0] - 2026-12-06
 
