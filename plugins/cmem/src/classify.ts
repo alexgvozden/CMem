@@ -70,16 +70,42 @@ export type ClassifyInput = {
   now?: () => number
 }
 
-const DETAIL_MAX = 300
+const DETAIL_MAX = 400
+
+/** The most of OpenRouter's own error message a detail keeps. */
+const MESSAGE_MAX = 160
 
 const TIMEOUT = Symbol('timeout')
 
 /**
- * The only detail an error event carries: the HTTP status and a length, never
- * the response body or the model's content.
+ * OpenRouter's own `error.message` from an error body, whitespace collapsed
+ * and cut to 160 characters; undefined when the body is not JSON or has none.
+ * It is OpenRouter's text about the failure, never the request or the prompt.
  */
-function sizeOf(text: string, status: number): string {
-  return `status ${status}, ${text.length} chars`
+function errorMessageOf(text: string): string | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const error = (parsed as { error?: unknown } | null)?.error
+  const message = error && typeof error === 'object' ? (error as { message?: unknown }).message : undefined
+  if (typeof message !== 'string') return undefined
+  const flat = message.replace(/\s+/g, ' ').trim()
+  if (flat === '') return undefined
+  return flat.length > MESSAGE_MAX ? `${flat.slice(0, MESSAGE_MAX - 1)}…` : flat
+}
+
+/**
+ * The detail an error event carries: the HTTP status and a length and, for an
+ * error body (`withMessage`), OpenRouter's own `error.message` in quotes. Never
+ * the rest of the response body or the model's content; the caller masks keys.
+ */
+function sizeOf(text: string, status: number, withMessage = false): string {
+  const size = `status ${status}, ${text.length} chars`
+  const message = withMessage ? errorMessageOf(text) : undefined
+  return message === undefined ? size : `${size}: "${message}"`
 }
 
 function isStringArray(v: unknown): v is string[] {
@@ -163,8 +189,8 @@ function both(names: readonly string[]): string {
 function readAnswer(status: number, text: string, primary: string): Attempt {
   const fail = (reason: ClassifyErrorReason, detail?: string): Attempt => ({ ok: false, reason, detail })
   if (status < 200 || status >= 300) {
-    if (isNoEndpoints(status, text)) return fail('no_endpoints', sizeOf(text, status))
-    return fail(`http_${status}`, sizeOf(text, status))
+    if (isNoEndpoints(status, text)) return fail('no_endpoints', sizeOf(text, status, true))
+    return fail(`http_${status}`, sizeOf(text, status, true))
   }
   let parsed: unknown
   try {
@@ -176,8 +202,8 @@ function readAnswer(status: number, text: string, primary: string): Attempt {
   // OpenRouter may answer 200 with an error object when routing fails.
   if (envelope && typeof envelope === 'object' && envelope.error !== undefined && !envelope.choices) {
     const errText = JSON.stringify(envelope.error)
-    if (isNoEndpoints(0, errText)) return fail('no_endpoints', sizeOf(text, status))
-    return fail('bad_json', sizeOf(text, status))
+    if (isNoEndpoints(0, errText)) return fail('no_endpoints', sizeOf(text, status, true))
+    return fail('bad_json', sizeOf(text, status, true))
   }
   const content = Array.isArray(envelope?.choices) ? envelope.choices[0]?.message?.content : undefined
   if (typeof content !== 'string') return fail('bad_json', 'no message content')
@@ -198,7 +224,9 @@ function readAnswer(status: number, text: string, primary: string): Attempt {
  * the fallback, takes the first good answer and aborts the other. Returns the
  * answer and the model that gave it, or `undefined` after logging exactly one
  * `classify_error` event, whose detail says how long it waited, which models
- * were tried and how big the request was: never prompt text, never the key.
+ * were tried, how big the request was and, for an error body, OpenRouter's own
+ * `error.message` (masked, at most 160 characters): never the request or
+ * prompt text, never the key.
  */
 export async function classify({ prompt, rules, key, fetch, sleep, log, instructions, now = Date.now }: ClassifyInput): Promise<ClassifyResult | undefined> {
   const { primary, fallback } = MODELS_CONFIG.picked

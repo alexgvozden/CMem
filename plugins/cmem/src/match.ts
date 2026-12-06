@@ -210,6 +210,28 @@ export function matchPrompt(rules: Rule[], promptText: string, projectKey?: stri
 }
 
 /**
+ * The rules' own `when.words` that a prompt matched, trimmed, without
+ * repeats (ignoring case) and at most `max`. A rule brought in by `always`
+ * alone adds nothing. Only rule words, never other prompt text.
+ */
+export function matchedWords(rules: readonly Rule[], promptText: string, max = 10): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const rule of rules) {
+    for (const word of rule.when?.words ?? []) {
+      if (out.length >= max) return out
+      if (!wordMatches(word, promptText)) continue
+      const trimmed = (word as string).trim()
+      const key = trimmed.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(trimmed)
+    }
+  }
+  return out
+}
+
+/**
  * The active rules in scope that a tool call brings into play: the tool name is
  * in `when.tools` (an empty or absent list means any tool) and, when a
  * `when.match` pattern is set, it matches the command or file path. A rule

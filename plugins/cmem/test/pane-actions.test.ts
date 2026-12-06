@@ -328,8 +328,37 @@ test('activity maps events to verbs, newest first, and skips a missing rule', as
   ])
   const saved = model.activity.find(line => line.verb === 'saved')!
   expect(saved.key).toBe('2026-12-06T21:18:00-0')
-  expect(saved.details).toEqual(['2026-12-06 21:18:00', 'Offer: Use pnpm.', 'Became rule r-1'])
+  expect(saved.details).toEqual(['2026-12-06 21:18:00', 'Offer: Use pnpm.', 'Heard in: excerpt for o-1', 'Became rule r-1'])
   expect(new Set(model.activity.map(line => line.key)).size).toBe(model.activity.length)
+  // Older events hold no tool, command or words, so no such lines.
+  const added = model.activity.find(line => line.verb === 'added')!
+  expect(added.details.some(line => line.startsWith('Matched:'))).toBe(false)
+  expect(refused.details.some(line => line.startsWith('Tool:') || line.startsWith('Command:'))).toBe(false)
+})
+
+test('activity details show what triggered a row: Heard in, Tool, Command and Matched', async () => {
+  const fake = 'sk-or-v1-' + 'a'.repeat(40)
+  const events: PaneEventLine[] = [
+    { ts: '2026-12-06T21:20:00', type: 'offer_shown', offerId: 'o-1' },
+    { ts: '2026-12-06T21:22:00', type: 'rule_denied', ruleId: 'r-1', tool: 'Bash', command: `pnpm test --token ${fake}` },
+    { ts: '2026-12-06T21:23:00', type: 'rule_injected', ruleIds: ['r-1'], words: ['deploy', 'tests'] },
+  ]
+  const model = await buildPaneModel({
+    store: lists([offer({ id: 'o-1', draft: { text: 'Use pnpm.' } })], [rule({ id: 'r-1', text: 'Run tests on CI' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events,
+    now: NOW,
+  })
+
+  const offered = model.activity.find(line => line.verb === 'offered')!
+  expect(offered.details).toEqual(['2026-12-06 21:20:00', 'Offer: Use pnpm.', 'Heard in: excerpt for o-1'])
+  const refused = model.activity.find(line => line.verb === 'refused')!
+  expect(refused.details[1]).toBe('Tool: Bash')
+  expect(refused.details[2]?.startsWith('Command: pnpm test --token ')).toBe(true)
+  expect(JSON.stringify(refused.details)).not.toContain(fake)
+  const added = model.activity.find(line => line.verb === 'added')!
+  expect(added.details[1]).toBe('Matched: deploy, tests')
 })
 
 // The handlers: one store change and one event per button.

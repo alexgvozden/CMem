@@ -144,6 +144,31 @@ test('error events carry only the reason, status and length, never the body or c
   }
 })
 
+test("an error's detail carries OpenRouter's error.message, collapsed and capped, never the prompt", async () => {
+  const message = `Rate limit   exceeded:\n try again later. ${'z'.repeat(300)}`
+  const text = JSON.stringify({ error: { code: 429, message } })
+  const { result, events } = run(async () => respond(429, text))
+  expect(await result).toBe(undefined)
+  expect(events.length).toBe(1)
+  expect(events[0].reason).toBe('http_429')
+  const detail = events[0].detail ?? ''
+  expect(detail.startsWith(`status 429, ${text.length} chars: "Rate limit exceeded: try again later. z`)).toBe(true)
+  expect(detail).not.toContain('z'.repeat(200))
+  expect(detail).not.toContain('run tests before you commit')
+})
+
+test("a 200 with an error object carries its message, with a key-shaped string masked", async () => {
+  const fake = 'sk-or-v1-' + 'a'.repeat(40)
+  const text = JSON.stringify({ error: { code: 502, message: `Provider returned error for ${fake}` } })
+  const { result, events } = run(async () => respond(200, text))
+  expect(await result).toBe(undefined)
+  expect(events.length).toBe(1)
+  const detail = events[0].detail ?? ''
+  expect(detail).toContain('"Provider returned error for ')
+  expect(detail).not.toContain(fake)
+  expect(detail).not.toContain('run tests before you commit')
+})
+
 test('no request was sent without the privacy settings', async () => {
   // This test sends its own requests, so it does not depend on the order tests run in.
   ALL_SENT.length = 0

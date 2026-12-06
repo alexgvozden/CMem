@@ -128,11 +128,13 @@ function seeded(): Map<string, string> {
   return files
 }
 
-function events(files: Map<string, string>): { type: string; ruleId?: string; reason?: string }[] {
+type GuardEvent = { type: string; ruleId?: string; reason?: string; tool?: string; command?: string }
+
+function events(files: Map<string, string>): GuardEvent[] {
   return (files.get(EVENTS_FILE) ?? '')
     .split('\n')
     .filter(line => line.trim() !== '')
-    .map(line => JSON.parse(line) as { type: string; ruleId?: string; reason?: string })
+    .map(line => JSON.parse(line) as GuardEvent)
 }
 
 test('a matching hard rule refuses the call with a toast and one event', async ($, on) => {
@@ -158,12 +160,36 @@ test('a matching hard rule refuses the call with a toast and one event', async (
   expect(stored[0]?.stats.denied).toBe(1)
   expect(typeof stored[0]?.stats.lastFired).toBe('string')
 
-  // One event names the rule id, never its text or the command.
+  // One event names the rule id, the tool and the command, never the rule's text.
   const denied = events(files).filter(event => event.type === 'rule_denied')
   expect(denied).toHaveLength(1)
   expect(denied[0]?.ruleId).toBe('r1')
-  expect(JSON.stringify(denied[0])).not.toContain('pnpm test')
+  expect(denied[0]?.tool).toBe('Bash')
+  expect(denied[0]?.command).toBe('pnpm test')
   expect(JSON.stringify(denied[0])).not.toContain('Run tests on CI')
+})
+
+test('a refused command is kept masked and cut to 120 characters', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  sandbox(on, files)
+  const fake = 'sk-or-v1-' + 'a'.repeat(40)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const command = `KEY=${fake} pnpm test ${'x'.repeat(300)}`
+  await $.tool.call({ tool: 'Bash', command })
+  for (let i = 0; i < 40 && events(files).every(event => event.type !== 'rule_denied'); i++) {
+    await clock.settle()
+  }
+
+  const denied = events(files).filter(event => event.type === 'rule_denied')
+  expect(denied).toHaveLength(1)
+  expect(denied[0]?.tool).toBe('Bash')
+  const kept = denied[0]?.command ?? ''
+  expect(kept.length).toBeLessThanOrEqual(120)
+  expect(kept.startsWith('KEY=')).toBe(true)
+  expect(kept).toContain('pnpm test')
+  expect(files.get(EVENTS_FILE) ?? '').not.toContain(fake)
 })
 
 test('a call that matches no hard rule runs', async ($, on) => {

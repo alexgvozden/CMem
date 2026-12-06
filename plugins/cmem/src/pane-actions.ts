@@ -593,21 +593,38 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       ...(detail === undefined || detail === '' ? [] : [`What happened: ${detail}`]),
       ...errorHelp(reason, deps.pluginRoot),
     ]
+    // The prompt an offer was heard in (step 8.14); an offer from a note has its own Note line.
+    const heardIn = (offer: { excerpt?: string; note?: string } | undefined): string[] => {
+      if (offer === undefined || offer.note || typeof offer.excerpt !== 'string') return []
+      const excerpt = maskKeys(offer.excerpt).replace(/\s+/g, ' ').trim()
+      return excerpt === '' ? [] : [`Heard in: ${excerpt}`]
+    }
     if (event.type === 'rule_denied') {
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) push('refused', rule.text, ruleDetails(rule))
+      if (rule !== undefined) {
+        // Step 8.14: what was refused; older events hold neither.
+        const call: string[] = []
+        if (typeof event.tool === 'string' && event.tool !== '') call.push(`Tool: ${event.tool}`)
+        if (typeof event.command === 'string' && event.command !== '') {
+          call.push(`Command: ${maskKeys(event.command).slice(0, 120)}`)
+        }
+        push('refused', rule.text, [...call, ...ruleDetails(rule)])
+      }
     } else if (event.type === 'rule_injected') {
       const n = event.ruleIds.length
       const rules = event.ruleIds.map(id => rulesById.get(id)).filter((rule): rule is Rule => rule !== undefined)
+      const words = Array.isArray(event.words)
+        ? event.words.filter((word): word is string => typeof word === 'string' && word !== '').map(word => maskKeys(word))
+        : []
       push(
         'added',
         `${n} ${n === 1 ? 'rule' : 'rules'} to your prompt`,
-        rules.flatMap(rule => ruleDetails(rule)),
+        [...(words.length > 0 ? [`Matched: ${words.join(', ')}`] : []), ...rules.flatMap(rule => ruleDetails(rule))],
       )
     } else if (event.type === 'offer_shown') {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       if (offer !== undefined) {
-        const more = [`Offer: ${offer.draft.text}`]
+        const more = [`Offer: ${offer.draft.text}`, ...heardIn(offer)]
         if (offer.note) more.push(`Note: ${offer.note}`)
         push('offered', offer.draft.text, more)
       }
@@ -616,7 +633,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       const text = rule?.text ?? offer?.draft.text
       if (text !== undefined) {
-        const more = [`Offer: ${offer?.draft.text ?? text}`]
+        const more = [`Offer: ${offer?.draft.text ?? text}`, ...heardIn(offer)]
         const note = offer?.note ?? rule?.sourceRef
         if (note) more.push(`Note: ${note}`)
         if (event.ruleId !== undefined) more.push(`Became rule ${event.ruleId}`)

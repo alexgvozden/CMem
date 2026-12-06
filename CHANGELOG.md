@@ -4,6 +4,10 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ## [Unreleased]
 
+### Added
+
+- Activity details show what triggered a row (the prompt an offer was heard in, the refused tool and command, the words that matched) and OpenRouter's own error message.
+
 ## [0.2.0] - 2026-12-06
 
 The first tagged release.

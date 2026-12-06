@@ -136,11 +136,11 @@ function seeded(): Map<string, string> {
   return files
 }
 
-function events(files: Map<string, string>): { type: string; ruleIds?: string[] }[] {
+function events(files: Map<string, string>): { type: string; ruleIds?: string[]; words?: string[] }[] {
   return (files.get(EVENTS_FILE) ?? '')
     .split('\n')
     .filter(line => line.trim() !== '')
-    .map(line => JSON.parse(line) as { type: string; ruleIds?: string[] })
+    .map(line => JSON.parse(line) as { type: string; ruleIds?: string[]; words?: string[] })
 }
 
 test('a matching prompt carries one block with only the matched rules', async ($, on) => {
@@ -182,6 +182,9 @@ test('a matching prompt carries one block with only the matched rules', async ($
   expect(injected).toHaveLength(1)
   expect(injected[0]?.ruleIds).toEqual(['r-deploy', 'r-tests'])
   expect(JSON.stringify(injected[0])).not.toContain('Deploy only from main.')
+  // The words that matched, once each, and no other prompt text.
+  expect(injected[0]?.words).toEqual(['deploy'])
+  expect(JSON.stringify(injected[0])).not.toContain('please')
 })
 
 test('a prompt that matches nothing carries no added context', async ($, on) => {

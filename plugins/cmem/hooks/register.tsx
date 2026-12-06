@@ -12,7 +12,7 @@ import type { InstructionsFs, StampEntry } from '../src/instructions'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
-import { matchPrompt } from '../src/match'
+import { matchedWords, matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { currentPlatform, modFileSystem, platformFrom } from '../src/mod-fs'
 import { removeArgv } from '../src/note-remove'
@@ -539,25 +539,52 @@ function queryFor(rule: Rule): RuleQuery {
   return { scope: 'user' }
 }
 
+/** The most of a refused command an event keeps. */
+const DENIED_COMMAND_MAX = 120
+
+/**
+ * A short line for the refused call: the Bash `command`, else the file path or
+ * path, masked and cut to 120 characters. Undefined when the input has none.
+ */
+function deniedCommand(input: Record<string, unknown>): string | undefined {
+  for (const key of ['command', 'file_path', 'path', 'url', 'pattern']) {
+    const value = input[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      return maskKeys(value.replace(/\s+/g, ' ').trim()).slice(0, DENIED_COMMAND_MAX)
+    }
+  }
+  return undefined
+}
+
 /**
  * Runs after a hard rule has refused a call: its denied count and lastFired go
- * up in its own scope and project, and one event names its id, never its text
- * or the command. A failure changes nothing else and never holds the refusal.
+ * up in its own scope and project, and one event names its id, the tool and a
+ * short command (masked, at most 120 characters), never the rule's text. A
+ * failure changes nothing else and never holds the refusal.
  */
-async function recordDenial($: EngineInterface, root: string, rule: Rule): Promise<void> {
+async function recordDenial(
+  $: EngineInterface,
+  root: string,
+  rule: Rule,
+  call?: { tool?: string; command?: string },
+): Promise<void> {
   const store = await storeFor(root, fsOf($))
   const now = new Date(await $.clock.now()).toISOString()
   const stats = { ...rule.stats, denied: rule.stats.denied + 1, lastFired: now }
   await store.updateRule(queryFor(rule), rule.id, { stats })
-  await appendEvent($, root, { type: 'rule_denied', ruleId: rule.id })
+  const event: CMemEvent = { type: 'rule_denied', ruleId: rule.id }
+  if (call?.tool) event.tool = call.tool
+  if (call?.command) event.command = maskKeys(call.command).slice(0, DENIED_COMMAND_MAX)
+  await appendEvent($, root, event)
 }
 
 /**
  * Runs after the prompt has entered: each injected rule's count goes up, and
- * one event names the ids. A failure logs one error event and changes nothing
- * else; it never reaches the prompt.
+ * one event names the ids and the rules' words that matched (masked, at most
+ * 10), never other prompt text. A failure logs one error event and changes
+ * nothing else; it never reaches the prompt.
  */
-async function recordInjection($: EngineInterface, root: string, rules: Rule[]): Promise<void> {
+async function recordInjection($: EngineInterface, root: string, rules: Rule[], words: string[] = []): Promise<void> {
   try {
     const store = await storeFor(root, fsOf($))
     const now = new Date(await $.clock.now()).toISOString()
@@ -565,7 +592,10 @@ async function recordInjection($: EngineInterface, root: string, rules: Rule[]):
       const stats = { ...rule.stats, injected: rule.stats.injected + 1, lastFired: now }
       await store.updateRule(queryFor(rule), rule.id, { stats })
     }
-    await appendEvent($, root, { type: 'rule_injected', ruleIds: rules.map(rule => rule.id) })
+    const event: CMemEvent = { type: 'rule_injected', ruleIds: rules.map(rule => rule.id) }
+    const kept = words.map(word => maskKeys(word).slice(0, 60)).slice(0, 10)
+    if (kept.length > 0) event.words = kept
+    await appendEvent($, root, event)
   } catch {
     try {
       await appendEvent($, root, { type: 'inject_error', reason: 'stats_failed' })
@@ -747,6 +777,7 @@ export const register: Register = on => {
     // with it; a failure here lets the prompt through untouched.
     let entered: typeof e = e
     let injected: Rule[] = []
+    let words: string[] = []
     let root: string | undefined
     try {
       homePath ??= await resolveHome($)
@@ -764,6 +795,7 @@ export const register: Register = on => {
         if (built) {
           const byId = new Map(matched.map(rule => [rule.id, rule]))
           injected = built.ruleIds.map(id => byId.get(id)).filter((rule): rule is Rule => rule !== undefined)
+          words = matchedWords(injected, input.text)
           entered = { ...input, context: [...(input.context ?? []), built.block] } as typeof e
         }
       }
@@ -778,13 +810,14 @@ export const register: Register = on => {
       }
       entered = e
       injected = []
+      words = []
     }
 
     // The prompt enters first; the listener never holds it back.
     const result = await next(entered)
 
     if (injected.length > 0 && root !== undefined) {
-      void recordInjection($, root, injected).catch(() => {})
+      void recordInjection($, root, injected, words).catch(() => {})
     }
 
     // Step 8.6: a headless session is not heard (no call, no offer, no event)
@@ -833,7 +866,8 @@ export const register: Register = on => {
     Promise.resolve()
       .then(() => $.ui.toast(`CMem refused: ${match.rule.text}`))
       .catch(() => {})
-    void recordDenial($, root, match.rule).catch(() => {})
+    const command = deniedCommand(e as unknown as Record<string, unknown>)
+    void recordDenial($, root, match.rule, { tool: e.tool, command }).catch(() => {})
 
     return { deny: match.deny }
   }).catch(($, e, next) => {

@@ -1,8 +1,10 @@
 /**
  * The event log: one JSON line per event in `<root>/events.jsonl`. The shapes
  * here are the plan's line 150 plus the error types the hooks already write.
- * An event never holds the key or a prompt's text; every string is masked for
- * an `sk-or-…` shape before it is written or read.
+ * An event never holds the key or a prompt's text. It may keep, locally, a
+ * refused command (masked, at most 120 characters), the words that matched a
+ * prompt and OpenRouter's own error message; every string is masked for an
+ * `sk-or-…` shape before it is written or read.
  */
 
 import { maskKeys } from './key'
@@ -23,8 +25,10 @@ export type CMemEvent =
   | { type: 'offer_accepted'; offerId: string; ruleId?: string }
   | { type: 'offer_dismissed'; offerId: string }
   | { type: 'offer_not_rule'; offerId: string }
-  | { type: 'rule_injected'; ruleIds: string[] }
-  | { type: 'rule_denied'; ruleId: string }
+  /** `words`: the rules' own words that matched the prompt, masked, at most 10. */
+  | { type: 'rule_injected'; ruleIds: string[]; words?: string[] }
+  /** `tool` and `command`: the refused call, the command masked and at most 120 characters. */
+  | { type: 'rule_denied'; ruleId: string; tool?: string; command?: string }
   | { type: 'rule_repeated'; ruleId: string }
   /** A Rules-tab change (step 8.7): never the rule's text. */
   | { type: 'rule_edited'; ruleId: string; change: 'text' | 'hard' | 'soft' }
