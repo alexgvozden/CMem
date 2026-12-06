@@ -148,6 +148,7 @@ Rule:
 - An offer is `{id, kind: new|update|clash, draft: <rule fields>, updates: <rule id or null>, note: <auto-memory path or null>, excerpt: <first 200 characters of the prompt or note>, model, created}`. The excerpt stays in the local file only.
 - Classifier output, from the research schema widened with `when` and `instead`: `{is_memory, kind, scope, updates, text, when, instead}`, with a strict JSON schema.
 - An event is `{ts, type: offer_shown|offer_accepted|offer_dismissed|offer_not_rule|rule_injected|rule_denied|rule_repeated|rule_edited|rule_retired|classify_timeout|classify_error|note_clash|note_removed|note_restored|cmem_only_on|cmem_only_off|cmem_only_kept, ruleId?, offerId?, model?, ms?}`. It never holds the key or a prompt's text.
+  - Decided 2026-12-06 (step 8.14): so Activity can show what triggered a row, `rule_denied` also holds the tool and the refused command (masked, at most 120 characters), `rule_injected` the words that matched, and a classifier error OpenRouter's own error message (masked, capped). They stay in the local `events.jsonl`; `/cmem-stats` only counts, so none of it reaches the report. Still no key, and no prompt text: the prompt an offer came from is the offer's existing local excerpt.
 
 Capturing a rule:
 
@@ -914,6 +915,32 @@ The user's answer (2026-12-06): keep both. Short behaviour rules live in CMem, l
 - Size: M
 - Status: todo
 
+### 8.14 Activity shows what triggered a row, the real error, and Edit after a clash choice
+
+From the user's review of v0.2.0 (questions 4, 7, 8 and 9): after a clash choice they want to edit the result; they could not see what triggered an Activity row; and an error's details did not show what OpenRouter said. The no-key case already works (header "key not set · capture off" and a notice with the key command), so it needs no change.
+
+- Files: `plugins/cmem/src/events.ts`, `src/capture.ts`, `src/classify.ts`, `src/pane-actions.ts`, `src/pane.tsx`, `hooks/register.tsx`, `types/index.d.ts`, their tests, CHANGELOG
+- Acceptance:
+  - After **Both apply**, **Use the note**, **Merge** or **Keep the rule**, the pane shows the rule that resulted, with an **Edit** button that opens the usual edit field for it.
+  - An offered or saved row's Details show **Heard in:** with the offer's stored excerpt. A refused row shows **Tool:** and **Command:** (masked, at most 120 characters). An added row shows **Matched:** with the words that matched.
+  - A classifier error's **What happened** includes OpenRouter's `error.message` from the response body, masked and capped; still no key and no prompt text.
+  - Old events without the new fields still show as before.
+  - Tests cover each new field, the masking and the clash result's Edit. The suite passes locally, validate passes, and a CHANGELOG line is added under Unreleased.
+- Size: M
+- Status: todo
+
+#### 8.14-ui Clash result with Edit, and the Details lines
+
+Opus high: the pane layout after a clash choice and the new Details lines, with screenshots on a review page.
+
+- Status: todo
+
+#### 8.14-fn Event fields and the error message
+
+Opus medium (it touches prompt text and personal data, so it stays on Claude): the new fields on `rule_denied` and `rule_injected`, OpenRouter's error message in the detail, and the tests.
+
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -1097,6 +1124,8 @@ Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (h
 
 2026-12-06: the user's answers. CMem's suite runs locally, not on the CI runner; that rule is for full projects. The CI rule's file names and "reference designs first" for all UI projects need no change. Q18: no Restore button. 8.10 (Opus high, main thread) removed the pane's CMem-only Restore button and its handler. The trial lines and the README now point to `/cmem-only off`, and the per-note Restore stays. 281 tests pass locally and validate passes. The user accepted `r5`, so 8.8 is done. Nothing waits on the user now except the trial. The run stays paused until it ends.
 
+Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row and OpenRouter's error message; Edit after a clash choice), from the user's answers to questions 4, 7, 8 and 9 of the v0.2.0 review.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
@@ -1107,3 +1136,4 @@ Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (h
 - 2026-12-06 · 8.2b-ui item 12: "what is make hard?" — no change 2026-12-06: answered in chat. **Make hard** saves the offer as a hard rule (Phase 3): before a matching tool call CMem refuses the call, tells Claude what to do instead and tells the user; a plain rule is only added to the prompt as a reminder. The button keeps its label.
 - 2026-12-06 · 8.2b-ui Q14 (hide the offer buttons in shadow mode): "but I want saving to work!!!" — no change 2026-12-06: the buttons stay as they are. Q14 was only about shadow mode, the listen-only test mode in which nothing is saved by design. Shadow mode is off for the user (no CMem settings file, default off), so Save works as normal. Checked 2026-12-06: `claude plugin update cmem@cmem` says CMem is read from `plugins/cmem` in this repo, so main's Save fix (8-fix) is what runs. Sessions opened before the fix still run the old code until they restart or run `/reload-plugins`. A failed event-log write at 09:22 (+04:00), after the fix landed, came from such a session.
 - 2026-12-06 · P8: "no I don't want shadow mode, I want it to fully work and test" — done 2026-12-06: step 8.3 (fixes from a test in real headless sessions: capture, Save, Make hard, the guard refusing and allowing, injection)
+- 2026-12-06 · v0.2.0 review, questions 4, 7, 8 and 9: edit after a clash choice; see what triggered an Activity row and the details of the prompt; see the actual error — done 2026-12-06: step 8.14
