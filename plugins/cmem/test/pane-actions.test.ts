@@ -9,6 +9,14 @@ import { offersPath, projectRulesPath, storeRoot, userRulesPath } from '../src/p
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery } from '../src/store'
 import type { Offer, Rule } from '../types'
+import { maskKeys } from '../src/key'
+import type { PaneDetail } from '../src/pane'
+
+/** A detail line as one string: `Label: text`, the text alone without a label, '' for a blank row. */
+function flat(line: string | PaneDetail): string {
+  if (typeof line === 'string') return line
+  return line.label ? `${line.label}: ${line.text}` : line.text
+}
 
 const HOME = '/home/user'
 const ROOT = storeRoot(HOME)
@@ -319,21 +327,33 @@ test('activity maps events to verbs, newest first, and skips a missing rule', as
   // Each row has a key of its time and place in the log, and detail lines for the Details block.
   const refused = model.activity.find(line => line.verb === 'refused')!
   expect(refused.key).toBe('2026-12-06T21:22:00-3')
-  expect(refused.details).toEqual([
-    '2026-12-06 21:22:00',
+  // Step 8.21: labelled lines, the rule in a block of its own after a blank row.
+  expect(refused.details.map(flat)).toEqual([
+    'When: 2026-12-06 21:22:00 · earlier chat',
+    "Trigger: Claude's tool call",
+    'CMem did: refused the call',
+    'Told Claude: CMem rule r-1: Run tests on CI.',
+    '',
     'Rule: Run tests on CI',
-    'Scope: yours, every project',
-    'Kind: added to your prompt when it applies',
-    'Fired 0',
+    'yours, every project · added to your prompt when it applies · fired 0 times',
   ])
   const saved = model.activity.find(line => line.verb === 'saved')!
   expect(saved.key).toBe('2026-12-06T21:18:00-0')
-  expect(saved.details).toEqual(['2026-12-06 21:18:00', 'Offer: Use pnpm.', 'Heard in: excerpt for o-1', 'Became rule r-1'])
+  expect(saved.details.map(flat)).toEqual([
+    'When: 2026-12-06 21:18:00 · earlier chat',
+    'Trigger: your prompt',
+    'Heard in: "excerpt for o-1"',
+    'Offer: Use pnpm.',
+    'CMem did: saved it as rule r-1',
+    '',
+    'Rule: Run tests on CI',
+    'yours, every project · added to your prompt when it applies · fired 0 times',
+  ])
   expect(new Set(model.activity.map(line => line.key)).size).toBe(model.activity.length)
-  // Older events hold no tool, command or words, so no such lines.
+  // Older events hold no tool, command, words or prompt, so no such lines.
   const added = model.activity.find(line => line.verb === 'added')!
-  expect(added.details.some(line => line.startsWith('Matched:'))).toBe(false)
-  expect(refused.details.some(line => line.startsWith('Tool:') || line.startsWith('Command:'))).toBe(false)
+  expect(added.details.map(flat).some(line => line.startsWith('Matched:') || line.startsWith('Prompt:'))).toBe(false)
+  expect(refused.details.map(flat).some(line => line.startsWith('Command:'))).toBe(false)
 })
 
 test('activity details show what triggered a row: Heard in, Tool, Command and Matched', async () => {
@@ -352,13 +372,71 @@ test('activity details show what triggered a row: Heard in, Tool, Command and Ma
   })
 
   const offered = model.activity.find(line => line.verb === 'offered')!
-  expect(offered.details).toEqual(['2026-12-06 21:20:00', 'Offer: Use pnpm.', 'Heard in: excerpt for o-1'])
+  expect(offered.details.map(flat)).toEqual([
+    'When: 2026-12-06 21:20:00 · earlier chat',
+    'Trigger: your prompt',
+    'Heard in: "excerpt for o-1"',
+    'CMem did: offered to save a rule',
+    'Offer: Use pnpm.',
+  ])
   const refused = model.activity.find(line => line.verb === 'refused')!
-  expect(refused.details[1]).toBe('Tool: Bash')
-  expect(refused.details[2]?.startsWith('Command: pnpm test --token ')).toBe(true)
+  expect(refused.details.map(flat)[1]).toBe("Trigger: Claude's tool call: Bash")
+  expect(refused.details.map(flat)[2]?.startsWith('Command: pnpm test --token ')).toBe(true)
   expect(JSON.stringify(refused.details)).not.toContain(fake)
   const added = model.activity.find(line => line.verb === 'added')!
-  expect(added.details[1]).toBe('Matched: deploy, tests')
+  expect(added.details.map(flat).slice(1, 4)).toEqual([
+    'Trigger: your prompt',
+    'Matched: deploy, tests',
+    'CMem did: added 1 rule to your prompt under "CMem rules for this request"',
+  ])
+})
+
+test('an added row with a prompt excerpt shows it quoted and masked, then one block per rule (step 8.21)', async () => {
+  const fake = 'sk-or-v1-' + 'b'.repeat(40)
+  const model = await buildPaneModel({
+    store: lists(
+      [],
+      [
+        rule({ id: 'r-push', text: 'Run the demo tests before a push.', instead: 'Run pnpm test first.', when: { words: ['push'] } }),
+        rule({ id: 'r-hard', text: 'Never push to the demo main branch.', hard: true, when: { words: ['push'] } }),
+      ],
+    ),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [
+      {
+        ts: '2026-12-06T21:20:00',
+        type: 'rule_injected',
+        ruleIds: ['r-push', 'r-hard'],
+        words: ['push'],
+        prompt: `please   push the demo app with ${fake}`,
+      },
+    ],
+    now: NOW,
+  })
+  const [row] = model.activity
+  expect(row?.details.map(flat)).toEqual([
+    'When: 2026-12-06 21:20:00 · earlier chat',
+    'Trigger: your prompt',
+    `Prompt: "please push the demo app with ${maskKeys(fake)}"`,
+    'Matched: push',
+    'CMem did: added 2 rules to your prompt under "CMem rules for this request"',
+    '',
+    'Rule 1: Run the demo tests before a push.',
+    'Do instead: Run pnpm test first.',
+    'matched push · yours, every project · added to your prompt when it applies · fired 0 times',
+    'Listens for: Prompts that mention push',
+    '',
+    'Rule 2: Never push to the demo main branch.',
+    'matched push · yours, every project · blocks a tool call that breaks it · fired 0 times',
+    'Listens for: Prompts that mention push',
+  ])
+  expect(JSON.stringify(row?.details)).not.toContain(fake)
+  // The rule's text is bold, the facts under it dim, the blank rows unlabelled.
+  const details = (row?.details ?? []) as PaneDetail[]
+  expect(details.find(line => line.label === 'Rule 1')?.tone).toBe('bold')
+  expect(details.filter(line => line.tone === 'dim')).toHaveLength(4)
+  expect(details.filter(line => line.text === '').every(line => line.label === undefined)).toBe(true)
 })
 
 // The handlers: one store change and one event per button.
@@ -1636,12 +1714,16 @@ test('an added row names the matched words, or every prompt, and each rule with 
     'added 1 rule · every prompt',
   ])
   const [words, always] = model.activity
-  expect(words?.details).toContain('Rule: Run the demo tests before a push.')
-  const push = words!.details.indexOf('Rule: Run the demo tests before a push.')
-  expect(words?.details[push + 1]).toBe('Brought in by: push')
-  const deploy = words!.details.indexOf('Rule: Ask before a deploy to the demo server.')
-  expect(words?.details[deploy + 1]).toBe('Brought in by: deploy')
-  expect(always?.details[1]).toBe('Rule: Answer in short lines.')
-  expect(always?.details[2]).toBe('Brought in by: every prompt')
-  expect(always?.details).toContain('When: Every prompt')
+  const lines = words!.details.map(flat)
+  const push = lines.indexOf('Rule 1: Run the demo tests before a push.')
+  expect(push).toBeGreaterThan(0)
+  expect(lines[push + 1]?.startsWith('matched push · ')).toBe(true)
+  const deploy = lines.indexOf('Rule 2: Ask before a deploy to the demo server.')
+  expect(deploy).toBeGreaterThan(push)
+  expect(lines[deploy + 1]?.startsWith('matched deploy · ')).toBe(true)
+  const one = always!.details.map(flat)
+  expect(one).toContain('Matched: every prompt')
+  expect(one).toContain('Rule: Answer in short lines.')
+  expect(one[one.indexOf('Rule: Answer in short lines.') + 1]?.startsWith('on every prompt · ')).toBe(true)
+  expect(one).toContain('Listens for: Every prompt')
 })

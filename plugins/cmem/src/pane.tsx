@@ -175,7 +175,8 @@ export type PaneActivity = {
   time: string
   verb: ActivityVerb
   text: string
-  details: string[]
+  /** Plain lines (older rows) or, since step 8.21, labelled lines; the first holds the time. */
+  details: Array<string | PaneDetail>
   /** A classifier error's cause and what to do, wrapped rather than cut. */
   help?: string[]
   /** Which chat the row came from (step 8.17); absent only on rows built before it. */
@@ -188,6 +189,17 @@ export type PaneActivity = {
  * for another, "earlier chat" for a line written before sessions were kept.
  */
 export type PaneActivityChat = { label: string; current: boolean }
+
+/**
+ * One labelled line in an Activity row's details (step 8.21): a dim label in a
+ * gutter on the left (`When`, `Trigger`, `Prompt`, `CMem did`, `Rule 1` …) and
+ * the text beside it, wrapping under the text. An empty label leaves the gutter
+ * blank; `{ text: '' }` with no label is a blank row between blocks.
+ */
+export type PaneDetail = { label?: string; text: string; tone?: 'bold' | 'dim' }
+
+/** The width of the details' label gutter: the longest label ("Do instead") and two spaces. */
+export const DETAIL_GUTTER = 12
 
 /**
  * The Activity tab's This chat / All chats switch (step 8.17): the choice and
@@ -1964,18 +1976,27 @@ export async function renderPaneView(
     if (activity.length === 0 || all <= 0) return
     // A selected row's details sit below the list: a gap, the bold "Details" line, then its lines.
     const chosen = selectedActivity == null ? undefined : activity.find(item => item.key === selectedActivity)
-    // Step 8.17: the details wrap, so a rule's whole text shows; the chat goes under the time.
-    const chosenDetails =
-      chosen === undefined
-        ? []
-        : chosen.chat === undefined
-          ? chosen.details
-          : [chosen.details[0] ?? '', `Chat: ${chosen.chat.label}`, ...chosen.details.slice(1)]
-    const detailLines = chosenDetails.map(line => shown(line))
-    const detailWrapRows = detailLines.reduce(
-      (sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(10, cols - 2))),
-      0,
-    )
+    // Step 8.17: the details wrap, so a rule's whole text shows.
+    // Step 8.21: labelled lines sit beside a dim label gutter; plain lines (older rows) keep the chat under the time.
+    const detailLines: PaneDetail[] = (() => {
+      if (chosen === undefined) return []
+      const raw = chosen.details
+      if (raw.every(line => typeof line === 'string')) {
+        const plain = raw as string[]
+        const lines =
+          chosen.chat === undefined ? plain : [plain[0] ?? '', `Chat: ${chosen.chat.label}`, ...plain.slice(1)]
+        return lines.map(line => ({ text: shown(line) }))
+      }
+      return raw.map(line => (typeof line === 'string' ? { text: shown(line) } : { ...line, text: shown(line.text) }))
+    })()
+    // Below 40 columns the label goes in front of its text instead of in a gutter.
+    const gutter = cols >= 40 ? DETAIL_GUTTER : 0
+    const detailRowsOf = (line: PaneDetail): number => {
+      if (line.label === undefined) return line.text === '' ? 1 : wordRows(line.text, Math.max(10, cols - 2))
+      if (gutter === 0) return wordRows(`${line.label} ${line.text}`.trim(), Math.max(10, cols - 2))
+      return wordRows(line.text, Math.max(10, cols - 2 - gutter))
+    }
+    const detailWrapRows = detailLines.reduce((sum, line) => sum + detailRowsOf(line), 0)
     // The cause and what to do wrap, so a command is never cut.
     const helpLines = (chosen?.help ?? []).map(line => shown(line))
     const helpRows = helpLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(10, cols - 2))), 0)
@@ -1985,7 +2006,11 @@ export async function renderPaneView(
     const detailRows = chosen === undefined ? 0 : 2 + detailWrapRows + helpRows + (canRetry ? 1 : 0)
     const room = Math.max(1, all - detailRows)
     const fits = activity.length <= room ? activity.length : Math.max(1, room - 1)
-    activity.slice(0, fits).forEach((item, at) => {
+    // Step 8.21: the opened row stays in the list, last, when its details leave room for fewer rows than its place.
+    const chosenAt = chosen === undefined ? -1 : activity.indexOf(chosen)
+    const visible =
+      chosenAt < fits ? activity.slice(0, fits) : [...activity.slice(0, fits - 1), chosen as PaneActivity]
+    visible.forEach((item, at) => {
       const isSelected = item.key === chosen?.key
       // In All chats a row from another chat leads with its chat, dim, so it is never mistaken for this one.
       // The tag gives way first, so a missed row keeps its "Nothing was blocked." in the width.
@@ -2027,7 +2052,7 @@ export async function renderPaneView(
         </Box>,
       )
     })
-    if (fits < activity.length) body.push(more('activity-more', activity.length - fits))
+    if (visible.length < activity.length) body.push(more('activity-more', activity.length - visible.length))
     used += Math.min(room, activity.length)
     if (chosen === undefined) return
     body.push(
@@ -2038,11 +2063,43 @@ export async function renderPaneView(
     )
     used += 1
     detailLines.forEach((line, at) => {
-      body.push(
-        <Box key={`activity-detail-${at}`} paddingLeft={2}>
-          <Text>{line}</Text>
-        </Box>,
-      )
+      const bold = line.tone === 'bold'
+      const dim = line.tone === 'dim'
+      if (line.label === undefined && line.text === '') {
+        body.push(<Text key={`activity-detail-${at}`}> </Text>)
+      } else if (line.label === undefined) {
+        body.push(
+          <Box key={`activity-detail-${at}`} paddingLeft={2}>
+            <Text bold={bold} dimColor={dim}>
+              {line.text}
+            </Text>
+          </Box>,
+        )
+      } else if (gutter === 0) {
+        body.push(
+          <Box key={`activity-detail-${at}`} paddingLeft={2}>
+            <Text bold={bold} dimColor={dim}>
+              {line.label === '' ? null : (
+                <Text key={`activity-detail-label-${at}`} dimColor>{`${line.label} `}</Text>
+              )}
+              {line.text}
+            </Text>
+          </Box>,
+        )
+      } else {
+        body.push(
+          <Box key={`activity-detail-${at}`} flexDirection="row" paddingLeft={2}>
+            <Box key={`activity-detail-label-${at}`} width={gutter} flexShrink={0}>
+              <Text dimColor>{line.label}</Text>
+            </Box>
+            <Box key={`activity-detail-text-${at}`} flexGrow={1} flexShrink={1}>
+              <Text bold={bold} dimColor={dim}>
+                {line.text}
+              </Text>
+            </Box>
+          </Box>,
+        )
+      }
     })
     used += detailWrapRows
     helpLines.forEach((line, at) => {

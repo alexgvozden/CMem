@@ -1,10 +1,11 @@
 import type { Atom } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { PANE_ROWS, renderPaneView, windowAround, wordRows } from '../src/pane'
+import { DETAIL_GUTTER, PANE_ROWS, renderPaneView, windowAround, wordRows } from '../src/pane'
 import type {
   PaneActivity,
   PaneClashResult,
+  PaneDetail,
   PaneHandlers,
   PaneModel,
   PaneOffer,
@@ -265,6 +266,7 @@ async function mountView(
   on: Parameters<Parameters<typeof test>[1]>[1],
   model: PaneModel,
   over: Partial<PaneHandlers> = {},
+  cols: number = COLS,
 ) {
   const recorded = recorder()
   const calls = recorded.calls
@@ -280,7 +282,7 @@ async function mountView(
     },
   }
   on('ui.render', { component: 'Pane', requestId: VIEW }, ($, e) => renderPaneView($, e, box.model, handlers, view))
-  const mounted = await $.ui.mount(MOUNT)
+  const mounted = await $.ui.mount(cols === COLS ? MOUNT : { ...MOUNT, props: { ...MOUNT.props, bodyColumns: cols } })
   // An atom write redraws its readers; the stand-in store does not, so each
   // press or input is followed by a redraw, as the engine would do.
   const ui = {
@@ -877,6 +879,74 @@ test('activity details trigger: a refused row names the tool and command, an add
   const from = added.indexOf('Details')
   expect(added.slice(from + 1, from + 3)).toEqual(['2026-12-05 21:22:01', 'Matched: tests, CI'])
   expect(rowsOf(added)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+const LABELLED: PaneDetail[] = [
+  { label: 'When', text: '2026-12-05 21:22:04 · this chat' },
+  { label: 'Trigger', text: "Claude's tool call: Bash" },
+  { label: 'CMem did', text: 'refused the call' },
+  { text: '' },
+  { label: 'Rule', text: 'Run tests on CI, not locally', tone: 'bold' },
+  { label: '', text: 'yours, every project · fired 3 times', tone: 'dim' },
+]
+
+/** Opens row a-1 with labelled details at `cols` columns and checks what is drawn. */
+async function checkLabelled(
+  $: Parameters<Parameters<typeof test>[1]>[0],
+  on: Parameters<Parameters<typeof test>[1]>[1],
+  cols: number,
+): Promise<void> {
+  const activity: PaneActivity[] = ACTIVITY.map(row => (row.key === 'a-1' ? { ...row, details: LABELLED } : row))
+  const { ui } = await mountView($, on, { ...baseModel(), rules: RULES, activity }, {}, cols)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-1' })
+  const drawn = await lines(ui)
+  show(`activity details labelled ${cols}`, drawn)
+  const at = drawn.indexOf('Details')
+  // In a gutter the label and its text are separate boxes, so they read joined here; inline, a space parts them.
+  const gap = cols >= 40 ? '' : ' '
+  expect(drawn.slice(at + 1, at + 7)).toEqual([
+    `When${gap}2026-12-05 21:22:04 · this chat`,
+    `Trigger${gap}Claude's tool call: Bash`,
+    `CMem did${gap}refused the call`,
+    ' ',
+    `Rule${gap}Run tests on CI, not locally`,
+    'yours, every project · fired 3 times',
+  ])
+  // The label is dim, the rule's text bold, its facts dim.
+  const label = await ui.find({ type: 'Text', text: /^Trigger ?$/ })
+  expect(label?.props.dimColor).toBe(true)
+  const rule = await ui.find({ type: 'Text', text: /Run tests on CI, not locally$/ })
+  expect(rule?.props.bold).toBe(true)
+  const facts = await ui.find({ type: 'Text', text: /^yours, every project/ })
+  expect(facts?.props.dimColor).toBe(true)
+  // At 40+ columns each labelled line has a gutter of its own width; below, none.
+  const boxes = await ui.findAll({ type: 'Box' })
+  expect(boxes.filter(box => box.props.width === DETAIL_GUTTER).length).toBe(cols >= 40 ? 5 : 0)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+}
+
+test('activity details with labels: a dim label column beside the text, blank rows kept (step 8.21)', async ($, on) => {
+  await checkLabelled($, on, COLS)
+})
+
+test('activity details with labels below 40 columns: the label goes in front of its text (step 8.21)', async ($, on) => {
+  await checkLabelled($, on, 36)
+})
+
+test('activity: an opened row stays in the list when its long details leave room for fewer rows (step 8.21)', async ($, on) => {
+  const long: PaneDetail[] = Array.from({ length: 16 }, (_, n) => ({ label: n === 0 ? 'When' : '', text: `detail line ${n + 1}` }))
+  const activity: PaneActivity[] = ACTIVITY.map(row => (row.key === 'a-4' ? { ...row, details: long } : row))
+  const { ui } = await mountView($, on, { ...baseModel(), rules: RULES, activity })
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-4' })
+  const drawn = await lines(ui)
+  show('activity opened row kept', drawn)
+  expect(drawn.some(line => line.startsWith('› 21:18  saved'))).toBe(true)
+  expect(drawn.some(line => /and \d+ more/.test(line))).toBe(true)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.unmount()
 })
 
