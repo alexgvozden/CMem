@@ -1060,6 +1060,32 @@ From the user's trial: the pane is very slow. Each draw re-reads the rules, the 
 - Size: M
 - Status: done 2026-12-06
 
+### 8.20 Saving is quick and the pane shows it is working
+
+From the user's trial after 8.19: Save, Dismiss and Retire may still lag, and nothing shows that CMem is busy. The user asked for faster actions or a sign that something is in progress (2026-12-06). Every CMem write is a temp file plus a rename, and `$.fs` has no rename, so on Windows each rename starts Windows PowerShell (`src/mod-fs.ts:93` `renameArgv`). Measured on the user's PC: 270 to 430 ms per PowerShell `Move-Item`, 17 to 23 ms per `cmd /d /v:off /c move /y` with backslash paths (paths with spaces work; forward slashes fail with exit 1; a missing source gives exit 1).
+
+#### 8.20-fn Rename through cmd on Windows
+
+- Files: `plugins/cmem/src/mod-fs.ts`, `plugins/cmem/test/store.test.ts`
+- Acceptance:
+  - On `win32`, when both paths are made only of ASCII letters, digits, space and `_ . - ~ +`, a drive letter with `:` and `\` or `/`, the rename runs `cmd /d /v:off /c move /y <from> <to>` with `/` turned into `\`. Any other path uses the PowerShell `Move-Item` as before, so no path is ever read by cmd as code.
+  - If the cmd move exits non-zero, the rename tries the PowerShell `Move-Item` once; only if that fails too does it throw, with the PowerShell result in the message.
+  - POSIX keeps `mv -f --`.
+  - Tests: the cmd argv for a path with a space; a path with `%`, `&`, `'` or a non-ASCII letter goes to PowerShell; the fallback after a cmd failure; the existing quoting tests still pass.
+- Size: S
+- Status: todo
+
+#### 8.20-ui The pane shows what is running
+
+- Files: `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/src/pane.tsx`, `plugins/cmem/types/index.d.ts`, `plugins/cmem/test/pane.test.tsx`
+- Acceptance:
+  - While a pane action runs (Save, Edit and save, Save as hard, Dismiss, Replace, Keep both, Keep old, Both apply, Use note, Merge, Keep rule, Retire, Restore, Remove note, Remove all proven), the pane's top line shows a dim `Saving…`, `Dismissing…`, `Retiring…`, `Restoring…` or `Removing…` at its right, cleared when the action ends, also when it fails.
+  - A second press on any offer action while one runs does nothing (as 8.x `oneAtATime` already does per offer).
+  - Tests: the word shows while a held action runs and is gone after it ends, and after it throws.
+  - Screenshots of a real terminal session at about 160 and 100 columns, with the word showing, on a review page.
+- Size: S
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
