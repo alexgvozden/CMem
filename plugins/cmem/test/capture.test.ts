@@ -497,6 +497,25 @@ test('instructions are passed to the classifier when there are some, and a failu
   expect(broken.offers).toHaveLength(1)
 })
 
+test('own tools and the repo name reach the classifier, and a failure to read the tools fails open (step 8.18)', async () => {
+  const run = harness()
+  run.deps.ownTools = async () => '- plugin kit: Runs plans.'
+  run.deps.repo = 'demo-repo'
+  await capturePrompt({ text: PROMPT }, run.deps)
+  expect(run.classifyCalls[0]?.ownTools).toBe('- plugin kit: Runs plans.')
+  expect(run.classifyCalls[0]?.repo).toBe('demo-repo')
+
+  const broken = harness()
+  broken.deps.ownTools = async () => {
+    throw new Error('unreadable')
+  }
+  await capturePrompt({ text: PROMPT }, broken.deps)
+  expect(broken.classifyCalls).toHaveLength(1)
+  expect(broken.classifyCalls[0]).not.toHaveProperty('ownTools')
+  expect(broken.classifyCalls[0]).not.toHaveProperty('repo')
+  expect(broken.offers).toHaveLength(1)
+})
+
 test('without instructions capture behaves as before: none sent, an offer made', async () => {
   const run = harness({ reply: answer({ about: 'rule', covered: 'no' }) })
   await capturePrompt({ text: PROMPT }, run.deps)

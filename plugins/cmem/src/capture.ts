@@ -90,6 +90,10 @@ export type CaptureClassifyInput = {
   log: (event: ClassifyErrorEvent) => void
   /** The user's CLAUDE.md text (step 8.5); '' when there is none. */
   instructions?: string
+  /** The user's own tools (step 8.18); absent when none or unreadable. */
+  ownTools?: string
+  /** The current repository's name (step 8.18); absent when unknown. */
+  repo?: string
 }
 
 export type CaptureDeps = {
@@ -107,6 +111,13 @@ export type CaptureDeps = {
    * session's cache. Absent, or a failure, gives '' and capture goes on.
    */
   instructions?: () => Promise<string>
+  /**
+   * The user's own tools as `formatOwnTools` lists them (step 8.18). Absent,
+   * or a failure, gives '' and capture goes on.
+   */
+  ownTools?: () => Promise<string>
+  /** The current repository's name (step 8.18), or undefined when unknown. */
+  repo?: string
   /** Shows the pane's tool notice with the remark's text (step 8.5). */
   toolNotice?: (text: string) => void | Promise<void>
   /**
@@ -246,6 +257,15 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
       instructions = ''
     }
   }
+  // Fail-open the same way: own tools that cannot be read are sent as none.
+  let ownTools = ''
+  if (deps.ownTools) {
+    try {
+      ownTools = await deps.ownTools()
+    } catch {
+      ownTools = ''
+    }
+  }
   quietly(() => deps.status(CHECKING_STATUS))
   let failed: string | undefined
   let result: ClassifyResult | undefined
@@ -262,6 +282,8 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
         } else quietly(() => deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail }))
       },
       ...(instructions === '' ? {} : { instructions }),
+      ...(ownTools === '' ? {} : { ownTools }),
+      ...(deps.repo ? { repo: deps.repo } : {}),
     })
   } finally {
     // Every outcome clears the "checking" line.

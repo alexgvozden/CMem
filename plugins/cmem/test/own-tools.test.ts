@@ -138,8 +138,8 @@ test('the review prompt lists the own tools, and the cache key changes with them
   const body = buildClassifyRequest({ model: 'm', prompt: 'note', rules: [], system: 'review', ownTools: '- plugin kit' })
   const messages = body.messages as Array<{ role: string; content: string }>
   expect(messages[0].content).toContain('- plugin kit')
-  // The capture prompt never lists them.
+  // From step 8.18 the capture prompt lists them too, under the same heading.
   const capture = buildClassifyRequest({ model: 'm', prompt: 'x', rules: [], ownTools: '- plugin kit' })
-  expect((capture.messages as Array<{ content: string }>)[0].content.includes(OWN_TOOLS_HEADING)).toBe(false)
+  expect((capture.messages as Array<{ content: string }>)[0].content).toContain(`${OWN_TOOLS_HEADING}\n- plugin kit`)
   expect(cacheKeyFor('h', 'i', '- plugin kit')).not.toBe(cacheKeyFor('h', 'i', ''))
 })
