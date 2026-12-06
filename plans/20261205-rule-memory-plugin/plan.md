@@ -927,17 +927,43 @@ From the user's review of v0.2.0 (questions 4, 7, 8 and 9): after a clash choice
   - Old events without the new fields still show as before.
   - Tests cover each new field, the masking and the clash result's Edit. The suite passes locally, validate passes, and a CHANGELOG line is added under Unreleased.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.14-ui Clash result with Edit, and the Details lines
 
 Opus high: the pane layout after a clash choice and the new Details lines, with screenshots on a review page.
 
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.14-fn Event fields and the error message
 
 Opus medium (it touches prompt text and personal data, so it stays on Claude): the new fields on `rule_denied` and `rule_injected`, OpenRouter's error message in the detail, and the tests.
+
+- Status: done 2026-12-06
+
+### 8.15 Ask Claude to improve a rule while editing; a clearer edit
+
+From the user's review of 8.14: in the offer's Edit the rule's text shows twice (the quote and the field), so it is unclear what is being edited; and they want to ask Claude in words to change a rule ("simplify it", "make it apply after any finished task") instead of retyping it.
+
+- Files: `plugins/cmem/src/improve.ts` (new), `src/pane.tsx`, `src/pane-actions.ts`, `hooks/register.tsx`, `types/index.d.ts`, `test/improve.test.ts`, `test/pane.test.tsx`, CHANGELOG
+- Acceptance:
+  - While a rule is being edited (an offer's Edit, the Rules tab's Edit, the clash result's Edit, Merge) its text shows once, in the field, under "Edit the rule, then Save:".
+  - Under it, a second field "Ask Claude to change it:" with **Ask**. It calls `$.model.complete` (the user's own Claude Code session; model `sonnet`, effort low, 30 s timeout, at most 400 tokens), with the rule's text and the request, keys masked first.
+  - While waiting the pane shows "Asking Claude…". The answer (quotes stripped, whitespace collapsed, capped at the rule's maximum length) goes into the edit field, with a dim "Was:" line and "Claude's version, not saved yet: Save, change it, or ask again." Nothing is saved until **Save**; Save keeps the existing paths, including the clash check.
+  - A failed or empty answer shows "Claude could not answer (<reason>). The rule is unchanged."
+  - Tests use a fake `complete`: the prompt holds the masked rule and the request; the answer is cleaned; an error leaves the rule unchanged; the pane shows the proposal and saves it only on Save. The suite passes locally, validate passes, and a CHANGELOG line is added under Unreleased.
+- Size: M
+- Status: todo
+
+#### 8.15-ui The edit block and the Ask field
+
+Opus high: one edit block for the four places, the Ask field, the waiting, proposal and failure lines, with screenshots on a review page.
+
+- Status: todo
+
+#### 8.15-fn The request to Claude
+
+Opus medium (it sends rule text to a model, so it stays on Claude): `src/improve.ts`, the handler in `hooks/register.tsx` and the tests.
 
 - Status: todo
 
@@ -1126,6 +1152,8 @@ Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (h
 
 Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row and OpenRouter's error message; Edit after a clash choice), from the user's answers to questions 4, 7, 8 and 9 of the v0.2.0 review.
 
+2026-12-06: 8.14 landed (adb43a1 fn, Opus medium; 5afa648 ui, Opus high): the clash result with Edit, Heard in, Tool and Command, Matched, and OpenRouter's own error message; 314 tests pass, validate passes. Not pushed yet. Step 8.15 added from the user's look at the offer's Edit: the text showed twice, and they want to ask Claude in words to change a rule.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
@@ -1137,3 +1165,4 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 - 2026-12-06 · 8.2b-ui Q14 (hide the offer buttons in shadow mode): "but I want saving to work!!!" — no change 2026-12-06: the buttons stay as they are. Q14 was only about shadow mode, the listen-only test mode in which nothing is saved by design. Shadow mode is off for the user (no CMem settings file, default off), so Save works as normal. Checked 2026-12-06: `claude plugin update cmem@cmem` says CMem is read from `plugins/cmem` in this repo, so main's Save fix (8-fix) is what runs. Sessions opened before the fix still run the old code until they restart or run `/reload-plugins`. A failed event-log write at 09:22 (+04:00), after the fix landed, came from such a session.
 - 2026-12-06 · P8: "no I don't want shadow mode, I want it to fully work and test" — done 2026-12-06: step 8.3 (fixes from a test in real headless sessions: capture, Save, Make hard, the guard refusing and allowing, injection)
 - 2026-12-06 · v0.2.0 review, questions 4, 7, 8 and 9: edit after a clash choice; see what triggered an Activity row and the details of the prompt; see the actual error — done 2026-12-06: step 8.14
+- 2026-12-06 · 8.14: the offer's Edit is unclear (the text shows twice); the user wants to ask Claude to change or simplify a rule while editing — done 2026-12-06: step 8.15
