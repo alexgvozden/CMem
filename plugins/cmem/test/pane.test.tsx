@@ -74,6 +74,11 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),
   ) as unknown as PaneHandlers
+  // Ask records its call too; with no fake given it answers as if no model were there.
+  handlers.onImprove = async (...args: [string, string]) => {
+    calls.push(['onImprove', ...args])
+    return { ok: false, reason: 'no model' }
+  }
   return { calls, handlers }
 }
 
@@ -393,11 +398,15 @@ test('note clash: the note, the rule, their four buttons, the hint and the Merge
   )
   expect((await ui.find({ type: 'Text', text: /^Both apply keeps both/ }))?.props.dimColor).toBe(true)
   // Merge opens a field prefilled with the rule, says what is replaced, and turns into Cancel merge.
+  // The rule's text shows once: in the field, not also in the Rule block.
   await ui.press({ plugin: OWNER, key: 'merge-o-4' })
   const merging = await lines(ui)
   show('note clash merging', merging)
-  expect(merging).toContain('Merged rule (replaces the rule; the memory note stays as it is):')
+  expect(merging).toContain('Merged rule · replaces the rule; the note stays as it is')
+  expect(merging).toContain('Edit the rule, then Save:')
   expect((await ui.find({ key: 'merge-field-o-4' }))?.props.value).toBe('Run tests on CI, not locally')
+  expect(merging.filter(line => line.includes('Run tests on CI, not locally'))).toHaveLength(1)
+  expect(await ui.find({ key: 'merge-field-o-4-ask' })).toBeDefined()
   expect(merging).toContain('[ Both apply ][ Use the note ][ Cancel merge ][ Keep the rule ]')
   await ui.press({ plugin: OWNER, key: 'merge-o-4' })
   expect(await ui.find({ key: 'merge-field-o-4' })).toBeUndefined()
@@ -1170,5 +1179,199 @@ test('an edit that fails keeps its field open; one that works closes it', async 
   ok = true
   await ui.input({ plugin: OWNER, key: 'edit-field-o-1', text: 'Use pnpm here', kind: 'submit' })
   expect(await ui.find({ key: 'edit-field-o-1' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// Step 8.15: Ask Claude to change a rule while editing. Demo data only; no model is called.
+const LINT = 'Run the linter before every commit'
+const LINT_SHORT = 'Lint before each commit'
+const LINT_OFFER: PaneOffer = { ...NEW_OFFER, id: 'o-9', text: LINT, when: undefined }
+
+/** A fake Ask that answers when the test says so, and records what it was asked. */
+function deferredImprove() {
+  const asked: Array<[string, string]> = []
+  let answer: (result: { ok: true; text: string } | { ok: false; reason: string }) => void = () => undefined
+  const onImprove = (text: string, ask: string) => {
+    asked.push([text, ask])
+    return new Promise<{ ok: true; text: string } | { ok: false; reason: string }>(resolve => {
+      answer = resolve
+    })
+  }
+  return { asked, onImprove, answer: (r: Parameters<typeof answer>[0]) => answer(r) }
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve()
+}
+
+test('offer edit: the text shows once, in the field, with Ask Claude to change it below', async ($, on) => {
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  const drawn = await lines(ui)
+  show('edit offer', drawn)
+  expect(drawn).toContain('Edit the rule, then Save:')
+  expect(drawn.filter(line => line.includes(LINT))).toHaveLength(1)
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(LINT)
+  const ask = await ui.find({ key: 'edit-field-o-9-ask' })
+  expect(ask?.props.label).toBe('Ask Claude to change it:')
+  expect(ask?.props.submitLabel).toBe('Ask')
+  expect(drawn).toContain('[ Save ][ Cancel edit ][ Block if broken ][ Dismiss ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('Ask: waiting, then Claude\'s version fills the field; nothing is saved until Save', async ($, on) => {
+  const fake = deferredImprove()
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] }, { onImprove: fake.onImprove })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  const sent = ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  await settle()
+  await ui.redraw()
+  const waiting = await lines(ui)
+  show('edit asking', waiting)
+  expect(waiting).toContain('Asking Claude…')
+  expect(fake.asked).toEqual([[LINT, 'make it shorter']])
+  // A second Ask while waiting asks nothing.
+  const again = ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  await settle()
+  expect(fake.asked).toHaveLength(1)
+
+  fake.answer({ ok: true, text: LINT_SHORT })
+  await sent
+  await again
+  await ui.redraw()
+  const proposed = await lines(ui)
+  show('edit proposed', proposed)
+  expect(proposed).not.toContain('Asking Claude…')
+  expect((await ui.find({ key: 'edit-field-o-9-v1' }))?.props.value).toBe(LINT_SHORT)
+  expect(proposed).toContain(`Was: ${LINT}`)
+  expect(proposed).toContain("Claude's version, not saved yet: Save, change it, or ask again.")
+  expect(rowsOf(proposed)).toBeLessThanOrEqual(PANE_ROWS)
+  // Asking saved nothing; Save saves the field's text.
+  expect(calls.filter(call => call[0] !== 'onImprove')).toEqual([])
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-9-v1', text: LINT_SHORT, kind: 'submit' })
+  expect(calls).toEqual([['onEdit', 'o-9', LINT_SHORT]])
+  await ui.unmount()
+})
+
+test('Ask: a typed change is what Claude is asked about; a failure leaves the rule unchanged', async ($, on) => {
+  const fake = deferredImprove()
+  const { ui, calls, values } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] }, { onImprove: fake.onImprove })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-9', text: `${LINT} and test`, kind: 'change' })
+  const sent = ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  await settle()
+  expect(fake.asked).toEqual([[`${LINT} and test`, 'make it shorter']])
+  fake.answer({ ok: false, reason: 'timed out' })
+  await sent
+  await ui.redraw()
+  const failed = await lines(ui)
+  show('edit failed', failed)
+  expect(failed).toContain('Claude could not answer (timed out). The rule is unchanged.')
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(`${LINT} and test`)
+  expect(calls).toEqual([])
+  // Cancel edit drops the typed text and the failure.
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  expect(values.get('editDraft')).toBe(null)
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(LINT)
+  expect(await lines(ui)).not.toContain('Claude could not answer (timed out). The rule is unchanged.')
+  await ui.unmount()
+})
+
+test('Ask with no model fails softly and the rule is unchanged', async ($, on) => {
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  expect(await lines(ui)).toContain('Claude could not answer (no model). The rule is unchanged.')
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(LINT)
+  expect(calls).toEqual([['onImprove', LINT, 'make it shorter']])
+  await ui.unmount()
+})
+
+test('Ask that throws fails softly', async ($, on) => {
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] }, {
+    onImprove: async () => {
+      throw new Error('boom')
+    },
+  })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  expect(await lines(ui)).toContain('Claude could not answer (the call failed). The rule is unchanged.')
+  await ui.unmount()
+})
+
+test('an answer that comes after Cancel edit is dropped', async ($, on) => {
+  const fake = deferredImprove()
+  const { ui, values } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] }, { onImprove: fake.onImprove })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  const sent = ui.input({ plugin: OWNER, key: 'edit-field-o-9-ask', text: 'make it shorter', kind: 'submit' })
+  await settle()
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  fake.answer({ ok: true, text: LINT_SHORT })
+  await sent
+  expect(values.get('editDraft')).toBe(null)
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(LINT)
+  await ui.unmount()
+})
+
+test("rules tab edit: the same edit block; Claude's version saves only on Save", async ($, on) => {
+  const rules = [rule('r-7', 'project', LINT, { fired: 3 }), ...RULES]
+  const fake = deferredImprove()
+  const { ui, calls } = await mountView($, on, { ...baseModel(), rules }, { onImprove: fake.onImprove })
+  await ui.press({ plugin: OWNER, key: 'rule-r-7' })
+  await ui.press({ plugin: OWNER, key: 'rule-edit' })
+  const editing = await lines(ui)
+  show('rules edit', editing)
+  expect(editing).toContain('Edit the rule, then Save:')
+  expect((await ui.find({ key: 'rule-edit-field' }))?.props.value).toBe(LINT)
+  expect(await ui.find({ key: 'rule-edit-field-ask' })).toBeDefined()
+  expect(rowsOf(editing)).toBeLessThanOrEqual(PANE_ROWS)
+  const sent = ui.input({ plugin: OWNER, key: 'rule-edit-field-ask', text: 'make it shorter', kind: 'submit' })
+  await settle()
+  fake.answer({ ok: true, text: LINT_SHORT })
+  await sent
+  await ui.redraw()
+  expect((await ui.find({ key: 'rule-edit-field-v1' }))?.props.value).toBe(LINT_SHORT)
+  expect(calls.filter(call => call[0] !== 'onImprove')).toEqual([])
+  await ui.input({ plugin: OWNER, key: 'rule-edit-field-v1', text: LINT_SHORT, kind: 'submit' })
+  expect(calls.filter(call => call[0] !== 'onImprove')).toEqual([['onRuleEdit', 'r-7', LINT_SHORT]])
+  await ui.unmount()
+})
+
+test('merge: the same edit block, the rule once', async ($, on) => {
+  const clash: PaneOffer = {
+    ...CLASH_OFFER,
+    id: 'o-8',
+    text: LINT,
+    old: { text: LINT, source: 'this project · fired 3' },
+    note: { path: 'my-app · memory/lint.md', text: 'Run the linter only in CI' },
+  }
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [clash] })
+  await ui.press({ plugin: OWNER, key: 'merge-o-8' })
+  const merging = await lines(ui)
+  show('merge edit', merging)
+  expect(merging).toContain('Merged rule · replaces the rule; the note stays as it is')
+  expect(merging.filter(line => line.includes(LINT))).toHaveLength(1)
+  expect((await ui.find({ key: 'merge-field-o-8' }))?.props.value).toBe(LINT)
+  expect(await ui.find({ key: 'merge-field-o-8-ask' })).toBeDefined()
+  expect(rowsOf(merging)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('a long rule gets a field two or three rows tall, so its end stays in sight', async ($, on) => {
+  const long = `${LINT}, and run the unit tests and the type check before every push to the main branch`
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [{ ...LINT_OFFER, text: long }] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.rows).toBe(3)
+  expect(rowsOf(await lines(ui))).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('a rule that fits one row keeps a one-row field', async ($, on) => {
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.rows).toBeUndefined()
   await ui.unmount()
 })

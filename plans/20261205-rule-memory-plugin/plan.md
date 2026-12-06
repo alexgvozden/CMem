@@ -953,19 +953,19 @@ From the user's review of 8.14: in the offer's Edit the rule's text shows twice 
   - A failed or empty answer shows "Claude could not answer (<reason>). The rule is unchanged."
   - Tests use a fake `complete`: the prompt holds the masked rule and the request; the answer is cleaned; an error leaves the rule unchanged; the pane shows the proposal and saves it only on Save. The suite passes locally, validate passes, and a CHANGELOG line is added under Unreleased.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.15-ui The edit block and the Ask field
 
 Opus high: one edit block for the four places, the Ask field, the waiting, proposal and failure lines, with screenshots on a review page.
 
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.15-fn The request to Claude
 
 Opus medium (it sends rule text to a model, so it stays on Claude): `src/improve.ts`, the handler in `hooks/register.tsx` and the tests.
 
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 

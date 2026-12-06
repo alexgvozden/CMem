@@ -108,6 +108,15 @@ declare module 'claude-code' {
       dismissAsk: string | null
       /** The open edit field: an offer's text, a clash's rule, or a saved rule. */
       paneEdit: { kind: 'offer' | 'clash' | 'rule'; id: string } | null
+      /** The open edit's typed or proposed text and Ask's state (step 8.15), for that edit only; in memory only. */
+      editDraft: {
+        kind: 'offer' | 'clash' | 'rule'
+        id: string
+        draft?: string
+        phase?: 'asking' | 'proposed' | 'failed'
+        reason?: string
+        version: number
+      } | null
       /** The first-run card's counts: notes still to review and their projects, or null. */
       firstRunOffer: { notes: number; projects: number } | null
       /** The CMem-only confirmation's counts and backup folder, or null when closed. */

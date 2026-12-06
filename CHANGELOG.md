@@ -8,6 +8,11 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 - Activity details show what triggered a row (the prompt an offer was heard in, the refused tool and command, the words that matched) and OpenRouter's own error message.
 - After a note-clash choice (Both apply, Use the note, Merge, Keep the rule) the pane shows the resulting rule with Edit and Done.
+- While editing a rule (an offer's Edit, the Rules tab's Edit, a clash result's Edit, or Merge) you can ask Claude to change it, for example "make it shorter". Claude's version goes into the field and nothing is saved until you press Save.
+
+### Changed
+
+- While editing, the rule's text shows once, in the field, under "Edit the rule, then Save:". A long rule gets a field two or three rows tall, so its end no longer goes out of sight.
 
 ## [0.2.0] - 2026-12-06
 
