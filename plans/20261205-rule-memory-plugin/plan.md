@@ -729,7 +729,7 @@ The user's first live test on 2026-12-06 found three problems. Save showed "CMem
   - With many offers (99 after the note review), the list is compact and easy to scan. There is no repeated "Offer N of 99:" prefix, and where the offer records where it came from, the user can tell live offers from ones made from notes.
   - It keeps every existing action and the keyboard and click paths of step 4.2. It adds no new feature beyond the layout.
   - The 4.3 states are redrawn at 60 and 110 columns and shown to the user on a review page.
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 
