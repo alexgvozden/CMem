@@ -15,7 +15,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
+import { denyText } from './guard'
 import { improveRule } from './improve'
+import { HEADING } from './inject'
 import type { ImproveComplete } from './improve'
 import { maskKeys } from './key'
 import type { KeyState } from './key'
@@ -47,6 +49,7 @@ import type {
   PaneActivityChat,
   PaneClashResult,
   PaneCmemOnly,
+  PaneDetail,
   PaneHandlers,
   PaneHardPreview,
   PaneModel,
@@ -556,16 +559,32 @@ function fired(rule: Rule): number {
   return rule.stats.injected + rule.stats.denied
 }
 
-/** A rule's detail lines in the Activity tab: text, scope, blocks or soft, when, fired. */
-function ruleDetails(rule: Rule): string[] {
-  const lines = [`Rule: ${rule.text}`]
-  lines.push(`Scope: ${rule.scope === 'project' ? `project ${rule.project ?? ''}`.trim() : 'yours, every project'}`)
-  lines.push(rule.hard ? 'Kind: blocks a tool call that breaks it' : 'Kind: added to your prompt when it applies')
+/**
+ * A rule's block in an Activity row's details (step 8.21): its text in bold
+ * beside `label`, its do-instead, then dim lines with why it came in, its
+ * scope, whether it blocks or is added, how often it fired, and what it
+ * listens for.
+ */
+function ruleDetails(rule: Rule, label = 'Rule', by: string[] = []): PaneDetail[] {
+  const lines: PaneDetail[] = [{ label, text: rule.text, tone: 'bold' }]
+  if (typeof rule.instead === 'string' && rule.instead.trim() !== '') {
+    lines.push({ label: 'Do instead', text: rule.instead })
+  }
+  const n = fired(rule)
+  const facts = [
+    ...(by.length === 0 ? [] : [by.includes('every prompt') ? 'on every prompt' : `matched ${by.join(', ')}`]),
+    rule.scope === 'project' ? `project ${rule.project ?? ''}`.trim() : 'yours, every project',
+    rule.hard ? 'blocks a tool call that breaks it' : 'added to your prompt when it applies',
+    `fired ${n} ${n === 1 ? 'time' : 'times'}`,
+  ]
+  lines.push({ label: '', text: facts.join(' · '), tone: 'dim' })
   const when = whenWords(rule.when)
-  if (when !== undefined) lines.push(`When: ${when}`)
-  lines.push(`Fired ${fired(rule)}`)
+  if (when !== undefined) lines.push({ label: '', text: `Listens for: ${when}`, tone: 'dim' })
   return lines
 }
+
+/** A blank row between blocks of an Activity row's details. */
+const BLANK: PaneDetail = { text: '' }
 
 /** The rule's words in the classifier's error line, never the key or a prompt. */
 function errorWords(reason: string | undefined): string {
@@ -847,30 +866,35 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     const key = activityKey(event, index)
     const at = fullTime(event.ts, deps.now)
     const chat = chatOf(event)
-    const push = (verb: PaneActivity['verb'], text: string, more: string[] = [], help?: string[]): void => {
-      activity.push({ key, time, verb, text, details: [at, ...more], chat, ...(help === undefined ? {} : { help }) })
+    // Step 8.21: every detail line has a label; the first says when and in which chat.
+    const when: PaneDetail = { label: 'When', text: `${at} · ${chat.label}` }
+    const push = (verb: PaneActivity['verb'], text: string, more: PaneDetail[] = [], help?: string[]): void => {
+      activity.push({ key, time, verb, text, details: [when, ...more], chat, ...(help === undefined ? {} : { help }) })
     }
+    const line = (label: string, text: string, tone?: PaneDetail['tone']): PaneDetail =>
+      tone === undefined ? { label, text } : { label, text, tone }
     // A classifier error's details: what happened, the cause in plain words, and what to do.
     const missed = (reason: string | undefined, detail: string | undefined): string[] => [
       ...(detail === undefined || detail === '' ? [] : [`What happened: ${detail}`]),
       ...errorHelp(reason, deps.pluginRoot),
     ]
     // The prompt an offer was heard in (step 8.14); an offer from a note has its own Note line.
-    const heardIn = (offer: { excerpt?: string; note?: string } | undefined): string[] => {
+    const heardIn = (offer: { excerpt?: string; note?: string } | undefined): PaneDetail[] => {
       if (offer === undefined || offer.note || typeof offer.excerpt !== 'string') return []
       const excerpt = maskKeys(offer.excerpt).replace(/\s+/g, ' ').trim()
-      return excerpt === '' ? [] : [`Heard in: ${excerpt}`]
+      return excerpt === '' ? [] : [line('Heard in', `"${excerpt}"`)]
     }
     if (event.type === 'rule_denied') {
       const rule = rulesById.get(event.ruleId)
       if (rule !== undefined) {
         // Step 8.14: what was refused; older events hold neither.
-        const call: string[] = []
-        if (typeof event.tool === 'string' && event.tool !== '') call.push(`Tool: ${event.tool}`)
+        const tool = typeof event.tool === 'string' && event.tool !== '' ? event.tool : undefined
+        const more: PaneDetail[] = [line('Trigger', tool === undefined ? "Claude's tool call" : `Claude's tool call: ${tool}`)]
         if (typeof event.command === 'string' && event.command !== '') {
-          call.push(`Command: ${maskKeys(event.command).slice(0, 120)}`)
+          more.push(line('Command', maskKeys(event.command).slice(0, 120)))
         }
-        push('refused', rule.text, [...call, ...ruleDetails(rule)])
+        more.push(line('CMem did', 'refused the call'), line('Told Claude', denyText(rule)), BLANK, ...ruleDetails(rule))
+        push('refused', rule.text, more)
       }
     } else if (event.type === 'rule_injected') {
       const n = event.ruleIds.length
@@ -892,22 +916,22 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
         ...(everyPrompt ? ['every prompt'] : []),
       ]
       const count = `${n} ${n === 1 ? 'rule' : 'rules'}`
-      push(
-        'added',
-        reasons.length > 0 ? `${count} · ${reasons.join(' · ')}` : `${count} to your prompt`,
-        [
-          ...(words.length > 0 ? [`Matched: ${words.join(', ')}`] : []),
-          ...why.flatMap(({ rule, by }) => {
-            const [first, ...rest] = ruleDetails(rule)
-            return [first as string, ...(by.length > 0 ? [`Brought in by: ${by.join(', ')}`] : []), ...rest]
-          }),
-        ],
-      )
+      // Step 8.21: what triggered, the prompt it heard (newer events only), what matched and what CMem added.
+      const prompt = typeof event.prompt === 'string' ? maskKeys(event.prompt).replace(/\s+/g, ' ').trim() : ''
+      const more: PaneDetail[] = [line('Trigger', 'your prompt')]
+      if (prompt !== '') more.push(line('Prompt', `"${prompt}"`))
+      if (reasons.length > 0) more.push(line('Matched', [words.join(', '), everyPrompt ? 'every prompt' : ''].filter(part => part !== '').join(' · ')))
+      more.push(line('CMem did', `added ${count} to your prompt under "${HEADING}"`))
+      why.forEach(({ rule, by }, i) => {
+        more.push(BLANK, ...ruleDetails(rule, why.length === 1 ? 'Rule' : `Rule ${i + 1}`, by))
+      })
+      push('added', reasons.length > 0 ? `${count} · ${reasons.join(' · ')}` : `${count} to your prompt`, more)
     } else if (event.type === 'offer_shown') {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       if (offer !== undefined) {
-        const more = [`Offer: ${offer.draft.text}`, ...heardIn(offer)]
-        if (offer.note) more.push(`Note: ${offer.note}`)
+        const more: PaneDetail[] = [line('Trigger', offer.note ? 'a memory note' : 'your prompt'), ...heardIn(offer)]
+        if (offer.note) more.push(line('Note', offer.note))
+        more.push(line('CMem did', 'offered to save a rule'), line('Offer', offer.draft.text, 'bold'))
         push('offered', offer.draft.text, more)
       }
     } else if (event.type === 'offer_accepted') {
@@ -915,39 +939,44 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       const text = rule?.text ?? offer?.draft.text
       if (text !== undefined) {
-        const more = [`Offer: ${offer?.draft.text ?? text}`, ...heardIn(offer)]
         const note = offer?.note ?? rule?.sourceRef
-        if (note) more.push(`Note: ${note}`)
-        if (event.ruleId !== undefined) more.push(`Became rule ${event.ruleId}`)
+        const more: PaneDetail[] = [line('Trigger', note ? 'a memory note' : 'your prompt'), ...heardIn(offer)]
+        if (note) more.push(line('Note', note))
+        more.push(line('Offer', offer?.draft.text ?? text))
+        more.push(line('CMem did', event.ruleId === undefined ? 'saved it as a rule' : `saved it as rule ${event.ruleId}`))
+        if (rule !== undefined) more.push(BLANK, ...ruleDetails(rule))
         push('saved', text, more)
       }
     } else if (event.type === 'rule_edited') {
       // Step 8.7: the event holds the id only; the text comes from the store.
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) push('edited', rule.text, ruleDetails(rule))
+      if (rule !== undefined) push('edited', rule.text, [line('CMem did', 'saved your edit'), BLANK, ...ruleDetails(rule)])
     } else if (event.type === 'rule_retired') {
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) push('retired', rule.text, ruleDetails(rule))
+      if (rule !== undefined) {
+        push('retired', rule.text, [line('CMem did', 'retired the rule; it no longer applies'), BLANK, ...ruleDetails(rule)])
+      }
     } else if (event.type === 'classify_timeout') {
       // The view adds "Nothing was blocked." and keeps it when the line is cut.
-      push('missed', 'The classifier timed out.', ['Reason: timeout'], missed('timeout', event.detail))
+      push('missed', 'The classifier timed out.', [line('Reason', 'timeout')], missed('timeout', event.detail))
     } else if (event.type === 'classify_error') {
       push(
         'missed',
         `${errorWords(event.reason)}.`,
-        [`Reason: ${event.reason ?? 'unknown'}`],
+        [line('Reason', event.reason ?? 'unknown')],
         missed(event.reason, event.detail),
       )
     } else if (event.type === 'guard_error') {
-      push('missed', 'The guard could not check a call.', [`Reason: ${event.reason}`])
+      push('missed', 'The guard could not check a call.', [line('Reason', event.reason)])
     } else if (event.type === 'review_batch') {
       // The auto-memory review (step 5.1): counts only, never a note's text.
       const stopped = event.stopped === undefined ? '' : ' Stopped.'
-      const more = [
-        `Stage ${event.stage}, batch ${event.batch}`,
-        `${event.done} done, ${event.skipped} skipped, ${event.failed} failed`,
+      const more: PaneDetail[] = [
+        line('Trigger', 'the memory note review'),
+        line('Stage', `${event.stage}, batch ${event.batch}`),
+        line('Result', `${event.done} done, ${event.skipped} skipped, ${event.failed} failed`),
       ]
-      if (event.stopped !== undefined) more.push(`Stopped: ${String(event.stopped)}`)
+      if (event.stopped !== undefined) more.push(line('Stopped', String(event.stopped)))
       push(
         event.failed > 0 ? 'missed' : 'offered',
         `Note review ${event.stage}, batch ${event.batch}: ${event.done} done, ${event.skipped} skipped, ${event.failed} failed.${stopped}`,

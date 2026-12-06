@@ -68,7 +68,7 @@ export type CaptureEvent =
       updates?: string | null
     }
   | { type: 'rule_repeated'; ruleId: string }
-  | { type: 'rule_injected'; ruleIds: string[]; words?: string[] }
+  | { type: 'rule_injected'; ruleIds: string[]; words?: string[]; prompt?: string }
   | { type: 'rule_denied'; ruleId: string; tool?: string; command?: string }
   | { type: 'guard_error'; reason: string; ruleId?: string }
   | { type: 'inject_error'; reason: string }

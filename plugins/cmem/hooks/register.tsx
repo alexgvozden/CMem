@@ -4,7 +4,7 @@ import type { CMemSettings } from '../src/capture'
 import { capturePrompt, hearsSession, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
-import { readEvents, stampEvent } from '../src/events'
+import { promptExcerpt, readEvents, stampEvent } from '../src/events'
 import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
 import { instructionRoots, readInstructions, stampFromListing } from '../src/instructions'
@@ -670,11 +670,19 @@ async function recordDenial(
 
 /**
  * Runs after the prompt has entered: each injected rule's count goes up, and
- * one event names the ids and the rules' words that matched (masked, at most
- * 10), never other prompt text. A failure logs one error event and changes
- * nothing else; it never reaches the prompt.
+ * one event names the ids, the rules' words that matched (masked, at most 10)
+ * and the prompt's start (step 8.21: at most 100 characters, whitespace
+ * collapsed, keys masked; kept in the local event log only, as an offer's
+ * excerpt is). A failure logs one error event and changes nothing else; it
+ * never reaches the prompt.
  */
-async function recordInjection($: EngineInterface, root: string, rules: Rule[], words: string[] = []): Promise<void> {
+async function recordInjection(
+  $: EngineInterface,
+  root: string,
+  rules: Rule[],
+  words: string[] = [],
+  prompt?: string,
+): Promise<void> {
   try {
     const store = await storeFor(root, fsOf($))
     const now = new Date(await $.clock.now()).toISOString()
@@ -685,6 +693,8 @@ async function recordInjection($: EngineInterface, root: string, rules: Rule[], 
     const event: CMemEvent = { type: 'rule_injected', ruleIds: rules.map(rule => rule.id) }
     const kept = words.map(word => maskKeys(word).slice(0, 60)).slice(0, 10)
     if (kept.length > 0) event.words = kept
+    const excerpt = promptExcerpt(prompt)
+    if (excerpt) event.prompt = excerpt
     await appendEvent($, root, event)
   } catch {
     try {
@@ -959,7 +969,7 @@ export const register: Register = on => {
     const result = await next(entered)
 
     if (injected.length > 0 && root !== undefined) {
-      void recordInjection($, root, injected, words).catch(() => {})
+      void recordInjection($, root, injected, words, input.text).catch(() => {})
     }
 
     // Step 8.6: a headless session is not heard (no call, no offer, no event)

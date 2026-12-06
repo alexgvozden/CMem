@@ -11,8 +11,8 @@ export const MAX_RULES = 8
 /** At most this many characters, heading included, go in one block. */
 export const MAX_CHARS = 2000
 
-/** The block's first line. */
-const HEADING = 'CMem rules for this request'
+/** The block's first line; the Activity tab names it (step 8.21). */
+export const HEADING = 'CMem rules for this request'
 
 export type RuleBlock = {
   /** The text attached as one context block. */

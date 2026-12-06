@@ -27,7 +27,7 @@ export type CMemEvent =
   | { type: 'offer_dismissed'; offerId: string }
   | { type: 'offer_not_rule'; offerId: string }
   /** `words`: the rules' own words that matched the prompt, masked, at most 10. */
-  | { type: 'rule_injected'; ruleIds: string[]; words?: string[] }
+  | { type: 'rule_injected'; ruleIds: string[]; words?: string[]; prompt?: string }
   /** `tool` and `command`: the refused call, the command masked and at most 120 characters. */
   | { type: 'rule_denied'; ruleId: string; tool?: string; command?: string }
   | { type: 'rule_repeated'; ruleId: string }
@@ -128,4 +128,17 @@ export async function readEvents(fs: FileSystem, root: string): Promise<EventLin
   } catch {
     return []
   }
+}
+
+const PROMPT_EXCERPT_MAX = 100
+
+/**
+ * Step 8.21: the start of a prompt kept with a `rule_injected` event: at most
+ * 100 characters, whitespace collapsed, keys masked. Undefined for no text.
+ */
+export function promptExcerpt(text: string | undefined): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const flat = maskKeys(text.replace(/\s+/g, ' ').trim())
+  if (flat === '') return undefined
+  return flat.length > PROMPT_EXCERPT_MAX ? flat.slice(0, PROMPT_EXCERPT_MAX - 1) + '…' : flat
 }

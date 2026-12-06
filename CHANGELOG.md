@@ -10,9 +10,12 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 - Every event now records which chat and project folder it came from; each Activity row names its chat ("this chat", the folder and the chat's start time, or "earlier chat"), and Activity can show This chat or All chats.
 - An "added" row shows why the rules came in (`2 rules · matched: push, deploy`, or `every prompt`); its details list each rule with the word that brought it in.
 - The pane's top line shows Saving…, Dismissing…, Retiring…, Restoring… or Removing… while a button's action runs.
+- Activity details have a label column (When with the time and chat, Trigger, Prompt, Command, Matched, CMem did, Told Claude) and one block per rule: the rule in bold, Do instead, dim facts and what it listens for.
+- An "added" event keeps the first 100 characters of the prompt, masked, in the local log, so its details can show which prompt brought the rules in. Older events show no Prompt line.
 
 ### Fixed
 
+- An opened Activity row stays in the list when its long details leave little room.
 - Saving, dismissing and retiring are much quicker on Windows: a file is renamed with a cmd move instead of starting PowerShell for each write.
 - A rule's "When:" line lists both its prompt words and its tools, and says "Every prompt" for a rule that always applies.
 - Activity details wrap onto more rows instead of being cut, so a rule's whole text is shown.

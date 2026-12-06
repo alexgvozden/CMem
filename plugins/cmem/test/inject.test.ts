@@ -182,9 +182,35 @@ test('a matching prompt carries one block with only the matched rules', async ($
   expect(injected).toHaveLength(1)
   expect(injected[0]?.ruleIds).toEqual(['r-deploy', 'r-tests'])
   expect(JSON.stringify(injected[0])).not.toContain('Deploy only from main.')
-  // The words that matched, once each, and no other prompt text.
+  // The words that matched, once each; the prompt itself only in its own field (step 8.21).
   expect(injected[0]?.words).toEqual(['deploy'])
-  expect(JSON.stringify(injected[0])).not.toContain('please')
+  expect(injected[0]?.prompt).toBe('please deploy the site')
+  const { prompt: _prompt, ...rest } = injected[0] ?? { type: '' }
+  expect(JSON.stringify(rest)).not.toContain('please')
+})
+
+test('the event keeps a short prompt excerpt with keys masked (step 8.21)', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  sandbox(on, files)
+  const fake = 'sk-or-v1-' + 'a'.repeat(40)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const text = `please   deploy\n\nwith key ${fake} ` +'and then a lot more words '.repeat(10)
+  await $.prompt.submit({ text })
+  for (let i = 0; i < 40 && events(files).every(event => event.type !== 'rule_injected'); i++) {
+    await clock.settle()
+  }
+
+  const injected = events(files).filter(event => event.type === 'rule_injected')
+  expect(injected).toHaveLength(1)
+  const prompt = injected[0]?.prompt ?? ''
+  expect(prompt.startsWith('please deploy with key ')).toBe(true)
+  expect(prompt.length).toBeLessThanOrEqual(100)
+  expect(prompt.endsWith('…')).toBe(true)
+  expect(prompt).not.toContain('\n')
+  expect(files.get(EVENTS_FILE) ?? '').not.toContain(fake)
+  expect(files.get(EVENTS_FILE) ?? '').not.toContain('aaaaaaaaaaaaaaaaaaaa')
 })
 
 test('a prompt that matches nothing carries no added context', async ($, on) => {
