@@ -58,7 +58,6 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onCmemOnlyOn',
     'onCmemOnlyCancel',
     'onCmemOnlyKeep',
-    'onCmemOnlyRestore',
   ]
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),
@@ -351,7 +350,7 @@ test('rules: filter, two groups, marks, the action row and the note tags', async
   await ui.unmount()
 })
 
-test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore', async ($, on) => {
+test('cmem-only on: the status part, the trial notice on day 7, Keep and no Restore button', async ($, on) => {
   const model: PaneModel = {
     ...baseModel(),
     status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 7, trialDays: 7, kept: false } },
@@ -367,34 +366,30 @@ test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore
   if (COLS < 100) expect(head.length).toBeGreaterThan(1)
   expect(head.every(line => line.length <= COLS && !line.includes('…'))).toBe(true)
   expect(head.some(line => line.includes('6 yours · 4 this project'))).toBe(true)
-  expect(drawn).toContain('Trial ends today: open the stats, then Keep or Restore')
-  expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
+  expect(drawn).toContain('Trial ends today: open the stats, then Keep, or /cmem-only off')
+  expect(drawn).toContain('CMem-only: [ Keep ]')
+  expect(drawn.some(l => l.includes('Restore'))).toBe(false)
   expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
-  await ui.press({ plugin: OWNER, key: 'cmem-only-restore' })
   await ui.press({ plugin: OWNER, key: 'cmem-only-keep' })
-  expect(calls).toEqual([['onCmemOnlyRestore'], ['onCmemOnlyKeep']])
+  expect(calls).toEqual([['onCmemOnlyKeep']])
 
-  // After Restore: auto memory on, and the command that works outside the pane.
-  box.model = {
-    ...model,
-    status: { ...baseModel().status, cmemOnly: null },
-    cmemOnly: {
-      confirm: null,
-      notice: {
-        text: 'Auto memory is back on in new sessions. The same from a terminal:',
-        command: 'node ~/.claude/cmem/backup/20261130-090000/restore.mjs off',
-      },
-    },
-  }
+  // Kept: no CMem-only row at all.
+  box.model = { ...model, status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 7, trialDays: 7, kept: true } } }
+  await ui.redraw()
+  const kept = await lines(ui)
+  expect(kept.some(l => l.includes('[ Keep ]'))).toBe(false)
+  expect(kept.some(l => l.startsWith('Trial '))).toBe(false)
+
+  // After `/cmem-only off` in a terminal: auto memory on, and Turn on again.
+  box.model = { ...model, status: { ...baseModel().status, cmemOnly: null } }
   await ui.redraw()
   const after = await lines(ui)
   expect(header(after)).toBe('CMem · key set · classifier on · auto memory on · 6 yours · 4 this project')
-  expect(after).toContain('node ~/.claude/cmem/backup/20261130-090000/restore.mjs off')
   expect(after).toContain('[ Turn on CMem-only ]')
   await ui.unmount()
 })
 
-test('cmem-only after the trial: the end date to keep or restore; a failed restore in the status part', async ($, on) => {
+test('cmem-only after the trial: the end date, Keep or /cmem-only off; a failed restore in the status part', async ($, on) => {
   const model: PaneModel = {
     ...baseModel(),
     status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 9, trialDays: 7, kept: false, ended: '6 Dec' } },
@@ -404,8 +399,8 @@ test('cmem-only after the trial: the end date to keep or restore; a failed resto
   const { ui, box } = await mountView($, on, model)
   const drawn = await lines(ui)
   expect(header(drawn)).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, trial ended · 6 yours · 4 this project')
-  expect(drawn).toContain('Trial ended on 6 Dec: keep or restore')
-  expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
+  expect(drawn).toContain('Trial ended on 6 Dec: Keep, or /cmem-only off')
+  expect(drawn).toContain('CMem-only: [ Keep ]')
 
   box.model = { ...model, status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 2, trialDays: 7, kept: false, failed: 2 } } }
   await ui.redraw()

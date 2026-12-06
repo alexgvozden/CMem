@@ -250,7 +250,7 @@ The CMem pane is opened with `/cmem` and by a toast's hint when a new offer arri
 - Rules: the rules in scope, grouped by user and this project, each with its hard mark, how often it fired, Edit, Make hard or soft, and Retire. A rule that came from an auto-memory note shows the note's state: migrated, differs, clash or proven. From step 8.1 it also shows Remove note, with Restore for a removed note, and the section has "Remove all proven".
 - Activity: the latest lines, such as a rule injected, a tool call refused, or a classifier timeout or error (the miss shown visibly).
 - Status line: the key (set or not set, never the value), classifier on or off, shadow mode, the review's progress, and from step 7.1 "CMem-only: on since <date>, day N of <trial length>" or "auto memory on".
-- CMem-only (from step 7.1): one line with Turn on, or with Keep and Restore while it is on. Turn on first shows how many notes and projects will be backed up, where to, and that it applies to new sessions. Restore shows the command that also works outside the pane.
+- CMem-only (from step 7.1): one line with Turn on, or with Keep while the trial is on (no row once kept). Turn on first shows how many notes and projects will be backed up, where to, and that it applies to new sessions. From step 8.10 there is no Restore button: `/cmem-only off` turns auto memory back on.
 
 States:
 
@@ -260,7 +260,7 @@ States:
 - Offline or error: the last error in words, with nothing blocked.
 - First run: a "Review N auto-memory notes" offer, and the review's progress per batch.
 - Shadow: offers are listed as "would have offered" and cannot be saved.
-- CMem-only on: the status line says so in every session, and the trial's last day shows "Trial ends today: open the stats, then Keep or Restore".
+- CMem-only on: the status line says so in every session, and the trial's last day shows "Trial ends today: open the stats, then Keep, or /cmem-only off".
 - CMem-only failed: the backup could not be verified, so nothing was switched; the pane names the file and the reason.
 
 ### Technical implementation
@@ -860,6 +860,20 @@ Clash offers grew from 20 to 46 over the re-runs of 8.4 and 8.8. The clash check
 - Size: S
 - Status: done 2026-12-06
 
+### 8.10 No CMem-only Restore button in the pane
+
+The user's answer to Q18: no Restore button or anything like it; `/cmem-only off` turns auto memory back on. The per-note Restore for a removed note (step 8.1) is a different feature and stays.
+
+- Files: `plugins/cmem/src/pane.tsx` (`drawCmemOnly`, `cmemOnlyLines`, `PaneHandlers`), `plugins/cmem/src/pane-actions.ts` (`restoreCmemOnly`), `test/pane.test.tsx`, `test/pane-actions.test.ts`, `README.md`
+- Acceptance:
+  - While the trial is on, the CMem-only row shows only **Keep**. Once it is kept, there is no row. No handler runs `off` from the pane.
+  - The trial-end lines read "Trial ends today: open the stats, then Keep, or /cmem-only off" and "Trial ended on <date>: Keep, or /cmem-only off".
+  - The "Restore failed" status for a failed `off` stays.
+  - The README names `/cmem-only off` and the terminal command, and no pane button.
+  - The full suite passes locally (`claude plugin test plugins/cmem`), and validate passes.
+- Size: S
+- Status: done 2026-12-06
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -954,6 +968,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
   - A. No confirm, as step 7.1 says (recommended)
   - B. Ask once before Restore, as Turn on does (fix step)
   - **Answer 2026-12-06:** not sure what is restore
+  - **Answer 2026-12-06 (after it was explained):** no Restore button or anything like it; the user runs `/cmem-only off` when they want it. Step 8.10 added.
 - **Q19.** The Phase 6 reports are plain tables with a footnote per column, and the model check report's own pick (deepseek, since qwen's p90 of 1654 ms misses the 1500 ms bar) differs from the models CMem uses (qwen first, Q17 A). The user asked whether they are clear enough (morning review item 10). Default: A.
   - A. Leave them as built (recommended)
   - B. Add a two-line summary at the top of each report: what the week or run shows in words, and, in the model check, why the plugin's pick differs (fix step)
@@ -1039,6 +1054,8 @@ Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (h
 2026-12-06: 8.4 to 8.7 landed (c1070c9, 1741547, b5a02b3, 29a49e8; Opus medium). Review r4 sorts notes into rule, tool or once and checks each against the CLAUDE.md files that apply (covered or contradicts); duplicates across projects become one user-scope offer; a re-run replaces only pending note offers. Live capture shows a tool notice, warns on a clash with CLAUDE.md, and does not listen in headless sessions unless `CMEM_HEAR_HEADLESS=1`; edits and retirements log `rule_edited` and `rule_retired`. Review (Opus high): 3 medium, 5 low findings; 5 fixed in 8ddbaab (Opus high): Save as hard and saving an edit also ask "Save anyway" on a clash; `@imports` are followed only to `.md` files of at most 100 KB inside the home or project folder, with keys masked; the README says the CLAUDE.md text goes to the classifier; a repeated saved rule is counted before the sorting; imports missing at the first read are watched, names compared without case on Windows. Deferred: a merged duplicate's user scope is not narrowed back when one source note drops out on a later re-run (low); the start-up clash review still calls OpenRouter in headless sessions (low; it needs a record from a review the user started, and answers are cached); UNC import paths are skipped (low). 274 tests pass, validate passes, the key scan finds nothing. Next: the 8.4 re-run over the raw notes (backup of `offers.json` first, $0.50 cap). The run stays paused for the trial.
 
 2026-12-06: the 8.4 re-run, 8.8 and 8.9. The re-run over the raw notes showed the review model answered `about: rule` for every note (step 8.8 added). 8.8: prompt `r5` (7880526, Opus high) asks `about` first and lists the user's own tools, found without naming any plugin; its 3 runs offered 5, 4 and 3 of the 17 tool or once notes and lost no real rule; worked examples (`r6`) offered 6 to 11, so `r5` stays; about $0.38 of the $0.60 cap spent. 8.8 waits on the user to accept a median of 4 against the target of 3. 8.9 (32427b7, Opus medium): a freshly asked clash group removes its pending rule and note clash offers that the new answer did not make again, with their records; saved, dismissed, `differs` and cache-answered offers are left alone. Live `clash --reprocess` on the real store: 12 calls, about $0.006; clash offers 46 to 11, records 55 to 23; the 32 new-note offers untouched. That live run found a regression from 330f829: `/cmem-review` waited on the start-up job, a plain promise that counts against the hook's 10 s budget, so the command was skipped. Fixed in 387f631: a headless session starts no start-up job, and the command no longer waits (typed during the start-up job, it answers busy). Validate passes and the key scan finds nothing; the full suite was not run locally under the user's rule that full suites run on the CI runner (open: does CMem's 3 s suite count). Waiting for the user: accept `r5`, Q18, and the rule questions. The run stays paused for the trial.
+
+2026-12-06: the user's answers. CMem's suite runs locally, not on the CI runner; that rule is for full projects. The CI rule's file names and "reference designs first" for all UI projects need no change. Q18: no Restore button. 8.10 (Opus high, main thread) removed the pane's CMem-only Restore button and its handler. The trial lines and the README now point to `/cmem-only off`, and the per-note Restore stays. 281 tests pass locally and validate passes. Waiting for the user: accept `r5` (8.8). The run stays paused for the trial.
 
 ## Feedback
 

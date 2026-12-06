@@ -34,7 +34,6 @@ import {
 import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
 import { hasToolCondition, matchTool, patternFromWords } from './match'
 import type { ToolCall } from './match'
-import { join } from './paths'
 import type {
   ClassifierState,
   CmemOnlyStatus,
@@ -1123,24 +1122,6 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await redraw()
   }
 
-  /** Restore: runs `off`, then shows the command that does the same outside the pane. */
-  const restoreCmemOnly = async (): Promise<void> => {
-    const dep = deps.cmemOnly
-    if (dep === undefined) return
-    const backup = (await readCmemOnly(dep.fs, dep.root))?.backup
-    const result = await dep.run(['off'])
-    // Quoted, so a home folder with a space still pastes as one path.
-    const command = backup ? `node "${join(dep.root, 'backup', backup, 'restore.mjs')}" off` : undefined
-    const out = result.stdout.trim().split(/\r?\n/)
-    const why = out.find(l => l.startsWith('Restore failed:')) ?? out[0]
-    const text =
-      result.exitCode === 0
-        ? 'Auto memory is back on in new sessions. The same from a terminal:'
-        : `CMem-only could not restore: ${cut(maskKeys(why || `exit ${result.exitCode}`), 200)}`
-    await update($, cmemOnlyNotice, () => (command === undefined ? { text } : { text, command }))
-    await redraw()
-  }
-
   /** This session's note rules with their state, worked out afresh at press time. */
   const noteRules = async (dep: NoteRemoveDeps): Promise<{ rule: Rule; status: NoteStatus }[]> => {
     const user = await deps.store.listRules({ scope: 'user' }, true)
@@ -1313,7 +1294,6 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onCmemOnlyOn: () => guarded($, turnOnCmemOnly),
     onCmemOnlyCancel: () => guarded($, cancelCmemOnly),
     onCmemOnlyKeep: () => guarded($, keepCmemOnly),
-    onCmemOnlyRestore: () => guarded($, restoreCmemOnly),
     onToolNoticeCopy: surface =>
       guarded($, async () => {
         const notice = await read($, toolNotice)

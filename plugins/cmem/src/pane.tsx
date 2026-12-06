@@ -227,8 +227,6 @@ export type PaneHandlers = {
   onCmemOnlyCancel: () => Act
   /** CMem-only: Keep, which ends the trial and keeps it on. */
   onCmemOnlyKeep: () => Act
-  /** CMem-only: Restore, which turns auto memory back on. */
-  onCmemOnlyRestore: () => Act
   /** Tool notice: Copy text, on the surface the press came from. */
   onToolNoticeCopy: (surface?: RenderSurface) => Act
   /** Tool notice: Dismiss. */
@@ -376,8 +374,8 @@ function cmemOnlyLines(model: PaneModel): NoticeLine[] {
     lines.push({
       text:
         only?.ended !== undefined
-          ? `Trial ended on ${only.ended}: keep or restore`
-          : 'Trial ends today: open the stats, then Keep or Restore',
+          ? `Trial ended on ${only.ended}: Keep, or /cmem-only off`
+          : 'Trial ends today: open the stats, then Keep, or /cmem-only off',
     })
   }
   const notice = model.cmemOnly?.notice
@@ -1048,7 +1046,7 @@ export async function renderPaneView(
     used += 1
   }
 
-  /** One row: Turn on, its question, or Keep and Restore while it is on. */
+  /** One row: Turn on, its question, or Keep while the trial runs (`/cmem-only off` turns it off). */
   function drawCmemOnly(): void {
     const only = model.cmemOnly
     if (only === undefined) return
@@ -1071,6 +1069,7 @@ export async function renderPaneView(
         </Box>,
       )
     } else if (on) {
+      if (status.cmemOnly?.kept) return
       words = 'CMem-only: '
       body.push(
         <Box key="cmem-only-row" flexDirection="row">
@@ -1080,9 +1079,6 @@ export async function renderPaneView(
               Keep
             </Button>
           )}
-          <Button key="cmem-only-restore" onPress={() => handlers.onCmemOnlyRestore()}>
-            Restore
-          </Button>
         </Box>,
       )
     } else {

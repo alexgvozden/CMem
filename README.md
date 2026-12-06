@@ -229,7 +229,7 @@ CMem never turns this on by itself. Only you do, with `/cmem-only on` or **Turn 
 The pane's status line shows `CMem-only: on since <date>, day N of 7`. On day 7 it says the trial ends today. To decide:
 
 1. Run `/cmem-stats` and look at the report.
-2. Run `/cmem-only keep` to keep it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** and **Restore** buttons do the same.
+2. Run `/cmem-only keep` to keep it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** button does the same as `keep`; the pane has no button for `off`.
 
 `/cmem-only status` shows where things stand.
 
@@ -239,7 +239,7 @@ Before it switches anything, CMem copies your auto-memory notes and your setting
 
 To turn auto memory back on:
 
-- `/cmem-only off`, or **Restore** in the pane;
+- `/cmem-only off`;
 - or, in a terminal, `node ~/.claude/cmem/backup/<timestamp>/restore.mjs off`. This works even when CMem is uninstalled.
 
 ## Turn the classifier off, or try shadow mode

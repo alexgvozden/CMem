@@ -990,21 +990,3 @@ test('15: a failed on shows the file and reason until the next try', async () =>
   expect((await readPaneState(engine)).cmemOnlyNotice).toBeNull()
 })
 
-test('16: Restore runs off and shows the command that works outside the pane', async () => {
-  const fs = memFs(new Map())
-  await fs.write(ONLY_PATH, JSON.stringify({ state: 'on', backup: '20261206-090000', started: '2026-12-06T09:00:00', outcome: null }))
-  const { engine } = fakeEngine()
-  const runner = fakeRunner(() => ({ exitCode: 0, stdout: 'Restored 12 files\n' }))
-  const handlers = paneHandlers(engine, { store: lists([], []), log: async () => {}, cmemOnly: { run: runner.run, fs, root: ROOT } })
-
-  await handlers.onCmemOnlyRestore()
-
-  expect(runner.calls).toEqual([['off']])
-  expect((await readPaneState(engine)).cmemOnlyNotice).toEqual({
-    text: 'Auto memory is back on in new sessions. The same from a terminal:',
-    command: `node "${ROOT}/backup/20261206-090000/restore.mjs" off`,
-  })
-
-  await handlers.onCmemOnlyKeep()
-  expect(runner.calls).toEqual([['off'], ['keep']])
-})
