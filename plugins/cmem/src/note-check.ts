@@ -33,6 +33,25 @@ export type NoteCheckDeps = {
   store?: Pick<Store, 'addOffer'> & Partial<Pick<Store, 'listOffers' | 'removeOffer'>>
   now: () => Date
   log?: (event: NoteClashEvent) => void | Promise<void>
+  /**
+   * The last check's result (step 8.19), kept by the hook for the session. While
+   * the note rules and the review's manifest are as they were, the check reads
+   * no note and gives the same states.
+   */
+  memo?: NoteCheckMemo
+}
+
+export type NoteCheckMemo = {
+  key?: string
+  states?: ReadonlyMap<string, NoteCheckState>
+  /** Note texts the pane showed since the last check, by path. */
+  texts: Map<string, string>
+}
+
+/** What the check's result depends on: each note rule as it is saved, and the review's answers. */
+function memoKey(rules: readonly Rule[], items: unknown): string {
+  const shown = rules.map(r => [r.id, r.text, r.scope, r.hard, r.project, r.sourceRef, r.noteHash, r.status])
+  return JSON.stringify([shown, items])
 }
 
 /** The words the user reads: letters and digits only, in lower case. */
@@ -60,6 +79,13 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
   const fromNotes = rules.filter((rule) => rule.status !== 'retired' && rule.source === 'auto-memory' && rule.sourceRef)
   if (fromNotes.length === 0) return states
   const items = await readManifest(deps.fs, deps.root)
+  const memo = deps.memo
+  const key = memo === undefined ? '' : memoKey(fromNotes, items)
+  if (memo !== undefined && memo.key === key && memo.states !== undefined) return new Map(memo.states)
+  if (memo !== undefined) {
+    memo.key = undefined
+    memo.texts.clear()
+  }
   const nowMigrated: string[] = []
 
   for (const rule of fromNotes) {
@@ -125,6 +151,10 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
     if (offerId !== undefined) await deps.log?.({ type: 'note_clash', offerId, ruleId: rule.id })
   }
   if (nowMigrated.length > 0) await dropSettledDiffers(deps, new Set(nowMigrated))
+  if (memo !== undefined) {
+    memo.key = key
+    memo.states = new Map(states)
+  }
   return states
 }
 

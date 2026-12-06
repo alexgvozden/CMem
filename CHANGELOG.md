@@ -19,6 +19,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 - Asking Claude for a clash suggestion no longer stops early; if it fails, the pane says why.
 - A rule saved from a memory note no longer gets a clash offer when only punctuation, letter case, its trigger words or its "instead" differ from the note's draft. Such offers already waiting are removed.
 - CMem no longer offers to save a bug report or a feature request as a rule.
+- The pane draws fast: a redraw reads only the files that changed and checks the memory notes once per session, not on every draw. Leftover temporary offer and rule files older than a minute are removed when a session starts.
 
 ## [0.2.1] - 2026-12-06
 

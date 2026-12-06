@@ -15,6 +15,8 @@ import type { KeyState } from '../src/key'
 import { matchedWords, matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { currentPlatform, modFileSystem, platformFrom } from '../src/mod-fs'
+import { DrawCache } from '../src/draw-fs'
+import type { NoteCheckMemo } from '../src/note-check'
 import { removeArgv } from '../src/note-remove'
 import type { RemoveFs } from '../src/note-remove'
 import { readMissedPrompt, renderPaneView, setMissedPrompt } from '../src/pane'
@@ -165,16 +167,32 @@ function cmemRoot(): string | undefined {
 
 /** The parts of `$.fs` the store, settings and event log write through. */
 function fsOf($: EngineInterface): FileSystem {
-  return modFileSystem(
-    {
-      read: path => $.fs.read(path),
-      write: (path, text) => $.fs.write(path, text),
-      exists: path => $.fs.exists(path),
+  const platform = platformNow()
+  drawCache.caseless = platform === 'win32'
+  return drawCache.wrap(
+    modFileSystem(
+      {
+        read: path => (fsCalls++, $.fs.read(path)),
+        write: (path, text) => (fsCalls++, $.fs.write(path, text)),
+        exists: path => (fsCalls++, $.fs.exists(path)),
+      },
+      { run: (argv, init) => $.process.run(argv, init) },
+      platform,
+    ),
+    // A host without `$.fs.list` throws here; the cache then reads each file directly.
+    async dir => {
+      fsCalls++
+      return $.fs.list(dir)
     },
-    { run: (argv, init) => $.process.run(argv, init) },
-    platformNow(),
   )
 }
+
+/** Step 8.19: the pane's draw keeps what it read; outside a draw every call goes to disk. */
+const drawCache = new DrawCache()
+/** `$.fs` calls made through `fsOf`, for the draw's debug line. */
+let fsCalls = 0
+/** The note check's last answer, kept until a note rule or the review's answers change. */
+let noteMemo: NoteCheckMemo = { texts: new Map() }
 
 /**
  * The file system Remove note and Restore use: `fsOf`, plus deleting one file
@@ -321,25 +339,32 @@ function sessionIdOf($: EngineInterface): Promise<string | undefined> {
   return sessionIdState
 }
 
-/** How old a leftover `events.jsonl.tmp-*` must be before a session start removes it. */
+/** How old a leftover temporary file must be before a session start removes it. */
 const TMP_MAX_AGE_MS = 60_000
 
 /**
- * Removes `events.jsonl.tmp-*` files older than a minute, left by a write that
- * stopped between write and rename. Quiet: any failure is ignored.
+ * Removes temporary files older than a minute, left by a write that stopped
+ * between write and rename: `events.jsonl.tmp-*` and `offers.json.tmp-*` in the
+ * store root (step 8.19 adds offers), and `*.tmp-*` in `rules/` and
+ * `rules/projects/`. Quiet: any failure is ignored.
  */
 async function removeStaleEventTmps($: EngineInterface, root: string): Promise<void> {
-  try {
-    if (!(await $.fs.exists(root))) return
-    const now = Date.now()
-    for (const entry of await $.fs.list(root)) {
-      if (entry.kind !== 'file' || !entry.name.startsWith('events.jsonl.tmp-')) continue
-      if (typeof entry.mtimeMs !== 'number' || now - entry.mtimeMs < TMP_MAX_AGE_MS) continue
-      await $.process.run(removeArgv(platformNow(), `${root}/${entry.name}`), { timeoutMs: 15_000 }).catch(() => {})
+  const now = Date.now()
+  const sweep = async (dir: string, isTmp: (name: string) => boolean): Promise<void> => {
+    try {
+      if (!(await $.fs.exists(dir))) return
+      for (const entry of await $.fs.list(dir)) {
+        if (entry.kind !== 'file' || !isTmp(entry.name)) continue
+        if (typeof entry.mtimeMs !== 'number' || now - entry.mtimeMs < TMP_MAX_AGE_MS) continue
+        await $.process.run(removeArgv(platformNow(), `${dir}/${entry.name}`), { timeoutMs: 15_000 }).catch(() => {})
+      }
+    } catch {
+      // Never fail a session start over a leftover file.
     }
-  } catch {
-    // Never fail a session start over a leftover file.
   }
+  await sweep(root, name => name.startsWith('events.jsonl.tmp-') || name.startsWith('offers.json.tmp-'))
+  await sweep(`${root}/rules`, name => /\.json\.tmp-/.test(name))
+  await sweep(`${root}/rules/projects`, name => /\.json\.tmp-/.test(name))
 }
 
 /** Every append runs after the one before it, so two events never race. */
@@ -670,6 +695,102 @@ async function recordInjection($: EngineInterface, root: string, rules: Rule[], 
   }
 }
 
+/** One draw of the pane (step 8.19: the handler times it and keeps its reads). */
+async function drawPane($: EngineInterface, e: Parameters<typeof renderPaneView>[1], home: string, root: string) {
+  const fs = fsOf($)
+  const store = await storeFor(root, fs)
+  const onlyRoot = await cmemOnlyRoot($, root)
+  drawCache.setScopes([root, onlyRoot])
+  const project = await projectFor($, sessionCwd)
+  const sessionId = await sessionIdOf($)
+  // Migrated or differs: notes are only read; a differs gets one clash offer.
+  const noteCheck = {
+    fs,
+    root,
+    store,
+    now: () => new Date(),
+    log: (event: NoteClashEvent) => appendEvent($, root, event).catch(() => {}),
+    memo: noteMemo,
+  }
+  const model = await buildPaneModel({
+    store,
+    settings: await readSettings(fs, root),
+    key: await key((argv, init) => $.process.run(argv, init), $.plugin.root),
+    events: (await readEvents(fs, root)) as PaneEventLine[],
+    // Step 8.17: the chat whose rows This chat shows; the choice comes from readPaneState.
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(project === undefined ? {} : { project }),
+    ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
+    captureRunning: capturesRunning > 0,
+    ...(lastClassifyOk === undefined ? {} : { lastClassifyOk }),
+    now: new Date(await $.clock.now()),
+    ...(await readPaneState($)),
+    // Migrated or differs: notes are only read; a differs gets one clash offer.
+    notes: noteCheck,
+    cmemOnlyFile: { fs, root: onlyRoot },
+    pluginRoot: $.plugin.root,
+    // A clash's suggested fix: asked once on a plugin timer, not in this draw, which a newer
+    // draw abandons (and with it the ask); the pane is drawn again when it comes back.
+    resolve: {
+      complete: request => $.model.complete(request),
+      onResolved: () => redrawPane($),
+      background: job => {
+        $.clock.after(0, () => {
+          void job()
+        })
+      },
+    },
+  })
+  const handlers = paneHandlers($, {
+    // Try again: the prompt the classifier missed, held in memory only.
+    tryAgain: async () => {
+      const text = await readMissedPrompt($)
+      if (text === null || text === '' || capturesRunning > 0) return
+      startCapture($, { text })
+    },
+    // Ask Claude to change a rule while editing; the answer only fills the edit field.
+    complete: request => $.model.complete(request),
+    // Remove note, Remove all proven and Restore: only these presses delete or write a note.
+    notes: {
+      check: noteCheck,
+      fs: removeFsOf($, fs),
+      root,
+      onlyRoot,
+      readEvents: () => readEvents(fs, root),
+      now: () => new Date(),
+    },
+    store,
+    log: event => appendEvent($, root, event),
+    recentCalls: () => sessionCalls,
+    ...(project === undefined ? {} : { project }),
+    // The CMem-only line runs the same script `/cmem-only` runs.
+    cmemOnly: { run: args => runCmemOnlyScript($, args), fs, root: onlyRoot },
+    // The first-run card's Review runs the same job `/cmem-review` runs.
+    firstRun: {
+      review: async (stage, flags) => {
+        const apiKey = stage === 'classify' && !flags.dryRun ? await reviewKey($) : undefined
+        const summary = await runReview(stage, flags, await reviewDepsFor($, home, root, apiKey))
+        if (summary.stopped !== undefined) {
+          await appendEvent($, root, {
+            type: 'review_batch',
+            stage,
+            batch: 0,
+            done: 0,
+            skipped: 0,
+            failed: 0,
+            stopped: summary.stopped,
+          }).catch(() => {})
+        }
+        return summary
+      },
+      fs,
+      root,
+      now: () => Date.now(),
+    },
+  })
+  return renderPaneView($, e, model, handlers)
+}
+
 export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {
     homePath ??= await resolveHome($)
@@ -677,97 +798,23 @@ export const register: Register = on => {
     const root = cmemRoot()
     if (!home || !root) return next(e)
 
-    const fs = fsOf($)
-    const store = await storeFor(root, fs)
-    const onlyRoot = await cmemOnlyRoot($, root)
-    const project = await projectFor($, sessionCwd)
-    const sessionId = await sessionIdOf($)
-    // Migrated or differs: notes are only read; a differs gets one clash offer.
-    const noteCheck = {
-      fs,
-      root,
-      store,
-      now: () => new Date(),
-      log: (event: NoteClashEvent) => appendEvent($, root, event).catch(() => {}),
+    // Step 8.19: each draw's time and `$.fs` calls go to the debug log only.
+    const started = Date.now()
+    const callsBefore = fsCalls
+    drawCache.begin()
+    try {
+      return await drawPane($, e, home, root)
+    } finally {
+      drawCache.end()
+      const line = `cmem pane draw: ${Date.now() - started} ms, ${fsCalls - callsBefore} fs calls`
+      try {
+        void Promise.resolve($.ui.log(line, { to: 'debug' })).catch(() => {})
+      } catch {
+        // The debug line never fails a draw.
+      }
     }
-    const model = await buildPaneModel({
-      store,
-      settings: await readSettings(fs, root),
-      key: await key((argv, init) => $.process.run(argv, init), $.plugin.root),
-      events: (await readEvents(fs, root)) as PaneEventLine[],
-      // Step 8.17: the chat whose rows This chat shows; the choice comes from readPaneState.
-      ...(sessionId === undefined ? {} : { sessionId }),
-      ...(project === undefined ? {} : { project }),
-      ...(projectNameOf(sessionCwd) === undefined ? {} : { projectName: projectNameOf(sessionCwd) }),
-      captureRunning: capturesRunning > 0,
-      ...(lastClassifyOk === undefined ? {} : { lastClassifyOk }),
-      now: new Date(await $.clock.now()),
-      ...(await readPaneState($)),
-      // Migrated or differs: notes are only read; a differs gets one clash offer.
-      notes: noteCheck,
-      cmemOnlyFile: { fs, root: onlyRoot },
-      pluginRoot: $.plugin.root,
-      // A clash's suggested fix: asked once on a plugin timer, not in this draw, which a newer
-      // draw abandons (and with it the ask); the pane is drawn again when it comes back.
-      resolve: {
-        complete: request => $.model.complete(request),
-        onResolved: () => redrawPane($),
-        background: job => {
-          $.clock.after(0, () => {
-            void job()
-          })
-        },
-      },
-    })
-    const handlers = paneHandlers($, {
-      // Try again: the prompt the classifier missed, held in memory only.
-      tryAgain: async () => {
-        const text = await readMissedPrompt($)
-        if (text === null || text === '' || capturesRunning > 0) return
-        startCapture($, { text })
-      },
-      // Ask Claude to change a rule while editing; the answer only fills the edit field.
-      complete: request => $.model.complete(request),
-      // Remove note, Remove all proven and Restore: only these presses delete or write a note.
-      notes: {
-        check: noteCheck,
-        fs: removeFsOf($, fs),
-        root,
-        onlyRoot,
-        readEvents: () => readEvents(fs, root),
-        now: () => new Date(),
-      },
-      store,
-      log: event => appendEvent($, root, event),
-      recentCalls: () => sessionCalls,
-      ...(project === undefined ? {} : { project }),
-      // The CMem-only line runs the same script `/cmem-only` runs.
-      cmemOnly: { run: args => runCmemOnlyScript($, args), fs, root: onlyRoot },
-      // The first-run card's Review runs the same job `/cmem-review` runs.
-      firstRun: {
-        review: async (stage, flags) => {
-          const apiKey = stage === 'classify' && !flags.dryRun ? await reviewKey($) : undefined
-          const summary = await runReview(stage, flags, await reviewDepsFor($, home, root, apiKey))
-          if (summary.stopped !== undefined) {
-            await appendEvent($, root, {
-              type: 'review_batch',
-              stage,
-              batch: 0,
-              done: 0,
-              skipped: 0,
-              failed: 0,
-              stopped: summary.stopped,
-            }).catch(() => {})
-          }
-          return summary
-        },
-        fs,
-        root,
-        now: () => Date.now(),
-      },
-    })
-    return renderPaneView($, e, model, handlers)
   })
+
 
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
@@ -781,6 +828,9 @@ export const register: Register = on => {
     // A new session may name another folder: look the project and store up again.
     projectState = undefined
     storeState = undefined
+    // Step 8.19: the draw's kept files and the note check run afresh once per session.
+    drawCache.reset()
+    noteMemo = { texts: new Map() }
     // Start the key lookup now, without waiting, so the first prompt finds it ready.
     keyState = undefined
     void key((argv, init) => $.process.run(argv, init), $.plugin.root)
