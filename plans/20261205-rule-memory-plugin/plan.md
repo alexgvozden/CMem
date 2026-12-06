@@ -792,6 +792,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q18.** The pane's **Restore** runs `off` in one click, with no confirm (the Phase 7 review). Step 7.1 allows one click; **Turn on CMem-only** asks once first. Default: A.
   - A. No confirm, as step 7.1 says (recommended)
   - B. Ask once before Restore, as Turn on does (fix step)
+- **Q19.** The Phase 6 reports are plain tables with a footnote per column, and the model check report's own pick (deepseek, since qwen's p90 of 1654 ms misses the 1500 ms bar) differs from the models CMem uses (qwen first, Q17 A). The user asked whether they are clear enough (morning review item 10). Default: A.
+  - A. Leave them as built (recommended)
+  - B. Add a two-line summary at the top of each report: what the week or run shows in words, and, in the model check, why the plugin's pick differs (fix step)
 
 ## Later
 
@@ -843,6 +846,8 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 2026-12-06: 7.1 landed (814e6d3 the script, backup and restore; 689b439 `/cmem-only`, the pane's CMem-only line and the README; 201fa8e and 8198f27 README lines mended; Opus medium). 196 tests pass, validate passes, the key scan finds nothing. Real-machine round trip by the main thread: `on` backed up 118 files from 12 projects, printed "all 118 hashes equal" and set `autoMemoryEnabled` to false (it was absent); a new headless session had no auto memory section; `off` put every file back ("all 118 hashes equal"), removed the key, and left `settings.json` byte for byte as before (same hash, same 16 keys); a new headless session had auto memory again; `status` says off. CMem-only is OFF: starting the trial is the user's. For the morning page: `/memory` and the pane's status line in a real interactive session, the three CMem-only pane states, and the README section. Next: Phase 7 review, then the gate question.
 
 2026-12-06: Phase 7 shown. Phase review (Opus high): 3 medium, 7 low findings; 9 fixed in eb8d214 (7-fix, Opus high): `off` twice says already off, state written through a temp file and before the settings switch, the old value taken from the newest manifest, `CLAUDE_CONFIG_DIR` then the home folder, the script's start check by realpath, strict restore timestamps and manifest paths kept under `projects/*/memory/`, a partial restore keeps the state on with `restore-failed` and shows it on the pane's status line, one local-calendar trial day in the script and the pane with "Trial ended on <date>: keep or restore" after day 7, quoted restore paths. Deferred: a confirm on the pane's Restore (Q18) and a spawned real-Node test (Later). 204 tests pass, validate passes, the key scan finds nothing. CMem-only is OFF. Next: the Phase 7 gate, asked of the user; Phase 8 follows the answer.
+
+2026-12-06: Phase 7 gate answered "I'll start the trial": the user runs `/cmem-only on` themselves, so the one-week trial is theirs (waiting for you: the trial and its keep or restore); Phase 7 stays `shown` until then. Morning review page: items 1-4, 7-9, 11 and 12 ok; item 10 asked whether the Phase 6 reports are clear enough (now Q19, default A); items 5, 6, 13, 14 and questions Q9 and Q13-Q18 got no answer, so their defaults stand. Next: 8.1 (Opus medium); its gate needs a kept trial and one proven note.
 
 ## Feedback
 
