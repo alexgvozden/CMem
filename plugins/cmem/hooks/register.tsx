@@ -324,7 +324,7 @@ let capturesRunning = 0
  * only. The pane drops an error state older than this.
  */
 let lastClassifyOk: number | undefined
-/** The clash run started at session start; `/cmem-review clash` waits for it. Never rejects. */
+/** The start-up job (first-run card, clash run) of an interactive session, chained so two never overlap. Never rejects. */
 let backgroundClash: Promise<void> = Promise.resolve()
 
 /** Asks the pane to draw again; a pane that is not open, or a failure, is ignored. */
@@ -686,12 +686,16 @@ export const register: Register = on => {
       const summary = await runReview('clash', { ...DEFAULT_FLAGS, rulesOnly: true }, await reviewDepsFor($, home, root, apiKey))
       if (summary.done > 0) redrawPane($)
     }
-    backgroundClash = backgroundClash
-      .then(() => withReviewLock(startUp, { wait: true }))
-      .then(
-        () => {},
-        () => {},
-      )
+    // A headless session has no pane for the first-run card or new clash offers, and its
+    // start-up job would hold the review lock while a typed `/cmem-review` runs.
+    if (sessionInteractive !== false) {
+      backgroundClash = backgroundClash
+        .then(() => withReviewLock(startUp, { wait: true }))
+        .then(
+          () => {},
+          () => {},
+        )
+    }
 
     return next(e)
   })
@@ -895,9 +899,8 @@ export const register: Register = on => {
       }
 
       // One review at a time: the pane's Review, every stage here and the start-up runs share one lock.
-      // A typed command waits for this session's start-up job (it would otherwise answer busy in a
-      // fresh `claude -p` session); a second command or a pane Review while one runs is still busy.
-      await backgroundClash
+      // No wait on the start-up job here: waiting on a promise that is not a `$` call spends the
+      // hook's 10 s budget, and a headless session starts no start-up job (session.start).
       const home = homePath
       const result = await withReviewLock(async () =>
         runReview(parsed.stage, parsed.flags, await reviewDepsFor($, home, root, apiKey)),
