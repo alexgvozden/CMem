@@ -5,6 +5,10 @@ import { PANE_ROWS, renderPaneView } from '../src/pane'
 import type { PaneHandlers, PaneModel, PaneOffer, PaneRule, PaneViewStore } from '../src/pane'
 
 const VIEW = 'cmem-view'
+/**
+ * The pane's width. The test runner has no environment, so to print the states at another width
+ * (110, say) change this for a local run only. Every check holds at 60 and up.
+ */
 const COLS = 60
 /** The drawing is the test's own hook's, so its Buttons and Inputs are pressed as the test's. */
 const OWNER = 'test'
@@ -164,6 +168,23 @@ function rowsOf(lines: string[]): number {
   return lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / COLS)), 0)
 }
 
+/** The status line's lines, above the first blank line, joined back into one line. */
+function header(drawn: string[]): string {
+  const end = drawn.indexOf(' ')
+  return drawn.slice(0, end < 0 ? drawn.length : end).join(' · ')
+}
+
+/** The lines below the status line, blank lines left out: the tabs first. */
+function below(drawn: string[]): string[] {
+  const end = drawn.indexOf(' ')
+  return drawn.slice(end < 0 ? drawn.length : end).filter(line => line.trim() !== '')
+}
+
+/** An offer's row in the list, by the start of its text; its tags sit at the right edge. */
+function offerRow(drawn: string[], text: string): string | undefined {
+  return drawn.find(line => line.startsWith(text) && line.length === COLS)
+}
+
 type Mounted = Awaited<ReturnType<Parameters<Parameters<typeof test>[1]>[0]['ui']['mount']>>
 
 async function lines(ui: Mounted): Promise<string[]> {
@@ -225,14 +246,25 @@ test('new offer: heading, quoted rule, scope, when, buttons and the other offers
   const { ui } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('new offer', drawn)
-  expect(drawn[0]).toBe('CMem · key set · classifier on · 6 yours · 4 this project')
-  expect(drawn[1]).toBe('Offers 2 · Rules 0 · Activity')
-  expect(drawn[2]).toBe('Offer 1 of 2 ‹ ›')
-  expect(drawn).toContain('"Use pnpm, not npm, in this repo"')
-  expect(drawn).toContain('Scope: this project (my-app) · change')
-  expect(drawn).toContain('When: Bash commands that mention npm')
-  expect(drawn).toContain('[ Save ][ Edit ][ Make hard ][ Dismiss ]')
-  expect(drawn).toContain('Offer 2 of 2: Answer in British English')
+  // One blank line between the header, the tabs, the card, its actions and the list.
+  expect(drawn.slice(0, -1)).toEqual([
+    'CMem · key set · classifier on · 6 yours · 4 this project',
+    ' ',
+    'Offers 2 · Rules 0 · Activity',
+    ' ',
+    'Offer 1 of 2 ‹ ›',
+    '"Use pnpm, not npm, in this repo"',
+    'Scope: this project (my-app) · change',
+    'When: Bash commands that mention npm',
+    ' ',
+    '[ Save ][ Edit ][ Make hard ][ Dismiss ]',
+    ' ',
+    'Up next: 1 offer',
+  ])
+  expect(drawn[drawn.length - 1]).toMatch(/^Answer in British English +yours$/)
+  // The list names no "Offer N of M" per row; each row fits the pane.
+  expect(drawn.filter(line => /^Offer \d+ of \d+:/.test(line))).toEqual([])
+  expect((offerRow(drawn, 'Answer in British English') ?? '').length).toBeLessThanOrEqual(COLS)
   const save = await ui.find({ key: 'save-o-1' })
   expect(save?.props.variant).toBe('primary')
   await ui.unmount()
@@ -306,14 +338,14 @@ test('rules: filter, two groups, marks, the action row and the note tags', async
   const { ui } = await mountView($, on, { ...baseModel(), rules })
   const drawn = await lines(ui)
   show('rules', drawn)
-  expect(drawn[1]).toBe('Offers 0 · Rules 6 · Activity')
+  expect(below(drawn)[0]).toBe('Offers 0 · Rules 6 · Activity')
   expect(drawn).toContain('Filter: ▏type to filter')
   expect(drawn).toContain('Yours (4)')
   expect(drawn).toContain('This project · my-app (2)')
   expect(drawn).toContain('● hard  Run tests on CI, not locally   fired 4')
   expect(drawn).toContain('○  Write commit messages in the past tense   fired 31')
   expect(drawn).toContain('○  Keep answers short   fired 0  [proven]')
-  expect(drawn).toContain('○  Use tabs in Go files   note removed 20 Dec ·[ Restore ]')
+  expect(drawn).toContain('○  Use tabs in Go files   note removed 20 Dec · [ Restore ]')
   expect(drawn).toContain('[ Remove all proven (1) ]')
   expect(drawn).toContain('Selected: [ Edit ][ Make hard ][ Retire ]')
   await ui.unmount()
@@ -329,7 +361,12 @@ test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore
   const { ui, calls, box } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('cmem-only on', drawn)
-  expect(drawn[0]).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, day 7 of 7 · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, day 7 of 7 · 6 yours · 4 this project')
+  // Too long for 60 columns: wrapped between parts, never cut, the counts kept on one line.
+  const head = drawn.slice(0, drawn.indexOf(' '))
+  if (COLS < 100) expect(head.length).toBeGreaterThan(1)
+  expect(head.every(line => line.length <= COLS && !line.includes('…'))).toBe(true)
+  expect(head.some(line => line.includes('6 yours · 4 this project'))).toBe(true)
   expect(drawn).toContain('Trial ends today: open the stats, then Keep or Restore')
   expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
   expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
@@ -351,7 +388,7 @@ test('cmem-only on: the status part, the trial notice on day 7, Keep and Restore
   }
   await ui.redraw()
   const after = await lines(ui)
-  expect(after[0]).toBe('CMem · key set · classifier on · auto memory on · 6 yours · 4 this project')
+  expect(header(after)).toBe('CMem · key set · classifier on · auto memory on · 6 yours · 4 this project')
   expect(after).toContain('node ~/.claude/cmem/backup/20261130-090000/restore.mjs off')
   expect(after).toContain('[ Turn on CMem-only ]')
   await ui.unmount()
@@ -366,14 +403,14 @@ test('cmem-only after the trial: the end date to keep or restore; a failed resto
   }
   const { ui, box } = await mountView($, on, model)
   const drawn = await lines(ui)
-  expect(drawn[0]).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, trial ended · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key set · classifier on · CMem-only: on since 30 Nov, trial ended · 6 yours · 4 this project')
   expect(drawn).toContain('Trial ended on 6 Dec: keep or restore')
   expect(drawn).toContain('CMem-only: [ Keep ][ Restore ]')
 
   box.model = { ...model, status: { ...baseModel().status, cmemOnly: { since: '30 Nov', day: 2, trialDays: 7, kept: false, failed: 2 } } }
   await ui.redraw()
   const failed = await lines(ui)
-  expect(failed[0]).toBe('CMem · key set · classifier on · Restore failed: 2 files, see /cmem-only status · 6 yours · 4 this project')
+  expect(header(failed)).toBe('CMem · key set · classifier on · Restore failed: 2 files, see /cmem-only status · 6 yours · 4 this project')
   expect(failed.some(l => l.startsWith('Trial ')))
     .toBe(false)
   await ui.unmount()
@@ -410,7 +447,7 @@ test('cmem-only failed: the reason shows under the notices on every tab', async 
   const { ui } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('cmem-only failed', drawn)
-  expect(drawn[2]).toBe(failed)
+  expect(below(drawn)[1]).toBe(failed)
   await ui.unmount()
 })
 
@@ -449,8 +486,8 @@ test('activity: newest first, refused in the accent, missed dim', async ($, on) 
   expect(values.get('paneTab')).toBe('activity')
   const drawn = await lines(ui)
   show('activity', drawn)
-  expect(drawn[2]).toBe('21:22  refused  Run tests on CI, not locally')
-  expect(drawn[3]).toBe('21:22  added    2 rules to your prompt')
+  expect(below(drawn)[1]).toBe('21:22  refused  Run tests on CI, not locally')
+  expect(below(drawn)[2]).toBe('21:22  added    2 rules to your prompt')
   // At 60 columns the reason is cut, never the words that say nothing was blocked.
   const missedLine = drawn.find(line => line.startsWith('21:05  missed   The classifier'))
   expect(missedLine?.endsWith(' Nothing was blocked.')).toBe(true)
@@ -484,7 +521,7 @@ test('no key: the status line and the notice', async ($, on) => {
   const { ui } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('no key', drawn)
-  expect(drawn[0]).toBe('CMem · key not set · capture off · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key not set · capture off · 6 yours · 4 this project')
   expect((await ui.find({ type: 'Text', text: /key not set/ }))?.props.color).toBe('warning')
   expect(drawn).toContain('Capture is off: no OpenRouter key.')
   expect(drawn).toContain('Run this in your own terminal, not in the chat:')
@@ -500,7 +537,7 @@ test('classifying: the status line says listening', async ($, on) => {
   const { ui } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('classifying', drawn)
-  expect(drawn[0]).toBe('CMem · key set · listening… · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key set · listening… · 6 yours · 4 this project')
   await ui.unmount()
 })
 
@@ -515,7 +552,7 @@ test('error: the status line and the notice', async ($, on) => {
   const { ui } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('error', drawn)
-  expect(drawn[0]).toBe('CMem · key set · classifier error · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key set · classifier error · 6 yours · 4 this project')
   expect((await ui.find({ type: 'Text', text: /classifier error/ }))?.props.color).toBe('warning')
   expect(drawn).toContain('The classifier could not be reached at 21:05: openrouter.ai did not answer.')
   expect(drawn).toContain('Nothing was blocked. Your saved rules still apply.')
@@ -553,7 +590,7 @@ test('shadow: banner, heading, and only Dismiss is live', async ($, on) => {
   const { ui, calls } = await mountView($, on, model)
   const drawn = await lines(ui)
   show('shadow', drawn)
-  expect(drawn[0]).toBe('CMem · key set · shadow mode · 6 yours · 4 this project')
+  expect(header(drawn)).toBe('CMem · key set · shadow mode · 6 yours · 4 this project')
   expect(drawn).toContain('Shadow mode: CMem lists what it would have offered. Nothing can be saved.')
   expect(drawn).toContain('Would have offered')
   for (const key of ['save-o-1', 'edit-o-1', 'hard-o-1']) {
@@ -596,6 +633,44 @@ test('30 rules and 5 offers stay within 24 rows', async ($, on) => {
   expect(rows.length).toBe(11)
   expect(rows.every(line => line.includes('number 2'))).toBe(true)
   expect(rowsOf(filtered)).toBeLessThanOrEqual(24)
+  await ui.unmount()
+})
+
+test('99 offers, most from memory notes: a header that wraps, one count line, tagged rows, within 24 rows', async ($, on) => {
+  const texts = [
+    'Answer in British English, with no American spellings in docs or comments',
+    'Run the unit tests locally before each commit',
+    'Never push to main without asking first',
+    'Keep pull request descriptions under ten lines',
+    'Use pnpm, not npm, in this repo',
+  ]
+  const offers: PaneOffer[] = Array.from({ length: 99 }, (_, at) => ({
+    id: `o-${at}`,
+    kind: at === 3 ? 'update' : 'new',
+    text: `${texts[at % texts.length]} (${at + 1})`,
+    scope: at % 3 === 0 ? 'project' : 'user',
+    canBeHard: false,
+    ...(at % 5 === 4 ? {} : { fromNote: `my-app/memory/note-${at + 1}.md` }),
+    ...(at === 3 ? { old: { text: 'Keep pull request descriptions short', source: 'yours · fired 2' } } : {}),
+  }))
+  const model: PaneModel = { ...baseModel(), status: { ...baseModel().status, cmemOnly: null, yours: 0, thisProject: 0 }, offers }
+  const { ui } = await mountView($, on, model)
+  const drawn = await lines(ui)
+  show('99 offers', drawn)
+  // The header is whole, never cut, and its counts stay readable on one line.
+  expect(header(drawn)).toBe('CMem · key set · classifier on · auto memory on · 0 yours · 0 this project')
+  expect(drawn.slice(0, drawn.indexOf(' ')).some(line => line.includes('0 yours · 0 this project'))).toBe(true)
+  // The card says where the offer came from; the list has one count line and no "Offer N of 99:" rows.
+  expect(drawn).toContain('From memory note: my-app/memory/note-1.md')
+  expect(drawn).toContain('Up next: 98 offers · 79 from memory notes')
+  expect(drawn.filter(line => /^Offer \d+ of 99:/.test(line))).toEqual([])
+  expect(offerRow(drawn, 'Run the unit tests locally')).toMatch(/  yours · note$/)
+  expect(offerRow(drawn, 'Keep pull request descriptions')).toMatch(/  project · update · note$/)
+  expect(offerRow(drawn, 'Use pnpm, not npm, in this repo (5)')).toMatch(/  yours$/)
+  const list = drawn.slice(drawn.indexOf('Up next: 98 offers · 79 from memory notes'))
+  expect(list.every(line => line.length <= COLS)).toBe(true)
+  expect(list[list.length - 1]).toMatch(/^and \d+ more$/)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.unmount()
 })
 

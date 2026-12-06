@@ -210,6 +210,8 @@ test('offers carry the scope override, when in words, can be hard and the old ru
   expect(item.canBeHard).toBe(true)
   expect(item.hardPreview).toEqual({ total: 3, count: 1, calls: ['Bash: npm i'] })
   expect(item.old).toEqual({ text: 'Write in the past tense', source: 'yours · fired 31' })
+  // Heard in a prompt, not made from an auto-memory note.
+  expect(item.fromNote).toBeUndefined()
   expect(model.status.keySet).toBe(false)
 })
 

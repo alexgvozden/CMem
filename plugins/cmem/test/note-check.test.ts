@@ -249,6 +249,8 @@ test('differs: another wording or scope gets one clash offer, never twice; Retir
   expect(offers.map(offer => offer.updates).sort()).toEqual(['r-scope', 'r-words'])
   const shown = m.offers.find(offer => offer.id === offers.find(o => o.updates === 'r-words')?.id)
   expect(shown?.note).toEqual({ path: shownNotePath(r.path), text: 'Always use pnpm, never npm, in this repo.' })
+  // The pane's list tells an offer made from a note apart from one heard in a prompt.
+  expect(shown?.fromNote).toBe(shownNotePath(r.path))
   expect(shown?.old?.text).toBe('Prefer pnpm.')
   expect(r.clashEvents.map(e => e.ruleId).sort()).toEqual(['r-scope', 'r-words'])
 

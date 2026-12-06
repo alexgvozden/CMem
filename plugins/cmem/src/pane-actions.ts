@@ -445,6 +445,8 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     if (when !== undefined) item.when = when
     const preview = previews[offer.id]
     if (preview !== undefined) item.hardPreview = preview
+    // An offer made from an auto-memory note, told apart in the list from one heard in a prompt.
+    if (offer.note) item.fromNote = shownNotePath(offer.note)
     if ((offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null) {
       const old = await findNamed(offer.updates, captured)
       if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }

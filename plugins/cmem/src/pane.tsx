@@ -94,6 +94,8 @@ export type PaneOffer = {
   note?: { path: string; text: string }
   /** A note clash with no rule (two notes, `updates` null): Edit the rule and Retire the rule are not drawn. */
   noRule?: boolean
+  /** An offer made from an auto-memory note: the note's path as shown; absent for one heard in a prompt. */
+  fromNote?: string
 }
 
 /** Where a rule that came from an auto-memory note stands against that note. */
@@ -292,8 +294,33 @@ function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean 
       alert: only.failed !== undefined || trialEnds(only),
     })
   }
-  parts.push({ text: `${status.yours} yours` }, { text: `${status.thisProject} this project` })
+  // The counts are one part, so a narrow pane never splits them over two lines.
+  parts.push({ text: `${status.yours} yours · ${status.thisProject} this project` })
   return parts
+}
+
+type StatusPart = { text: string; alert?: boolean }
+
+/**
+ * The status line packed into lines of at most `cols`, breaking only between
+ * parts, so a narrow pane wraps the line rather than cutting a word.
+ */
+export function statusLines(parts: StatusPart[], cols: number): StatusPart[][] {
+  const lines: StatusPart[][] = []
+  let line: StatusPart[] = []
+  let length = 0
+  for (const part of parts) {
+    const text = cut(part.text, cols)
+    if (line.length > 0 && length + 3 + text.length > cols) {
+      lines.push(line)
+      line = []
+      length = 0
+    }
+    length += (line.length > 0 ? 3 : 0) + text.length
+    line.push({ ...part, text })
+  }
+  if (line.length > 0) lines.push(line)
+  return lines
 }
 
 /** The trial's last day or later, while it was not kept and no restore failed. */
@@ -354,16 +381,28 @@ function scopeWords(scope: RuleScope, project?: string): string {
   return project ? `this project (${project})` : 'this project'
 }
 
-function ruleLine(rule: PaneRule): string {
+/** A rule's row in `width` columns: the text is cut, never its mark, count or note tag. */
+function ruleLine(rule: PaneRule, width: number): string {
   const mark = rule.hard ? '● hard' : '○'
-  const base = `${mark}  ${shown(rule.text)}`
+  let suffix: string
   if (rule.note?.state === 'removed') {
-    return `${base}   note removed${rule.note.removed ? ` ${rule.note.removed}` : ''} ·`
+    suffix = `   note removed${rule.note.removed ? ` ${rule.note.removed}` : ''} · `
+  } else {
+    const tag = rule.note ? `  [${rule.note.state}]` : ''
+    // How often the rule fired during the CMem-only trial, for a note's rule.
+    const trial = rule.note?.trialFired === undefined ? '' : ` · trial ${rule.note.trialFired}`
+    suffix = `   fired ${rule.fired}${trial}${tag}`
   }
-  const tag = rule.note ? `  [${rule.note.state}]` : ''
-  // How often the rule fired during the CMem-only trial, for a note's rule.
-  const trial = rule.note?.trialFired === undefined ? '' : ` · trial ${rule.note.trialFired}`
-  return `${base}   fired ${rule.fired}${trial}${tag}`
+  const room = Math.max(8, width - mark.length - 2 - suffix.length)
+  return `${mark}  ${cut(shown(rule.text), room)}${suffix}`
+}
+
+/** An offer's short tags in the list: its scope, an update or clash, and a note it came from. */
+function offerTags(offer: PaneOffer): string {
+  const tags = [offer.scope === 'user' ? 'yours' : 'project']
+  if (offer.kind !== 'new') tags.push(offer.kind)
+  if (offer.fromNote !== undefined) tags.push('note')
+  return tags.join(' · ')
 }
 
 /**
@@ -431,19 +470,26 @@ export async function renderPaneView(
   let used = 0
   const body: unknown[] = []
 
-  // Row 1: the status line.
-  const statusLine = (
-    <Box key="status" flexDirection="row">
-      {statusParts(status).map((part, index) => (
-        <Text key={`status-${index}`} dimColor={!part.alert} color={part.alert ? ACCENT : undefined} wrap="truncate-end">
+  // One blank line between the header, the tabs, the card, its actions and the list.
+  const gap = (key: string) => {
+    used += 1
+    return <Text key={key}> </Text>
+  }
+
+  // The status line, wrapped between its parts when the pane is narrow.
+  const statusLine = statusLines(statusParts(status), cols).map((line, row) => (
+    <Box key={`status-${row}`} flexDirection="row">
+      {line.map((part, index) => (
+        <Text key={`status-${row}-${index}`} dimColor={!part.alert} color={part.alert ? ACCENT : undefined}>
           {index === 0 ? part.text : ` · ${part.text}`}
         </Text>
       ))}
     </Box>
-  )
-  used += 1
+  ))
+  used += statusLine.length
+  const headerGap = gap('gap-header')
 
-  // Row 2: the tab row, the open tab bold in the accent.
+  // The tab row, the open tab bold in the accent.
   const tabs: Array<{ id: PaneTab; label: string }> = [
     { id: 'offers', label: `Offers ${offers.length}` },
     { id: 'rules', label: `Rules ${rules.length}` },
@@ -464,6 +510,7 @@ export async function renderPaneView(
     </Box>
   )
   used += 1
+  body.push(gap('gap-tabs'))
 
   // A notice block under the tabs on every tab: no key, or the last error.
   const notice = [...noticeLines(status), ...cmemOnlyLines(model)]
@@ -475,6 +522,7 @@ export async function renderPaneView(
     )
     used += rowsOf(line.text)
   })
+  if (notice.length > 0) body.push(gap('gap-notice'))
 
   const more = (key: string, n: number) => (
     <Text key={key} dimColor>
@@ -489,6 +537,7 @@ export async function renderPaneView(
   return (
     <Box flexDirection="column">
       {statusLine}
+      {headerGap}
       {tabRow}
       {body}
     </Box>
@@ -503,6 +552,7 @@ export async function renderPaneView(
         </Text>,
       )
       used += rowsOf(banner)
+      body.push(gap('gap-shadow'))
     }
 
     if (firstRun) {
@@ -519,6 +569,7 @@ export async function renderPaneView(
         <Text key="first-run-kept" dimColor>
           {kept}
         </Text>,
+        gap('gap-first-run'),
         <Box key="first-run-actions" flexDirection="row">
           <Button key="review" variant="primary" onPress={() => handlers.onReview()}>
             Review
@@ -529,6 +580,7 @@ export async function renderPaneView(
         </Box>,
       )
       used += rowsOf(heading) + rowsOf(sent) + rowsOf(kept) + 1
+      if (offers.length > 0 || status.review) body.push(gap('gap-first-run-end'))
     }
 
     if (status.review) {
@@ -540,6 +592,7 @@ export async function renderPaneView(
         </Text>,
       )
       used += 1
+      if (offers.length > 0) body.push(gap('gap-review'))
     }
 
     if (offers.length === 0) {
@@ -559,15 +612,29 @@ export async function renderPaneView(
     if (offer.kind === 'new') drawNewOffer(offer, index)
     else drawChangeOffer(offer)
 
-    // The other offers, one line each, after the card.
-    const others = offers.map((item, at) => ({ item, at })).filter(({ at }) => at !== index)
-    const room = PANE_ROWS - used
+    // The other offers after the card, in the order › reaches them: one count
+    // line, then one row each with the rule's text and its tags on the right.
+    const others = offers.slice(index + 1).concat(offers.slice(0, index))
+    const room = PANE_ROWS - used - 2
     if (others.length === 0 || room <= 0) return
+    body.push(gap('gap-list'))
+    const fromNotes = others.filter(item => item.fromNote !== undefined).length
+    const count = `Up next: ${plural(others.length, 'offer')}${fromNotes > 0 ? ` · ${fromNotes} from memory notes` : ''}`
+    body.push(
+      <Text key="offers-count" bold wrap="truncate-end">
+        {cut(count, cols)}
+      </Text>,
+    )
+    used += 1
     const fits = others.length <= room ? others.length : room - 1
-    for (const { item, at } of others.slice(0, fits)) {
+    for (const item of others.slice(0, fits)) {
+      // The tags sit at the right edge; the text is cut to the room left of them.
+      const tags = offerTags(item)
+      const textWidth = Math.max(8, cols - tags.length - 2)
+      const text = cut(shown(item.text), textWidth).padEnd(textWidth)
       body.push(
         <Text key={`offer-line-${item.id}`} dimColor wrap="truncate-end">
-          {cut(`Offer ${at + 1} of ${offers.length}: ${shown(item.text)}`, cols)}
+          {`${text}  ${tags}`}
         </Text>,
       )
     }
@@ -649,6 +716,17 @@ export async function renderPaneView(
       used += 1
     }
 
+    if (offer.fromNote !== undefined) {
+      body.push(
+        <Text key={`offer-from-${id}`} dimColor wrap="truncate-end">
+          From memory note: {cut(shown(offer.fromNote), cols - 18)}
+        </Text>,
+      )
+      used += 1
+    }
+
+    body.push(gap(`gap-actions-${id}`))
+
     const preview = offer.hardPreview
     if (offer.canBeHard && preview && !shadow) {
       const head =
@@ -661,8 +739,9 @@ export async function renderPaneView(
         </Text>,
       )
       used += rowsOf(head)
-      // Keep a row for Save as hard and one for the buttons below it.
-      const room = Math.max(0, PANE_ROWS - used - 2)
+      // Keep a row for Save as hard, its gap and one for the buttons below it, and
+      // with other offers four for the list: its gap, count, one row and "and N more".
+      const room = Math.max(0, PANE_ROWS - used - 3 - (offers.length > 1 ? 4 : 0))
       preview.calls.slice(0, room).forEach((call, at) => {
         body.push(
           <Text key={`hard-call-${id}-${at}`} dimColor wrap="truncate-end">
@@ -679,6 +758,7 @@ export async function renderPaneView(
         </Box>,
       )
       used += 1
+      body.push(gap(`gap-hard-${id}`))
     }
 
     if (dismissAsk === id) {
@@ -765,7 +845,8 @@ export async function renderPaneView(
       pair(`rule-${id}`, 'Rule', old.text, old.source, false)
     } else {
       pair(`old-${id}`, 'Old', old.text, old.source, false)
-      pair(`new-${id}`, 'New', offer.text, offer.heard ?? 'heard just now', true)
+      const heard = offer.heard ?? (offer.fromNote !== undefined ? `from memory note ${offer.fromNote}` : 'heard just now')
+      pair(`new-${id}`, 'New', offer.text, heard, true)
     }
 
     if (noteClash && !shadow && edit?.kind === 'clash' && edit.id === id) {
@@ -781,6 +862,8 @@ export async function renderPaneView(
       )
       used += 1
     }
+
+    body.push(gap(`gap-actions-${id}`))
 
     // In shadow mode the note clash's buttons are all drawn dim.
     if (noteClash) {
@@ -878,6 +961,7 @@ export async function renderPaneView(
       )
     }
     used += rowsOf(`${words}[ Turn on ] [ Cancel ]`)
+    body.push(gap('gap-cmem-only'))
   }
 
   function drawRules(): void {
@@ -928,8 +1012,9 @@ export async function renderPaneView(
       : ''
     const noteRows = (noteAsk ? rowsOf(`${askWords}[ Remove anyway ] [ Cancel ]`) : 0) +
       (noteNotice ? rowsOf(`${noticeWords}[ Close ]`) : 0)
-    // Rows kept for the group headings, the footer, the action row, the edit field and a note question.
-    const fixed = groups.length + (proven > 0 ? 1 : 0) + 1 + (editing ? 1 : 0) + noteRows
+    // Rows kept for the group headings, the gap above the actions, the footer, the
+    // action row, the edit field and a note question.
+    const fixed = groups.length + 1 + (proven > 0 ? 1 : 0) + 1 + (editing ? 1 : 0) + noteRows
     const fits = fitGroups(
       groups.map(group => group.rows.length),
       PANE_ROWS - used - fixed,
@@ -945,7 +1030,7 @@ export async function renderPaneView(
       )
       used += 1
       for (const rule of group.rows.slice(0, fits[at])) {
-        const line = cut(ruleLine(rule), rule.note?.state === 'removed' ? cols - 12 : cols - 2)
+        const line = ruleLine(rule, rule.note?.state === 'removed' ? cols - 12 : cols - 2)
         const isSelected = rule.id === selected?.id
         body.push(
           <Box key={`rule-row-${rule.id}`} flexDirection="row">
@@ -972,6 +1057,8 @@ export async function renderPaneView(
         used += 1
       }
     })
+
+    if (proven > 0 || noteAsk || noteNotice || selected) body.push(gap('gap-rule-actions'))
 
     if (proven > 0) {
       body.push(
