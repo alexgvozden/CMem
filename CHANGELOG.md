@@ -4,6 +4,10 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ## [Unreleased]
 
+### Fixed
+
+- A rule saved from a memory note no longer gets a clash offer when only punctuation, letter case, its trigger words or its "instead" differ from the note's draft. Such offers already waiting are removed.
+
 ## [0.2.1] - 2026-12-06
 
 ### Added

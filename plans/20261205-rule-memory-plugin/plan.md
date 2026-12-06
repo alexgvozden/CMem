@@ -973,6 +973,38 @@ From the user's review of 8.15: "it's all too condensed again", and the Ask fiel
 
 - Status: done 2026-12-06
 
+### 8.16 A simpler clash review: no repeats, full texts, the clashing part marked, a suggested fix
+
+From the user's look at the clash offers: the rule is cut off, so the clashing part cannot be seen; CMem should mark it and suggest an updated rule to accept in one press; and many offers repeat what was already decided.
+
+- Files: `plugins/cmem/src/note-check.ts`, `src/resolve.ts` (new), `src/review.ts`, `src/pane.tsx`, `src/pane-actions.ts`, `hooks/register.tsx`, `types/index.d.ts`, `test/note-check.test.ts`, `test/resolve.test.ts`, `test/pane.test.tsx`, CHANGELOG
+- Acceptance:
+  - A rule saved from a note makes no `differs` offer when only punctuation, letter case, its trigger words or its `instead` differ from the review's draft; such offers already pending are removed.
+  - A clash offer shows the whole note and the whole rule (no two-row cut), with the clashing words of each marked, and a "Why:" line.
+  - CMem asks Claude once per clash offer (`$.model.complete`, model `opus`, effort low, 30 s, at most 600 tokens, keys masked) for the clashing quote in each text, the reason and a proposed rule; the answer is cached by offer id under `review/resolutions/`, so it is asked once. While it waits the pane says "Claude is reading this clash…"; a failure or a quote not found in the text leaves the view as before, unmarked.
+  - "Suggested rule:" shows the proposal, and **Accept suggestion** is the first, primary button: it saves like Merge with that text. **Edit** opens Merge with it prefilled; the other choices stay.
+  - Tests: no offer for punctuation or `when` differences, pending ones removed; the request holds masked texts; the answer is cleaned and cached; quotes not found are dropped; the pane marks the quotes, shows the suggestion and Accept saves it. The suite passes locally, validate passes, CHANGELOG lines under Unreleased.
+- Size: M
+- Status: todo
+
+#### 8.16a No repeated differs offers
+
+Main thread (Opus high): `sameAsDraft` compares only what the pane shows; a rule that now reads as migrated loses its pending `differs` offer.
+
+- Status: done 2026-12-06
+
+#### 8.16-fn The suggested fix
+
+Opus medium (it sends rule and note text to a model, so it stays on Claude): `src/resolve.ts`, the cache, the handlers in `pane-actions.ts` and `register.tsx`, the tests.
+
+- Status: todo
+
+#### 8.16-ui The clash view
+
+Opus high: full texts, the marked quotes, "Why:", the suggested rule and Accept suggestion; real terminal screenshots at 60 and 100 columns on a review page.
+
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -1163,6 +1195,8 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-06: 8.15 built (d0a7a50 fn, ed316ec ui) and 8.15-fix (8d01e0d, Opus high) after the user found the edit block too condensed: 333 tests pass, validate passes. Not pushed. Next: the user's review of the new layout, then push, 8.13 and the v0.2.1 release only on their approval. The run stays paused for the trial.
 
 2026-12-06: the user approved the new layout, picked Opus for Ask Claude (was Sonnet in 8.15's acceptance; effort low, 30 s and 400 tokens stay), and approved the push and the v0.2.1 release now, before 8.13. Released v0.2.1 with 8.14, 8.15 and 8.15-fix; the README shows the edit block and the new merge view. 333 tests pass, validate passes. Next: 8.13, in the next release. The run stays paused for the trial.
+
+2026-12-06: step 8.16 added from the user's look at the clash offers (repeats, cut-off texts, no suggested fix). 8.16a done (main thread): differs offers count only the text, scope and hard mark, and pending repeats are removed. Next: 8.16-fn (Opus medium), then 8.16-ui (Opus high). The edit-block fix (8.15-fix2) waits on the user's screenshot. The run stays paused for the trial.
 
 ## Feedback
 

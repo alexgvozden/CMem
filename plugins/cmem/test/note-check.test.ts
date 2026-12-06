@@ -12,6 +12,7 @@ import { storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
   REVIEW_TIMEOUT_MS,
+  addClashOnce,
   clashKeyFor,
   clashStatePath,
   clashesPath,
@@ -232,6 +233,35 @@ test('migrated: the same rule apart from whitespace and an unchanged note make n
   expect(await clashOffers(r.store)).toHaveLength(0)
   expect(r.clashEvents).toHaveLength(0)
   expect(notesHash(r.files)).toBe(before)
+})
+
+test('migrated: other punctuation, trigger words or instead make no offer, and an older differs offer goes', async () => {
+  const r = await reviewed()
+  const draft = draftFor(RULE_ANSWER, 'app')
+  const rule = await saveFromNote(r.store, r.path, 'r-tuned', { text: draft.text.replace(',', ';').toUpperCase() })
+  const tuned = (await r.store.updateRule({ scope: 'project', project: 'app' }, 'r-tuned', {
+    when: { tools: ['Bash'], words: ['install', 'lockfile'], always: false },
+    instead: 'Run pnpm install.',
+  })) as Rule
+  // An offer an older check made for this rule.
+  await addClashOnce(r.fs, ROOT, r.store, { kind: 'differs', key: 'differs|r-tuned|old', rule: 'r-tuned' }, {
+    draft,
+    updates: 'r-tuned',
+    note: r.path,
+    excerpt: 'old',
+    model: 'm',
+    project: 'app',
+  }, NOW.toISOString())
+  expect(await clashOffers(r.store)).toHaveLength(1)
+
+  const states = await checkNotes([tuned], r.noteDeps)
+
+  expect(rule.id).toBe('r-tuned')
+  expect(states.get('r-tuned')).toBe('migrated')
+  expect(await clashOffers(r.store)).toHaveLength(0)
+  // Not made again.
+  await checkNotes([tuned], r.noteDeps)
+  expect(await clashOffers(r.store)).toHaveLength(0)
 })
 
 test('differs: another wording or scope gets one clash offer, never twice; Use the note replaces the rule', async () => {

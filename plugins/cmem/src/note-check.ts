@@ -1,20 +1,24 @@
 /**
  * Migrated or differs (step 5.3): for each active rule saved from an
  * auto-memory note, compare it with the draft the review made of that note
- * and with the note's hash now. Same text apart from whitespace, the same
- * scope, `when`, `instead` and hard mark, and an unchanged note: `migrated`.
- * Anything else: `differs`, with one clash offer showing the note beside the
- * rule. Notes are only read, never changed, moved or deleted.
+ * and with the note's hash now. The same rule and an unchanged note:
+ * `migrated`. Anything else: `differs`, with one clash offer showing the note
+ * beside the rule. Notes are only read, never changed, moved or deleted.
+ *
+ * Only what the pane shows counts: the text (letters and digits, so a comma
+ * for a semicolon is the same rule), the scope and the hard mark. The trigger
+ * words and `instead` are tuned after the review, so they never make an offer.
+ * A rule that now reads as migrated loses its pending `differs` offer.
  */
 
 import { isClassifyAnswer } from './classify'
 import type { ClassifyAnswer } from './classify'
 import { draftFor } from './capture'
-import { addClashOnce, cachePath, excerptOf, readManifest, sha256Hex } from './review'
+import { addClashOnce, cachePath, excerptOf, readClashes, readManifest, sha256Hex } from './review'
 import type { NoteClashEvent } from './review'
 import { toPosix } from './paths'
 import type { FileSystem, Store } from './store'
-import type { OfferDraft, Rule, RuleWhen } from '../types'
+import type { OfferDraft, Rule } from '../types'
 
 export type NoteCheckState = 'migrated' | 'differs'
 
@@ -22,38 +26,24 @@ export type NoteCheckDeps = {
   fs: FileSystem
   /** The store root, `<home>/.claude/cmem`. */
   root: string
-  /** When given, a rule that differs gets a clash offer, once. */
-  store?: Pick<Store, 'addOffer'>
+  /**
+   * When given, a rule that differs gets a clash offer, once; with
+   * `listOffers` and `removeOffer` too, a migrated rule's pending one goes.
+   */
+  store?: Pick<Store, 'addOffer'> & Partial<Pick<Store, 'listOffers' | 'removeOffer'>>
   now: () => Date
   log?: (event: NoteClashEvent) => void | Promise<void>
 }
 
-function words(text: string | undefined): string {
-  return (text ?? '').trim().replace(/\s+/g, ' ')
+/** The words the user reads: letters and digits only, in lower case. */
+function sameWords(a: string | undefined, b: string | undefined): boolean {
+  const key = (text: string | undefined) => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  return key(a) === key(b)
 }
 
-function sortedList(list: readonly string[] | undefined): string {
-  return [...(list ?? [])].map((x) => x.trim().toLowerCase()).sort().join('\n')
-}
-
-function sameWhen(a: RuleWhen | undefined, b: RuleWhen | undefined): boolean {
-  return (
-    sortedList(a?.tools) === sortedList(b?.tools) &&
-    (a?.match ?? '').trim() === (b?.match ?? '').trim() &&
-    sortedList(a?.words) === sortedList(b?.words) &&
-    (a?.always ?? false) === (b?.always ?? false)
-  )
-}
-
-/** True when the rule says what the draft says: whitespace aside, same scope, when, instead and hard. */
+/** True when the rule says what the draft says, as the pane shows it: the words, the scope and the hard mark. */
 export function sameAsDraft(rule: Rule, draft: OfferDraft): boolean {
-  return (
-    words(rule.text) === words(draft.text) &&
-    rule.scope === (draft.scope ?? 'user') &&
-    sameWhen(rule.when, draft.when) &&
-    words(rule.instead) === words(draft.instead) &&
-    rule.hard === (draft.hard ?? false)
-  )
+  return sameWords(rule.text, draft.text) && rule.scope === (draft.scope ?? 'user') && rule.hard === (draft.hard ?? false)
 }
 
 /** A note's path as the pane shows it: its project folder, `memory` and the file. */
@@ -70,6 +60,7 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
   const fromNotes = rules.filter((rule) => rule.status !== 'retired' && rule.source === 'auto-memory' && rule.sourceRef)
   if (fromNotes.length === 0) return states
   const items = await readManifest(deps.fs, deps.root)
+  const nowMigrated: string[] = []
 
   for (const rule of fromNotes) {
     const ref = rule.sourceRef as string
@@ -110,6 +101,7 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
     const draft = draftFor(answer, item.project ?? rule.project)
     if (hash === item.hash && sameAsDraft(rule, draft)) {
       states.set(rule.id, 'migrated')
+      nowMigrated.push(rule.id)
       continue
     }
     states.set(rule.id, 'differs')
@@ -132,5 +124,18 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
     )
     if (offerId !== undefined) await deps.log?.({ type: 'note_clash', offerId, ruleId: rule.id })
   }
+  if (nowMigrated.length > 0) await dropSettledDiffers(deps, new Set(nowMigrated))
   return states
+}
+
+/** Removes the pending `differs` offers of rules that now read as migrated. Their records stay, so they are not made again. */
+async function dropSettledDiffers(deps: NoteCheckDeps, ruleIds: ReadonlySet<string>): Promise<void> {
+  const store = deps.store
+  if (!store?.listOffers || !store.removeOffer) return
+  const made = await readClashes(deps.fs, deps.root)
+  for (const offer of await store.listOffers()) {
+    const record = made[offer.id]
+    if (offer.kind !== 'clash' || record?.kind !== 'differs' || record.rule === undefined) continue
+    if (ruleIds.has(record.rule)) await store.removeOffer(offer.id)
+  }
 }
