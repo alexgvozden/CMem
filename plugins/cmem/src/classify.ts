@@ -8,7 +8,7 @@
 import { maskKeys } from './key.ts'
 import { MODELS_CONFIG } from './models.ts'
 import type { RuleInScope } from './or-request.ts'
-import { CLASSIFY_SCHEMA, buildClassifyRequest } from './or-request.ts'
+import { ABOUT_VALUES, CLASSIFY_SCHEMA, COVERED_VALUES, buildClassifyRequest } from './or-request.ts'
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 
@@ -40,6 +40,13 @@ export type ClassifyAnswer = {
   text: string
   when: { tools: string[]; match: string; words: string[]; always: boolean }
   instead: string | null
+  /**
+   * What it is about (steps 8.4 and 8.5): a rule, the user's own tool, or one
+   * run. Absent in answers from before the field; read as `rule`.
+   */
+  about?: 'rule' | 'tool' | 'once'
+  /** Whether the user's instructions already say it. Absent in older answers; read as `no`. */
+  covered?: 'no' | 'covered' | 'contradicts'
 }
 
 export type ClassifyResult = { answer: ClassifyAnswer; model: string }
@@ -73,12 +80,18 @@ function isStringOrNull(v: unknown): v is string | null {
   return v === null || typeof v === 'string'
 }
 
-/** True when the value matches the strict schema exactly, no extra fields. */
+/**
+ * True when the value matches the strict schema exactly, no extra fields. The
+ * sorting fields `about` and `covered` may be there (`SORTED_SCHEMA`) or not.
+ */
 export function isClassifyAnswer(v: unknown): v is ClassifyAnswer {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   const o = v as Record<string, unknown>
   const props = CLASSIFY_SCHEMA.properties
-  if (Object.keys(o).length !== CLASSIFY_SCHEMA.required.length) return false
+  const extra = ('about' in o ? 1 : 0) + ('covered' in o ? 1 : 0)
+  if ('about' in o && !(ABOUT_VALUES as readonly unknown[]).includes(o.about)) return false
+  if ('covered' in o && !(COVERED_VALUES as readonly unknown[]).includes(o.covered)) return false
+  if (Object.keys(o).length !== CLASSIFY_SCHEMA.required.length + extra) return false
   if (!CLASSIFY_SCHEMA.required.every((k) => k in o)) return false
   if (typeof o.is_memory !== 'boolean') return false
   if (!(props.kind.enum as readonly unknown[]).includes(o.kind)) return false

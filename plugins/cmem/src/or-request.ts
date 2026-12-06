@@ -64,6 +64,41 @@ export const CLASSIFY_SCHEMA = {
   },
 } as const
 
+/** What a note or remark is about (steps 8.4 and 8.5): a lasting rule, the user's own tool, or one run. */
+export const ABOUT_VALUES = ['rule', 'tool', 'once'] as const
+/** Whether the user's instructions already say it, or now say otherwise. */
+export const COVERED_VALUES = ['no', 'covered', 'contradicts'] as const
+
+/**
+ * `CLASSIFY_SCHEMA` with the two sorting fields, `about` and `covered`, both
+ * required: the review (from `r4`) answers with this schema.
+ */
+export const SORTED_SCHEMA = {
+  ...CLASSIFY_SCHEMA,
+  required: [...CLASSIFY_SCHEMA.required, 'about', 'covered'],
+  properties: {
+    ...CLASSIFY_SCHEMA.properties,
+    about: { type: 'string', enum: [...ABOUT_VALUES] },
+    covered: { type: 'string', enum: [...COVERED_VALUES] },
+  },
+} as const
+
+/** The heading the user's instructions go under in a system prompt. */
+export const INSTRUCTIONS_HEADING = 'Instructions the user already has:'
+
+/** The instructions block, or '(none)' when no file was found. */
+function formatInstructions(instructions: string | undefined): string {
+  const text = (instructions ?? '').trim()
+  return text === '' ? '(none)' : text
+}
+
+/** The prompt lines that ask for `about` and `covered`. */
+const SORTING_LINES = [
+  'about: "rule" for a lasting rule for one repository or for every project; "tool" when it is about how a plugin, skill, script, command or agent workflow the user builds should behave (a change to that tool, not a rule for the agent); "once" for an order meant for one run, step, phase or review only. Use "rule" when is_memory is false.',
+  '',
+  'covered: "covered" when the instructions the user already has say the same thing; "contradicts" when they now say otherwise; "no" when they say nothing about it.',
+] as const
+
 function formatRules(rulesInScope: readonly RuleInScope[]): string {
   if (rulesInScope.length === 0) return '(no saved rules)'
   return rulesInScope.map((rule) => `[${rule.id}] (${rule.scope}) ${rule.text}`).join('\n')
@@ -94,14 +129,15 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
 }
 
 /** Bump when the review prompt changes; the review job caches on it. */
-export const REVIEW_PROMPT_VERSION = 'r3'
+export const REVIEW_PROMPT_VERSION = 'r4'
 
 /**
  * The system prompt for the auto-memory review (step 5.1): the message is one
- * note an agent saved, front matter included, not a typed prompt. The capture
- * prompt above stays as it is.
+ * note an agent saved, front matter included, not a typed prompt. From `r4`
+ * (step 8.4) it also sorts the note with `about` and `covered`, against the
+ * user's instructions.
  */
-export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[]): string {
+export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string): string {
   return [
     'You read one auto-memory note that a coding agent saved earlier about a developer or a project, front matter (name, description, type) included, and decide if it is a rule the agent should follow in future sessions.',
     '',
@@ -120,6 +156,11 @@ export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[]): string
     '',
     'text: the rule as one short imperative sentence, or "" when is_memory is false.',
     '',
+    ...SORTING_LINES,
+    '',
+    INSTRUCTIONS_HEADING,
+    formatInstructions(instructions),
+    '',
     'Reply with JSON only.',
   ].join('\n')
 }
@@ -136,6 +177,8 @@ export type ClassifyRequestInput = {
   models?: readonly string[]
   /** Which system prompt: a typed prompt (default) or an auto-memory note. */
   system?: 'capture' | 'review'
+  /** The user's CLAUDE.md text, for the review's `covered` field. */
+  instructions?: string
 }
 
 /** Fields a model's own settings may never touch. */
@@ -165,14 +208,14 @@ function sameSetting(a: unknown, b: unknown): boolean {
 }
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
-export function buildClassifyRequest({ model, prompt, rules, models, system }: ClassifyRequestInput): Record<string, unknown> {
+export function buildClassifyRequest({ model, prompt, rules, models, system, instructions }: ClassifyRequestInput): Record<string, unknown> {
   return buildBody({
     model,
     models,
-    system: system === 'review' ? reviewSystemPrompt(rules) : classifySystemPrompt(rules),
+    system: system === 'review' ? reviewSystemPrompt(rules, instructions) : classifySystemPrompt(rules),
     user: prompt.slice(0, PROMPT_MAX_CHARS),
     name: 'memory',
-    schema: CLASSIFY_SCHEMA,
+    schema: system === 'review' ? SORTED_SCHEMA : CLASSIFY_SCHEMA,
     maxTokens: MAX_TOKENS,
   })
 }

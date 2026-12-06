@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { ClassifyAnswer } from '../src/classify'
 import { MODELS_CONFIG } from '../src/models'
+import { reviewSkippedLine } from '../src/pane'
 import { buildPaneModel, paneHandlers } from '../src/pane-actions'
 import { offersPath, storeRoot, userRulesPath } from '../src/paths'
 import {
@@ -421,4 +422,137 @@ test('noteTypeOf reads a top-level type and one nested under metadata', () => {
   expect(noteTypeOf('---\nname: a\ntype: feedback\n---\nbody')).toBe('feedback')
   expect(noteTypeOf('---\nname: a\nmetadata:\n  type: reference\n---\nbody')).toBe('reference')
   expect(noteTypeOf('no front matter\ntype: user')).toBe(undefined)
+})
+
+// Step 8.4: sorting, instructions, merging and re-runs -------------------------
+
+const DIR2 = '-home-user-web'
+const MEMORY2 = `${PROJECTS}/${DIR2}/memory`
+
+function feedback(name: string, body: string): string {
+  return `---\nname: ${name}\ndescription: ${name}\ntype: feedback\n---\n${body}\n`
+}
+
+/** A fake OpenRouter that answers from the note's text and the system prompt. */
+function sortingFetch(pick: (note: string, system: string) => ClassifyAnswer) {
+  return fakeFetch(call => {
+    const messages = call.body.messages as { role: string; content: string }[]
+    const a = pick(messages[1]?.content ?? '', messages[0]?.content ?? '')
+    return {
+      status: 200,
+      body: { model: 'qwen/qwen4-35b-a3b', choices: [{ message: { content: JSON.stringify(a) } }], usage: { cost: 0.0001 } },
+    }
+  })
+}
+
+function ruleAnswer(text: string, over: Partial<ClassifyAnswer> = {}): ClassifyAnswer {
+  return answer({ is_memory: true, kind: 'rule', scope: 'project', text, about: 'rule', covered: 'no', ...over })
+}
+
+test('a note about a tool, a one-off, one already said or one out of date gets no offer, with its reason', async () => {
+  const files = new Map<string, string>()
+  files.set(`${MEMORY}/tool.md`, feedback('tool', 'TOOLNOTE'))
+  files.set(`${MEMORY}/once.md`, feedback('once', 'ONCENOTE'))
+  files.set(`${MEMORY}/covered.md`, feedback('covered', 'COVEREDNOTE'))
+  files.set(`${MEMORY}/old.md`, feedback('old', 'OLDNOTE'))
+  files.set(`${MEMORY}/keep.md`, feedback('keep', 'KEEPNOTE'))
+  const { fetch } = sortingFetch(note => {
+    if (note.includes('TOOLNOTE')) return ruleAnswer('Fix the hook script.', { about: 'tool' })
+    if (note.includes('ONCENOTE')) return ruleAnswer('Rename the file today.', { about: 'once' })
+    if (note.includes('COVEREDNOTE')) return ruleAnswer('Write tests first.', { covered: 'covered' })
+    if (note.includes('OLDNOTE')) return ruleAnswer('Use yarn.', { covered: 'contradicts' })
+    if (note.includes('KEEPNOTE')) return ruleAnswer('Keep commits small.')
+    return answer()
+  })
+  const { deps, store } = setup(files, { fetch })
+  const [, , , offers] = await runAll(deps)
+  const list = await store.listOffers()
+  expect(list.map(o => o.draft.text)).toEqual(['Keep commits small.'])
+  expect(offers?.byKind).toMatchObject({ tool: 1, once: 1, covered: 1, outdated: 1 })
+  const results = Object.fromEntries((await readManifest(deps.fs, ROOT)).map(i => [i.path.split('/').pop(), i.result]))
+  expect(results).toMatchObject({ 'tool.md': 'tool', 'once.md': 'once', 'covered.md': 'covered', 'old.md': 'outdated', 'keep.md': 'new' })
+  expect(reviewSkippedLine({ tool: 18, once: 7, covered: 4, outdated: 2 })).toBe(
+    '18 about your tools · 7 one-off · 4 already in CLAUDE.md · 2 out of date',
+  )
+})
+
+test('the instructions go to the review call, and the cache key changes with them', async () => {
+  expect(cacheKeyFor('h', 'Always use pnpm.')).not.toBe(cacheKeyFor('h'))
+  expect(cacheKeyFor('h', 'Always use pnpm.')).toBe(cacheKeyFor('h', 'Always use pnpm.'))
+  const files = new Map<string, string>()
+  files.set(`${MEMORY}/keep.md`, feedback('keep', 'KEEPNOTE'))
+  let instructions = 'Always use pnpm.'
+  const systems: string[] = []
+  const { fetch, calls } = sortingFetch((_note, system) => {
+    systems.push(system)
+    return ruleAnswer('Keep commits small.')
+  })
+  const { deps } = setup(files, { fetch, instructionsFor: async () => instructions })
+  await runAll(deps)
+  expect(calls.length).toBe(1)
+  expect(systems[0]).toContain('Instructions the user already has:')
+  expect(systems[0]).toContain('Always use pnpm.')
+  // The same instructions: nothing to ask again.
+  const same = await runReview('classify', flags(), deps)
+  expect(same.selected).toBe(0)
+  // A changed CLAUDE.md asks again.
+  instructions = 'Always use yarn.'
+  const changed = await runReview('classify', flags(), deps)
+  expect(changed.selected).toBe(1)
+  expect(calls.length).toBe(2)
+  expect(systems[1]).toContain('Always use yarn.')
+})
+
+test('the same rule from two projects becomes one user offer for both notes', async () => {
+  const files = new Map<string, string>()
+  files.set(`${MEMORY}/pnpm.md`, feedback('pnpm', 'APPNOTE'))
+  files.set(`${MEMORY2}/pnpm.md`, feedback('pnpm', 'WEBNOTE'))
+  const { fetch } = sortingFetch(note => {
+    if (note.includes('APPNOTE')) return ruleAnswer('Use pnpm, not npm.')
+    if (note.includes('WEBNOTE')) return ruleAnswer('use pnpm not npm!')
+    return answer()
+  })
+  const { deps, store } = setup(files, { fetch, resolveProject: async dir => (dir === DIR ? 'app' : 'web') })
+  await runAll(deps)
+  const list = await store.listOffers()
+  expect(list.length).toBe(1)
+  const offer = list[0] as Offer
+  expect(offer.draft.scope).toBe('user')
+  expect(offer.draft.project).toBe(undefined)
+  expect((offer.sourceRefs ?? []).map(norm).sort()).toEqual([`${MEMORY}/pnpm.md`, `${MEMORY2}/pnpm.md`].sort())
+  const items = await readManifest(deps.fs, ROOT)
+  expect(new Set(items.map(i => i.offerId))).toEqual(new Set([offer.id]))
+})
+
+test('a re-run keeps a still-made offer by id, drops one no longer made, and leaves dismissed and chat offers', async () => {
+  const files = new Map<string, string>()
+  files.set(`${MEMORY}/a.md`, feedback('a', 'ANOTE'))
+  files.set(`${MEMORY}/b.md`, feedback('b', 'BNOTE'))
+  files.set(`${MEMORY}/c.md`, feedback('c', 'CNOTE'))
+  let cOnce = false
+  const { fetch } = sortingFetch(note => {
+    if (note.includes('ANOTE')) return ruleAnswer('Write short commit messages.')
+    if (note.includes('BNOTE')) return ruleAnswer('Run the linter before a push.')
+    if (note.includes('CNOTE')) return ruleAnswer('Never deploy on a Friday.', cOnce ? { about: 'once' } : {})
+    return answer()
+  })
+  const { deps, store } = setup(files, { fetch })
+  await runAll(deps)
+  const first = await store.listOffers()
+  expect(first.length).toBe(3)
+  const byText = (list: Offer[], text: string) => list.find(o => o.draft.text === text)
+  const a = byText(first, 'Write short commit messages.') as Offer
+  const b = byText(first, 'Run the linter before a push.') as Offer
+  // A is dismissed; a chat offer arrives.
+  await store.removeOffer(a.id)
+  const chat = await store.addOffer({ kind: 'new', draft: { text: 'Answer in English.' }, project: 'app' })
+  cOnce = true
+  await runReview('classify', flags({ reprocess: true }), deps)
+  await runReview('offers', flags(), deps)
+  const after = await store.listOffers()
+  expect(after.map(o => o.id).sort()).toEqual([b.id, chat.id].sort())
+  expect(byText(after, 'Never deploy on a Friday.')).toBe(undefined)
+  const results = Object.fromEntries((await readManifest(deps.fs, ROOT)).map(i => [i.path.split('/').pop(), i]))
+  expect(results['a.md']?.offerId).toBe(a.id)
+  expect(results['c.md']?.result).toBe('once')
 })

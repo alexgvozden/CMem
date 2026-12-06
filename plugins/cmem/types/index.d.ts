@@ -78,6 +78,8 @@ export type Offer = {
   created: string
   /** The project key when the offer was captured, also for a user-scope draft. */
   project?: string
+  /** Every auto-memory note a merged review offer stands for, `note` first (step 8.4). */
+  sourceRefs?: string[]
 }
 
 /** The values the plugin keeps in the session's own state. */

@@ -32,6 +32,19 @@ export type ReviewProgress = {
   offers: number
 }
 
+/** The review's notes with no offer: about a tool, one-off, already said, or out of date. */
+export type ReviewSkipped = { tool: number; once: number; covered: number; outdated: number }
+
+/** The review's skip counts on one line: "18 about your tools · 7 one-off · …"; empty when none. */
+export function reviewSkippedLine(skipped: ReviewSkipped): string {
+  const parts: string[] = []
+  if (skipped.tool > 0) parts.push(`${skipped.tool} about your tools`)
+  if (skipped.once > 0) parts.push(`${skipped.once} one-off`)
+  if (skipped.covered > 0) parts.push(`${skipped.covered} already in CLAUDE.md`)
+  if (skipped.outdated > 0) parts.push(`${skipped.outdated} out of date`)
+  return parts.join(' · ')
+}
+
 export type PaneStatus = {
   /** Whether the OpenRouter key is set; the value itself is never here. */
   keySet: boolean
@@ -43,6 +56,8 @@ export type PaneStatus = {
   /** This project's name, as in "This project · my-app". */
   projectName?: string
   review: ReviewProgress | null
+  /** Notes the review gave no offer, by reason (step 8.4); absent when none. */
+  reviewSkipped?: ReviewSkipped
   /** The last classifier error in words, and its time as shown (`21:05`). */
   lastError: { text: string; time: string } | null
   /** The command that sets the key, shown when it is not set. */
@@ -592,8 +607,17 @@ export async function renderPaneView(
         </Text>,
       )
       used += 1
-      if (offers.length > 0) body.push(gap('gap-review'))
     }
+    const skippedLine = status.reviewSkipped ? reviewSkippedLine(status.reviewSkipped) : ''
+    if (skippedLine !== '') {
+      body.push(
+        <Text key="review-skipped" dimColor wrap="truncate-end">
+          {`Review: ${skippedLine}`}
+        </Text>,
+      )
+      used += 1
+    }
+    if ((status.review || skippedLine !== '') && offers.length > 0) body.push(gap('gap-review'))
 
     if (offers.length === 0) {
       if (!firstRun && !status.review) {

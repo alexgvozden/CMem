@@ -778,7 +778,7 @@ The user asked why notes about how their own plugin's goal runs should work came
     - `test/review.test.ts`, with a fake classifier, covers each skip reason, the cache key changing with the instructions, the merge across two projects and a re-run keeping saved and dismissed offers.
   - Live, after landing, on the real store: `offers.json` is backed up to `backup/`, then `classify --reprocess` and `offers` run over the raw notes (cost cap $0.50). The counts by reason and the new pending offers are reported on an HTML page. The hashes of the auto-memory files are unchanged.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 8.5 Live capture points tool rules at the tool, and warns on a clash with CLAUDE.md
 

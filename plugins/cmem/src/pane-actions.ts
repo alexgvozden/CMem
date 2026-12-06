@@ -546,6 +546,17 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     activity,
     firstRun: deps.firstRun ?? null,
   }
+  if (deps.notes !== undefined) {
+    try {
+      const skipped = { tool: 0, once: 0, covered: 0, outdated: 0 }
+      for (const item of await readManifest(deps.notes.fs, deps.notes.root)) {
+        if (item.result !== undefined && item.result in skipped) skipped[item.result as keyof typeof skipped]++
+      }
+      if (skipped.tool + skipped.once + skipped.covered + skipped.outdated > 0) model.status.reviewSkipped = skipped
+    } catch {
+      // No counts when the manifest cannot be read.
+    }
+  }
   if (deps.cmemOnlyFile !== undefined) {
     const file = await readCmemOnly(deps.cmemOnlyFile.fs, deps.cmemOnlyFile.root)
     model.status.cmemOnly = cmemOnlyStatus(file, deps.now)

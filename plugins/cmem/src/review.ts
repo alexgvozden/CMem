@@ -22,7 +22,21 @@ import {
 import type { ClashNote } from './or-request'
 import { join, projectKey, toPosix } from './paths'
 import type { AddOfferInput, FileSystem, Store } from './store'
-import type { Rule } from '../types'
+import type { Offer, Rule } from '../types'
+
+/** An offer's fields as `addOffer` takes them, so the review can rewrite one in place. */
+function offerInput(offer: Offer): AddOfferInput {
+  return {
+    kind: offer.kind,
+    draft: offer.draft,
+    updates: offer.updates,
+    note: offer.note,
+    excerpt: offer.excerpt,
+    model: offer.model,
+    ...(offer.project === undefined ? {} : { project: offer.project }),
+    ...(offer.sourceRefs === undefined ? {} : { sourceRefs: offer.sourceRefs }),
+  }
+}
 
 /** `clash` (step 5.3) runs after `offers`, once per project rather than per note. */
 export const STAGES = ['scan', 'fetch', 'classify', 'offers', 'clash'] as const
@@ -51,7 +65,7 @@ export type ManifestItem = {
   noteType?: string
   /** The cache key of the classify result. */
   cacheKey?: string
-  /** Why `offers` skipped it: `not_rule` or `repeat`. */
+  /** Why `offers` skipped it: `not_rule`, `repeat`, `tool`, `once`, `covered` or `outdated`. */
   result?: string
   offerId?: string
   created: string
@@ -142,6 +156,12 @@ export type ReviewDeps = {
   log: (event: ReviewEvent) => void | Promise<void>
   /** The `clash` stage's `note_clash` events. */
   logClash?: (event: NoteClashEvent) => void | Promise<void>
+  /**
+   * The user's instructions for a project folder's name (step 8.4): the global
+   * and the project's CLAUDE.md with their imports, from `src/instructions.ts`.
+   * Absent means none.
+   */
+  instructionsFor?: (dir: string) => Promise<string>
 }
 
 export type TypeCounts = { notes: number; rules: number; complete: number }
@@ -420,9 +440,48 @@ export function reviewModels(): [string, string] {
   return [MODELS_CONFIG.picked.primary, MODELS_CONFIG.picked.fallback]
 }
 
-/** The cache key: a hash of the models, the review prompt version and the note's hash. */
-export function cacheKeyFor(noteHash: string): string {
-  return sha256Hex(`${reviewModels().join(',')}\n${REVIEW_PROMPT_VERSION}\n${noteHash}`)
+/**
+ * The cache key: a hash of the models, the review prompt version, the note's
+ * hash and the hash of the user's instructions, so a changed CLAUDE.md asks again.
+ */
+export function cacheKeyFor(noteHash: string, instructions = ''): string {
+  return sha256Hex(`${reviewModels().join(',')}\n${REVIEW_PROMPT_VERSION}\n${noteHash}\n${sha256Hex(instructions)}`)
+}
+
+/** The reason a note gets no offer for its `about` and `covered`, or undefined. */
+export function sortSkipReason(answer: Pick<ClassifyAnswer, 'about' | 'covered'>): SkipReason | undefined {
+  if (answer.about === 'tool' || answer.about === 'once') return answer.about
+  if (answer.covered === 'covered') return 'covered'
+  if (answer.covered === 'contradicts') return 'outdated'
+  return undefined
+}
+
+/** Why a note made no offer for being something other than a lasting, new rule. */
+export type SkipReason = 'tool' | 'once' | 'covered' | 'outdated'
+
+/** A draft's text, lowercased, without punctuation or extra spaces. */
+export function draftKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * True when two rule drafts say the same: the same text after `draftKey`, or
+ * word sets that overlap by 80% or more (shared words over the larger set).
+ */
+export function sameDraft(a: string, b: string): boolean {
+  const ka = draftKey(a)
+  const kb = draftKey(b)
+  if (ka === '' || kb === '') return false
+  if (ka === kb) return true
+  const wa = new Set(ka.split(' '))
+  const wb = new Set(kb.split(' '))
+  let shared = 0
+  for (const w of wa) if (wb.has(w)) shared++
+  return shared / Math.max(wa.size, wb.size) >= 0.8
 }
 
 /** The note's front-matter `type`, when it has one. */
@@ -837,6 +896,18 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
 
   // The other stages: select, then batches -----------------------------------
   const previous = PREVIOUS[stage]
+  // The user's instructions per project folder, read once per run (step 8.4).
+  const instructionsByDir = new Map<string, string>()
+  if (stage === 'classify' && deps.instructionsFor) {
+    for (const dir of new Set([...byKey.values()].filter(wanted).map((item) => item.dir))) {
+      try {
+        instructionsByDir.set(dir, await deps.instructionsFor(dir))
+      } catch {
+        instructionsByDir.set(dir, '')
+      }
+    }
+  }
+  const instructionsOf = (item: ManifestItem): string => instructionsByDir.get(item.dir) ?? ''
   const eligible = (item: ManifestItem): boolean => {
     // The clash stage selects projects, not notes; see `runClash` below.
     if (stage === 'clash' || !wanted(item)) return false
@@ -847,7 +918,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     if (stage === 'classify' && (item.stage === 'classify' || item.stage === 'offers') && item.status !== 'failed') {
       // Redo all with --reprocess, or only those made by an older model or prompt.
       if (flags.reprocess) return true
-      if (item.hash !== undefined && item.cacheKey !== undefined && item.cacheKey !== cacheKeyFor(item.hash)) return true
+      if (item.hash !== undefined && item.cacheKey !== undefined && item.cacheKey !== cacheKeyFor(item.hash, instructionsOf(item))) return true
     }
     return false
   }
@@ -990,7 +1061,8 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     if (item.hash === undefined) return { status: 'failed', error: 'not_fetched' }
     const text = await fs.read(rawPath(root, item))
     if (sha256Hex(text) !== item.hash) return { status: 'failed', error: 'raw_changed' }
-    const key = cacheKeyFor(item.hash)
+    const instructions = instructionsOf(item)
+    const key = cacheKeyFor(item.hash, instructions)
     let entry = flags.reprocess ? undefined : await readCache(key)
     if (entry) summary.cached++
     else {
@@ -1002,6 +1074,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         prompt: text,
         rules: rules.map((rule) => ({ id: rule.id, scope: rule.scope, text: rule.text })),
         system: 'review',
+        instructions,
       })
       const result = await callWithRetry(JSON.stringify(body))
       if ('error' in result) return { status: 'failed', error: result.error, ...(result.fatal ? { fatal: result.fatal } : {}) }
@@ -1022,40 +1095,77 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     const entry = item.cacheKey ? await readCache(item.cacheKey) : undefined
     if (!entry) return { status: 'failed', error: 'no_result' }
     const answer = entry.answer
-    if (!answer.is_memory || answer.text.trim() === '') {
-      countType(item, false, false)
-      summary.byKind.not_rule = (summary.byKind.not_rule ?? 0) + 1
-      return { status: 'skipped', patch: { result: 'not_rule' } }
+    // The note's offer from an earlier review result: pending (in the list, not a
+    // clash) it is rebuilt or dropped below; saved or dismissed it is left alone.
+    const pending = await store.listOffers()
+    const earlier =
+      item.offerId === undefined ? undefined : pending.find((offer) => offer.id === item.offerId && offer.kind !== 'clash')
+    if (item.offerId !== undefined && !earlier && !pending.some((offer) => offer.id === item.offerId)) {
+      if (item.result === 'new' || item.result === 'update' || item.result === 'clash') return { status: 'done', patch: {} }
     }
+    /** Takes this note out of its earlier offer; returns the id when the offer is gone. */
+    const dropEarlier = async (): Promise<string | undefined> => {
+      if (!earlier) return undefined
+      await store.removeOffer(earlier.id)
+      const refs = (earlier.sourceRefs ?? []).filter((ref) => ref !== item.path)
+      if (refs.length === 0) return earlier.id
+      await store.addOffer({ ...offerInput(earlier), note: refs[0] as string, sourceRefs: refs, id: earlier.id })
+      return undefined
+    }
+    const skip = async (result: string): Promise<Outcome> => {
+      await dropEarlier()
+      countType(item, false, false)
+      summary.byKind[result] = (summary.byKind[result] ?? 0) + 1
+      return { status: 'skipped', patch: { result } }
+    }
+    if (!answer.is_memory || answer.text.trim() === '') return skip('not_rule')
+    const sorted = sortSkipReason(answer)
+    if (sorted) return skip(sorted)
     const rules = await rulesFor(item.project)
     const named = answer.updates ? rules.find((rule) => rule.id === answer.updates) : undefined
     const same =
       named && isRuleRepeated(answer, named)
         ? named
         : rules.find((rule) => normaliseText(rule.text) === normaliseText(answer.text))
-    if (same) {
-      countType(item, false, false)
-      summary.byKind.repeat = (summary.byKind.repeat ?? 0) + 1
-      return { status: 'skipped', patch: { result: 'repeat' } }
-    }
-    // A reprocessed note replaces its own earlier pending offer; clash offers on the note stay.
-    if (item.offerId !== undefined) {
-      for (const offer of await store.listOffers()) {
-        if (offer.id === item.offerId && offer.kind !== 'clash') await store.removeOffer(offer.id)
-      }
-    }
+    if (same) return skip('repeat')
+    const keepId = await dropEarlier()
     const text = await fs.read(rawPath(root, item))
     const updates = named ? named.id : null
     const kind = offerKind(answer, updates)
-    const offer = await store.addOffer({
-      kind,
-      draft: draftFor(answer, item.project),
-      updates,
-      note: item.path,
-      excerpt: excerptOf(text),
-      model: entry.model,
-      ...(item.project === undefined ? {} : { project: item.project }),
-    })
+    const draft = draftFor(answer, item.project)
+    // A pending review offer saying the same becomes one offer for every note (step 8.4).
+    const twin = (await store.listOffers()).find(
+      (offer) =>
+        offer.note !== null &&
+        offer.kind === kind &&
+        kind !== 'clash' &&
+        offer.updates === updates &&
+        offer.id !== keepId &&
+        sameDraft(offer.draft.text, draft.text),
+    )
+    let offer
+    if (twin) {
+      const refs = [...(twin.sourceRefs ?? [twin.note as string])]
+      if (!refs.includes(item.path)) refs.push(item.path)
+      const merged = { ...twin.draft }
+      if (twin.project !== item.project) {
+        merged.scope = 'user'
+        delete merged.project
+      }
+      await store.removeOffer(twin.id)
+      offer = await store.addOffer({ ...offerInput(twin), draft: merged, sourceRefs: refs, id: twin.id })
+    } else {
+      offer = await store.addOffer({
+        kind,
+        draft,
+        updates,
+        note: item.path,
+        excerpt: excerptOf(text),
+        model: entry.model,
+        ...(item.project === undefined ? {} : { project: item.project }),
+        ...(keepId === undefined ? {} : { id: keepId }),
+      })
+    }
     countType(item, true, isComplete(answer))
     summary.byKind[kind] = (summary.byKind[kind] ?? 0) + 1
     if (summary.samples.length < 5) summary.samples.push(maskKeys(answer.text).slice(0, 160))

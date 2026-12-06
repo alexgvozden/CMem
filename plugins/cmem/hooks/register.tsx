@@ -7,6 +7,7 @@ import type { ClassifyFetch } from '../src/classify'
 import { maskEvent, readEvents } from '../src/events'
 import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
+import { readInstructions } from '../src/instructions'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
@@ -31,6 +32,7 @@ import { claudeDir, join, projectKey, storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
   REVIEW_BUSY,
+  decodeProjectDir,
   formatReviewSummary,
   hasClashRecord,
   parseReviewArgs,
@@ -254,6 +256,11 @@ async function reviewDepsFor(
     sleep: ms => $.clock.sleep(ms),
     log: event => appendEvent($, root, event).catch(() => {}),
     logClash: event => appendEvent($, root, event).catch(() => {}),
+    instructionsFor: async dir => {
+      const projectDir = await decodeProjectDir(dir, exists)
+      const read = await readInstructions(base, { home: homePath, ...(projectDir ? { projectDir } : {}) })
+      return read.text
+    },
   }
 }
 

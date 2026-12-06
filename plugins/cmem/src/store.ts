@@ -53,7 +53,9 @@ export type AddOfferInput = {
   model?: string
   /** The project key when the offer was captured. */
   project?: string
-  /** Fixed id, for a test. */
+  /** Every note a merged review offer stands for. */
+  sourceRefs?: string[]
+  /** Fixed id, for a test or an offer the review keeps. */
   id?: string
 }
 
@@ -319,6 +321,7 @@ export function openStore(options: StoreOptions): Store {
           created: time,
         }
         if (input.project) offer.project = input.project
+        if (input.sourceRefs !== undefined && input.sourceRefs.length > 0) offer.sourceRefs = [...input.sourceRefs]
 
         const path = offersPath(root)
         const list = await readList<Offer>(path)
