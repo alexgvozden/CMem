@@ -5,6 +5,7 @@
  */
 
 import type { EventLine } from './events'
+import { powershellArgv, psQuote } from './mod-fs'
 
 /** One week of counts, its `week` the Monday that starts it (`YYYY-MM-DD`). */
 export type WeekStats = {
@@ -220,7 +221,7 @@ export function reportName(now: Date): string {
 
 /** The argv that opens `path` in the host platform's browser. */
 export function openArgv(platform: string, path: string): string[] {
-  if (platform === 'win32') return ['cmd', '/c', 'start', '', path]
+  if (platform === 'win32') return powershellArgv(`Start-Process ${psQuote(path)}`)
   if (platform === 'darwin') return ['open', path]
   return ['xdg-open', path]
 }

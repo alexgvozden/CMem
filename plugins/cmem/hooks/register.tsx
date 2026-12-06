@@ -135,10 +135,17 @@ async function resolveHome($: EngineInterface): Promise<string | undefined> {
   let home: string | undefined
   try {
     home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
-    hostPlatform = platformFrom({ os: await $.env.get('OS'), home })
   } catch {
     // The process fallback below still answers the home folder.
   }
+  // OS in its own try: a throw there still sets the platform from the home folder.
+  let os: string | undefined
+  try {
+    os = await $.env.get('OS')
+  } catch {
+    os = undefined
+  }
+  hostPlatform = platformFrom({ os, home })
   const fromProcess = homeDir()
   if (fromProcess) return fromProcess
   return home ? home.replace(/\\/g, '/') : undefined
@@ -170,7 +177,7 @@ function removeFsOf($: EngineInterface, fs: FileSystem): RemoveFs {
   return {
     ...fs,
     remove: async path => {
-      const result = await $.process.run(removeArgv(platformNow(), path))
+      const result = await $.process.run(removeArgv(platformNow(), path), { timeoutMs: 15_000 })
       if (result.exitCode !== 0) throw new Error(`remove failed: exit ${result.exitCode}`)
     },
   }

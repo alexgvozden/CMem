@@ -7,6 +7,7 @@ import {
   dropIndexLine,
   noteProofs,
   putIndexLine,
+  readRemoved,
   removeArgv,
   removeNote,
   removedPaths,
@@ -16,7 +17,7 @@ import type { ProofEvent, RemoveFs, TrialFile } from '../src/note-remove'
 import { psQuote, renameArgv } from '../src/mod-fs'
 import { buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
 import type { PaneEvent } from '../src/pane-actions'
-import { storeRoot } from '../src/paths'
+import { join, storeRoot } from '../src/paths'
 import { cachePath, rawPath, sha256Hex } from '../src/review'
 import { openStore } from '../src/store'
 import type { Store } from '../src/store'
@@ -120,7 +121,8 @@ test('remove: deletes the note and its index line, keeps every other line byte f
   expect(files.get(`${MEMORY}/tabs.md`)).toBe(OTHER)
   // The copy and the record, with the line and its position.
   const where = removedPaths(ROOT, NOTE)
-  expect(norm(where.copy)).toBe(norm(`${ROOT}/removed/${DIR}/pnpm.md`))
+  expect(norm(where.copy)).toBe(norm(`${ROOT}/removed/${DIR}/pnpm-${sha256Hex(NOTE).slice(0, 8)}.md`))
+  expect(norm(where.record)).toBe(`${norm(where.copy)}.json`)
   expect(files.get(norm(where.copy))).toBe(PNPM)
   const record = JSON.parse(files.get(norm(where.record)) as string)
   expect(record.line).toBe('- [Use pnpm](pnpm.md) - installs\r\n')
@@ -266,11 +268,13 @@ test('remove: the note goes before the index; when MEMORY.md cannot be written, 
   expect(files.get(INDEX)).toBe(INDEX_TEXT)
 })
 
-test('remove: when the note cannot be deleted, the index is left as it was', async () => {
+test('remove: when the note cannot be deleted, the index is left as it was and no record says removed', async () => {
   const files = reviewedFiles()
   const fs = memFs(files)
-  fs.remove = async () => {
-    throw new Error('EBUSY')
+  const removeFile = fs.remove
+  fs.remove = async path => {
+    if (norm(path) === NOTE) throw new Error('EBUSY')
+    await removeFile(path)
   }
   const message = await removeNote(RULE, { fs, root: ROOT, now: () => NOW }, { proven: true }).then(
     () => '',
@@ -279,6 +283,70 @@ test('remove: when the note cannot be deleted, the index is left as it was', asy
   expect(message).toBe('EBUSY')
   expect(files.get(NOTE)).toBe(PNPM)
   expect(files.get(INDEX)).toBe(INDEX_TEXT)
+  expect(files.has(norm(removedPaths(ROOT, NOTE).record))).toBe(false)
+  expect(files.has(norm(removedPaths(ROOT, NOTE).copy))).toBe(false)
+})
+
+test('remove: a note edited while its copy was written is kept, with its new text, and the copy goes', async () => {
+  const files = reviewedFiles()
+  const fs = memFs(files)
+  const write = fs.write
+  const edited = `${PNPM}Edited meanwhile.\n`
+  fs.write = async (path, text) => {
+    await write(path, text)
+    // The record is the last thing written before the delete: the note changes just then.
+    if (norm(path).endsWith('.json.cmem-tmp')) files.set(NOTE, edited)
+  }
+  const result = await removeNote(RULE, { fs, root: ROOT, now: () => NOW }, { proven: true })
+  expect(result).toEqual({ result: 'changed', text: edited })
+  expect(files.get(NOTE)).toBe(edited)
+  expect(files.get(INDEX)).toBe(INDEX_TEXT)
+  expect(files.has(norm(removedPaths(ROOT, NOTE).record))).toBe(false)
+  expect(files.has(norm(removedPaths(ROOT, NOTE).copy))).toBe(false)
+})
+
+test('remove: a line added to MEMORY.md during the Remove stays, and Restore puts the note line back in place', async () => {
+  const files = reviewedFiles()
+  const fs = memFs(files)
+  const removeFile = fs.remove
+  const added = '- [Added](added.md) - written meanwhile\r\n'
+  fs.remove = async path => {
+    // Another session adds a line at the top of the index while the note goes.
+    if (norm(path) === NOTE) files.set(INDEX, `${added}${files.get(INDEX)}`)
+    await removeFile(path)
+  }
+  const result = await removeNote(RULE, { fs, root: ROOT, now: () => NOW }, { proven: true })
+  expect(result.result).toBe('removed')
+  expect(files.get(INDEX)).toBe(
+    `${added}# Memory\r\n\r\n- [Tabs](tabs.md) - indent with tabs\r\n- [Tests](tests.md)\r\nTrailing words, no newline`,
+  )
+  expect(result.result === 'removed' ? result.record.position : null).toBe(4)
+  expect(await restoreNote(NOTE, deps(files))).toEqual({ result: 'restored', atEnd: false })
+  expect(files.get(INDEX)).toBe(`${added}${INDEX_TEXT}`)
+})
+
+test('removed names: notes whose safe names collide get their own copy and record; an old-named record is still read', async () => {
+  const plus = `${MEMORY}/a+b.md`
+  const under = `${MEMORY}/a_b.md`
+  const upper = `${MEMORY}/Pnpm.md`
+  const names = [plus, under, upper, NOTE].map(path => norm(removedPaths(ROOT, path).record).toLowerCase())
+  expect(new Set(names).size).toBe(4)
+
+  // A record from before the hash, under the old name `a_b.md`, for the note `a+b.md`.
+  const files = reviewedFiles()
+  const oldCopy = norm(`${ROOT}/removed/${DIR}/a_b.md`)
+  const record = { ruleId: 'r-ab', path: plus, memoryPath: join(MEMORY, 'MEMORY.md'), line: null, position: null, indexAfter: null, hash: sha256Hex(OTHER), removed: NOW.toISOString() }
+  files.set(oldCopy, OTHER)
+  files.set(`${oldCopy}.json`, JSON.stringify(record))
+  // It is not `a_b.md`'s record, so that note shows nothing removed and Restore finds nothing.
+  expect(await readRemoved(memFs(files), ROOT, under)).toBe(null)
+  expect((await restoreNote(under, deps(files))).result).toBe('missing')
+  // It is `a+b.md`'s, which Restore puts back and then clears.
+  expect((await readRemoved(memFs(files), ROOT, plus))?.ruleId).toBe('r-ab')
+  expect(await restoreNote(plus, deps(files))).toEqual({ result: 'restored', atEnd: false })
+  expect(files.get(plus)).toBe(OTHER)
+  expect(files.has(oldCopy)).toBe(false)
+  expect(files.has(`${oldCopy}.json`)).toBe(false)
 })
 
 test('index lines: drop and put back are exact inverses with LF too', () => {
@@ -480,7 +548,7 @@ async function pane(options: { proven: boolean; yarn?: boolean; fail?: { write?:
       cmemOnlyFile: { fs, root: ROOT },
       ...(await readPaneState(engine)),
     })
-  return { files, handlers, logged, model, store }
+  return { files, fs, handlers, logged, model, store }
 }
 
 test('pane: a proven note shows proven and goes on Remove note, with note_removed', async () => {
@@ -545,6 +613,61 @@ test('pane: a changed note shows its new text and stays', async () => {
   await p.handlers.onRemoveNote('r-pnpm', true)
   expect(p.files.get(NOTE)).toBe(`${PNPM}More.\n`)
   expect(p.logged).toEqual([])
+  // What the pane shows: the changed notice with the note's new text.
+  const notice = (await p.model()).notes?.notice
+  expect(notice?.text.includes('changed since the review')).toBe(true)
+  expect(notice?.changed).toBe(`${PNPM}More.\n`)
+})
+
+test('pane: two removals pressed at once run one after the other', async () => {
+  const p = await pane({ proven: true, yarn: true })
+  let release = (): void => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let held = false
+  let touchedWhileHeld = false
+  const { read, write, exists, remove } = p.fs
+  p.fs.read = async path => ((touchedWhileHeld ||= held), read(path))
+  p.fs.write = async (path, text) => ((touchedWhileHeld ||= held), write(path, text))
+  p.fs.exists = async path => ((touchedWhileHeld ||= held), exists(path))
+  p.fs.remove = async path => {
+    if (norm(path) === NOTE) {
+      // The first removal stops at the delete until released.
+      held = true
+      await gate
+      held = false
+    }
+    await remove(path)
+  }
+  const first = p.handlers.onRemoveNote('r-pnpm')
+  const second = p.handlers.onRemoveAllProven()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  expect(held).toBe(true)
+  // The second press waits: it read nothing and wrote nothing while the first was held.
+  expect(touchedWhileHeld).toBe(false)
+  expect(p.files.get(YARN_NOTE)).toBe(YARN)
+  release()
+  expect(await Promise.all([first, second])).toEqual([true, true])
+  expect(p.files.has(NOTE)).toBe(false)
+  expect(p.files.has(YARN_NOTE)).toBe(false)
+  expect(p.logged).toEqual([
+    { type: 'note_removed', ruleId: 'r-pnpm', path: NOTE },
+    { type: 'note_removed', ruleId: 'r-yarn', path: YARN_NOTE },
+  ])
+})
+
+test('pane: a rule whose note was removed is not retired until the note is restored', async () => {
+  const p = await pane({ proven: true })
+  const active = async () => (await p.store.listRules({ scope: 'project', project: 'app' })).some(r => r.id === 'r-pnpm')
+  await p.handlers.onRemoveNote('r-pnpm')
+  await p.handlers.onRuleRetire('r-pnpm')
+  expect(await active()).toBe(true)
+  expect((await p.model()).rules.find(r => r.id === 'r-pnpm')?.note?.state).toBe('removed')
+  await p.handlers.onRestore('r-pnpm')
+  expect(p.files.get(NOTE)).toBe(PNPM)
+  await p.handlers.onRuleRetire('r-pnpm')
+  expect(await active()).toBe(false)
 })
 
 test('pane: Remove all proven with two notes that fail says how many and why', async () => {

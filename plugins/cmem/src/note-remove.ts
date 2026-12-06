@@ -90,8 +90,26 @@ function safeName(name: string): string {
   return cleaned.length > 0 ? cleaned : '_'
 }
 
-/** Where a removed note's copy and its record go: `removed/<project folder>/<file>` and `<file>.json`. */
-export function removedPaths(root: string, notePath: string): { dir: string; copy: string; record: string } {
+export type RemovedPaths = { dir: string; copy: string; record: string }
+
+/**
+ * Where a removed note's copy and its record go:
+ * `removed/<project folder>/<name>-<hash>.md` and that name plus `.json`. The
+ * short hash of the full path keeps two notes apart whose safe names are the
+ * same (`a+b.md` and `a_b.md`, or names that differ only in case on Windows).
+ */
+export function removedPaths(root: string, notePath: string): RemovedPaths {
+  const { project, file } = noteParts(notePath)
+  const dir = join(removedDir(root), safeName(project))
+  const name = safeName(file)
+  const dot = name.lastIndexOf('.')
+  const tag = sha256Hex(notePath).slice(0, 8)
+  const base = dot > 0 ? `${name.slice(0, dot)}-${tag}${name.slice(dot)}` : `${name}-${tag}`
+  return { dir, copy: join(dir, base), record: join(dir, `${base}.json`) }
+}
+
+/** The names before the hash was added: `removed/<project folder>/<file>` and `<file>.json`. */
+function legacyRemovedPaths(root: string, notePath: string): RemovedPaths {
   const { project, file } = noteParts(notePath)
   const dir = join(removedDir(root), safeName(project))
   return { dir, copy: join(dir, safeName(file)), record: join(dir, `${safeName(file)}.json`) }
@@ -308,8 +326,9 @@ async function writeAtomic(fs: FileSystem, path: string, text: string): Promise<
 /**
  * Removes the rule's note: checks it is a note in a memory folder and the
  * same as the review's raw copy, copies the note and its index line to
- * `removed/`, reads the copy back, then deletes the note and drops the line
- * from `MEMORY.md`. A record left by an earlier Remove is kept as it is: its
+ * `removed/`, reads the copy back, then reads the note again and deletes it
+ * only when it is still the same, and drops the line from `MEMORY.md` as it is
+ * just then. A record left by an earlier Remove is kept as it is: its
  * line is the index's line from before. A note not proven needs `confirmed`.
  * Called only from a handler the user pressed.
  */
@@ -328,23 +347,16 @@ export async function removeNote(
 
   const text = await fs.read(path)
   const hash = sha256Hex(text)
-  const raw = rawPath(root, item)
-  const reviewed = (await fs.exists(raw)) ? sha256Hex(await fs.read(raw)) : item.hash
+  const reviewed = await reviewedHash(fs, root, item)
   if (reviewed === undefined || hash !== reviewed) return { result: 'changed', text }
 
   const { memoryDir, file } = noteParts(path)
   const memoryPath = join(memoryDir, 'MEMORY.md')
   const index = (await fs.exists(memoryPath)) ? await fs.read(memoryPath) : null
-  const dropped = index === null ? null : dropIndexLine(index, file)
-
-  const lineNow = {
-    line: dropped?.line ?? null,
-    position: dropped?.position ?? null,
-    ...(dropped?.positions === undefined ? {} : { positions: dropped.positions }),
-    indexAfter: dropped && dropped.line !== null ? sha256Hex(dropped.text) : null,
-  }
-  const where = removedPaths(root, path)
-  const earlier = await readRemoved(fs, root, path)
+  const lineNow = lineFields(index === null ? null : dropIndexLine(index, file))
+  const found = await findRemoved(fs, root, path)
+  const earlier = found?.record ?? null
+  const where = found?.at ?? removedPaths(root, path)
   let record: RemovedRecord
 
   // The copy first, read back; without a good copy nothing is deleted.
@@ -366,17 +378,102 @@ export async function removeNote(
     return { result: 'copy_failed' }
   }
 
+  // A record and copy this Remove made go again when the note stays, so the pane does not say removed.
+  const undo = async (): Promise<void> => {
+    if (earlier !== null) return
+    for (const made of [where.record, where.copy]) {
+      try {
+        await fs.remove(made)
+      } catch {
+        // Left behind: Restore finds the note in place and says so.
+      }
+    }
+  }
+
+  // The note is read again just before it goes: an edit made while the copy
+  // was written is kept, and the copy of the old text goes.
+  const textNow = (await fs.exists(path)) ? await fs.read(path) : null
+  if (textNow === null) {
+    await undo()
+    return { result: 'missing' }
+  }
+  if (sha256Hex(textNow) !== hash) {
+    await undo()
+    return { result: 'changed', text: textNow }
+  }
+
   // The note goes first; if that fails, nothing else has changed.
-  await fs.remove(path)
-  if (dropped !== null && dropped.line !== null) {
+  try {
+    await fs.remove(path)
+  } catch (error) {
+    if (await fs.exists(path)) await undo()
+    throw error
+  }
+
+  // MEMORY.md is read again just before it is written, so a line added meanwhile stays.
+  let fresh: ReturnType<typeof dropIndexLine> | null
+  try {
+    fresh = (await fs.exists(memoryPath)) ? dropIndexLine(await fs.read(memoryPath), file) : null
+    if (fresh !== null && fresh.line !== null) await writeAtomic(fs, memoryPath, fresh.text)
+  } catch {
+    // The line stays in MEMORY.md; the record and the copy still hold the note for Restore.
+    return { result: 'index_failed', record }
+  }
+  // A line this Remove recorded is the one just dropped, at its place in the index as it was then.
+  const lineThen = lineFields(fresh)
+  if (record !== earlier && JSON.stringify(lineFields(record)) !== JSON.stringify(lineThen)) {
+    const next: RemovedRecord = {
+      ruleId: record.ruleId,
+      path: record.path,
+      memoryPath: record.memoryPath,
+      ...lineThen,
+      hash: record.hash,
+      removed: record.removed,
+    }
     try {
-      await writeAtomic(fs, memoryPath, dropped.text)
+      if (await writeRecord(fs, where.record, next)) record = next
     } catch {
-      // The line stays in MEMORY.md; the record and the copy still hold the note for Restore.
-      return { result: 'index_failed', record }
+      // The older record still puts the line back, at the end of the index.
     }
   }
   return { result: 'removed', record }
+}
+
+/** The record's index fields for a dropped line, or for none. */
+function lineFields(
+  dropped: { text?: string; line: string | null; position: number | null; positions?: number[]; indexAfter?: string | null } | null,
+): Pick<RemovedRecord, 'line' | 'position' | 'positions' | 'indexAfter'> {
+  const indexAfter =
+    dropped === null || dropped.line === null
+      ? null
+      : dropped.text !== undefined
+        ? sha256Hex(dropped.text)
+        : (dropped.indexAfter ?? null)
+  return {
+    line: dropped?.line ?? null,
+    position: dropped?.position ?? null,
+    ...(dropped?.positions === undefined ? {} : { positions: dropped.positions }),
+    indexAfter,
+  }
+}
+
+/** The hash of the review's raw copy of the note, or the manifest's when the copy is gone. */
+async function reviewedHash(fs: RemoveFs, root: string, item: ManifestItem): Promise<string | undefined> {
+  const raw = rawPath(root, item)
+  return (await fs.exists(raw)) ? sha256Hex(await fs.read(raw)) : item.hash
+}
+
+/**
+ * The note's text when it changed since the review, else null (also when it
+ * is gone, was never reviewed, or is not a note). Reads only.
+ */
+export async function changedNoteText(path: string, deps: Pick<NoteFileDeps, 'fs' | 'root'>): Promise<string | null> {
+  const { fs, root } = deps
+  if (!isNotePath(root, path)) return null
+  const item = await findItem(fs, root, path)
+  if (item === undefined || !(await fs.exists(path))) return null
+  const text = await fs.read(path)
+  return (await reviewedHash(fs, root, item)) === sha256Hex(text) ? null : text
 }
 
 /** Writes the record and reads it back; false when it did not come back the same. */
@@ -386,20 +483,41 @@ async function writeRecord(fs: FileSystem, path: string, record: RemovedRecord):
   return back.line === record.line && back.path === record.path && back.hash === record.hash
 }
 
+async function readRecordAt(fs: Pick<FileSystem, 'read' | 'exists'>, path: string): Promise<RemovedRecord | null> {
+  try {
+    if (!(await fs.exists(path))) return null
+    const parsed = JSON.parse(await fs.read(path)) as RemovedRecord
+    return parsed && typeof parsed.path === 'string' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The removed record for a note and where it and its copy are. The hashed
+ * names come first; a record under the old names counts only when it names
+ * this very note, since another note's safe name may be the same.
+ */
+async function findRemoved(
+  fs: Pick<FileSystem, 'read' | 'exists'>,
+  root: string,
+  notePath: string,
+): Promise<{ record: RemovedRecord; at: RemovedPaths } | null> {
+  const now = removedPaths(root, notePath)
+  const found = await readRecordAt(fs, now.record)
+  if (found !== null) return { record: found, at: now }
+  const old = legacyRemovedPaths(root, notePath)
+  const legacy = await readRecordAt(fs, old.record)
+  return legacy !== null && legacy.path === notePath ? { record: legacy, at: old } : null
+}
+
 /** The removed record for a rule's note, or null when it was not removed. */
 export async function readRemoved(
   fs: Pick<FileSystem, 'read' | 'exists'>,
   root: string,
   notePath: string,
 ): Promise<RemovedRecord | null> {
-  try {
-    const { record } = removedPaths(root, notePath)
-    if (!(await fs.exists(record))) return null
-    const parsed = JSON.parse(await fs.read(record)) as RemovedRecord
-    return parsed && typeof parsed.path === 'string' ? parsed : null
-  } catch {
-    return null
-  }
+  return (await findRemoved(fs, root, notePath))?.record ?? null
 }
 
 export type RestoreResult =
@@ -423,9 +541,9 @@ export type RestoreResult =
  */
 export async function restoreNote(notePath: string, deps: NoteFileDeps): Promise<RestoreResult> {
   const { fs, root } = deps
-  const record = await readRemoved(fs, root, notePath)
-  const where = removedPaths(root, notePath)
-  if (record === null || !(await fs.exists(where.copy))) return { result: 'missing' }
+  const found = await findRemoved(fs, root, notePath)
+  if (found === null || !(await fs.exists(found.at.copy))) return { result: 'missing' }
+  const { record, at: where } = found
   const memoryPath = join(noteParts(notePath).memoryDir, 'MEMORY.md')
   if (record.path !== notePath || record.memoryPath !== memoryPath || !isNotePath(root, notePath)) {
     return { result: 'refused', why: 'path' }

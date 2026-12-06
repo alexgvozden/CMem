@@ -20,7 +20,7 @@ import type { KeyState } from './key'
 import type { RunResult } from './mod-fs'
 import { checkNotes, shownNotePath } from './note-check'
 import type { NoteCheckDeps, NoteCheckState } from './note-check'
-import { noteProofs, readProof, readRemoved, removeNote, restoreNote } from './note-remove'
+import { changedNoteText, noteProofs, readProof, readRemoved, removeNote, restoreNote } from './note-remove'
 import type { ProofEvent, RemoveFs } from './note-remove'
 import {
   DEFAULT_FLAGS,
@@ -239,8 +239,9 @@ export async function noteStatuses(
     const p = proofs.get(rule.id)
     const fired = p?.trialFired === undefined ? {} : { trialFired: p.trialFired }
     // A record in `removed/` offers Restore, also when an earlier Remove stopped before the note went.
+    // Only a record that names this very note: another note's safe name may be the same.
     const gone = await readRemoved(input.fs, input.root, rule.sourceRef)
-    if (gone !== null) {
+    if (gone !== null && gone.path === rule.sourceRef) {
       out.set(rule.id, { state: 'removed', removed: shortDate(new Date(gone.removed)) })
       continue
     }
@@ -686,6 +687,20 @@ async function oneAtATime(id: string, action: () => Promise<void | boolean>): Pr
   }
 }
 
+/**
+ * The note handlers' queue (Remove note, Remove anyway, Remove all proven,
+ * Restore, Retire). Module level for the same reason as `offersBusy`; a press
+ * while one runs waits its turn, so two never touch a note or MEMORY.md at once.
+ */
+let notesQueue: Promise<unknown> = Promise.resolve()
+
+/** Runs note actions one after another, in the order pressed. */
+function oneNoteAtATime<T>(action: () => Promise<T>): Promise<T> {
+  const run = notesQueue.then(action, action)
+  notesQueue = run.catch(() => undefined)
+  return run
+}
+
 /** The id a saved offer's rule gets, so a retried Save finds the rule it made. */
 export function ruleIdFor(offerId: string): string {
   return `r-${offerId}`
@@ -892,9 +907,21 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     return true
   }
 
+  /** True when `removed/` holds this rule's note, so Restore must stay on show. */
+  const noteIsRemoved = async (rule: Rule): Promise<boolean> => {
+    const dep = deps.notes
+    if (dep === undefined || rule.source !== 'auto-memory' || !rule.sourceRef) return false
+    return (await readRemoved(dep.fs, dep.root, rule.sourceRef))?.path === rule.sourceRef
+  }
+
   const retireRule = async (id: string): Promise<void> => {
     const rule = await ruleWithQuery(id)
     if (rule === undefined) return
+    // Retiring would hide Restore for good: the note comes back first.
+    if (await noteIsRemoved(rule)) {
+      await toast('Its note was removed. Restore the note first, then retire the rule.')
+      return
+    }
     await deps.store.retireRule(queryOf(rule), id)
     await redraw()
   }
@@ -941,6 +968,10 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
   const retireClashRule = async (id: string): Promise<boolean> => {
     const found = await clashRule(id)
     if (found === undefined) return false
+    if (await noteIsRemoved(found.rule)) {
+      await toast('Its note was removed. Restore the note first, then retire the rule.')
+      return false
+    }
     await deps.store.retireRule(queryOf(found.rule), found.rule.id)
     await deps.store.removeOffer(id)
     await forget(id)
@@ -1125,7 +1156,13 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     if (found === undefined || found.status.state === 'removed') {
       await setNotice({ text: 'CMem could not find that note, so nothing was removed.' })
     } else if (found.status.clash === true || found.status.state === 'differs') {
-      await setNotice({ text: 'This note differs from its rule or is in a clash, so it was not removed.' })
+      // A note edited since the review shows its new text; else it differs from its rule or is in a clash.
+      const changed = found.status.clash === true ? null : await changedNoteText(found.rule.sourceRef ?? '', dep)
+      await setNotice(
+        changed !== null
+          ? { text: `${shownNotePath(found.rule.sourceRef ?? '')} changed since the review, so it was not removed. It now says:`, changed }
+          : { text: 'This note differs from its rule or is in a clash, so it was not removed.' },
+      )
     } else {
       const notice = await removeOne(dep, found.rule, found.status.state === 'proven', confirmed)
       if (notice !== null) await setNotice(notice)
@@ -1214,10 +1251,10 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
         await deps.store.updateRule(queryOf(rule), id, { hard })
         await redraw()
       }),
-    onRuleRetire: id => guarded($, () => retireRule(id)),
-    onRestore: id => guarded($, () => restoreAction(id)),
-    onRemoveAllProven: () => guarded($, removeAllProven),
-    onRemoveNote: (id, confirmed) => guarded($, () => removeNoteAction(id, confirmed === true)),
+    onRuleRetire: id => guarded($, () => oneNoteAtATime(() => retireRule(id))),
+    onRestore: id => guarded($, () => oneNoteAtATime(() => restoreAction(id))),
+    onRemoveAllProven: () => guarded($, () => oneNoteAtATime(removeAllProven)),
+    onRemoveNote: (id, confirmed) => guarded($, () => oneNoteAtATime(() => removeNoteAction(id, confirmed === true))),
     onRemoveNoteCancel: () => guarded($, closeNoteQuestion),
     onReview: () => guarded($, reviewFirstRun),
     onNotNow: () => guarded($, declineFirstRun),

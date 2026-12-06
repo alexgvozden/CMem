@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { parseEvents } from '../src/events'
+import { powershellArgv } from '../src/mod-fs'
 import { openArgv, renderStatsHtml, weeklyStats } from '../src/stats'
 import { register } from '../hooks/register'
 
@@ -103,7 +104,7 @@ test('an empty log still renders a page that says so', () => {
   const stats = weeklyStats([], NOW)
   expect(stats.weeks).toEqual([])
   expect(renderStatsHtml(stats)).toContain('No events yet.')
-  expect(openArgv('win32', 'r.html')[0]).toBe('cmd')
+  expect(openArgv('win32', "C:/a b/it's.html")).toEqual(powershellArgv(`Start-Process 'C:/a b/it''s.html'`))
   expect(openArgv('darwin', 'r.html')).toEqual(['open', 'r.html'])
   expect(openArgv('linux', 'r.html')).toEqual(['xdg-open', 'r.html'])
 })
@@ -160,5 +161,7 @@ test('/cmem-stats writes the report under reports/ and opens it', async () => {
   expect(path).toBeDefined()
   expect(files.get(path!)).toContain('No events yet.')
   expect(runs).toHaveLength(1)
-  expect(runs[0]!.at(-1)).toBe(path)
+  // The platform comes from the test host, so the argv is one of the three.
+  const opens = ['win32', 'darwin', 'linux'].map(platform => JSON.stringify(openArgv(platform, path!)))
+  expect(opens).toContain(JSON.stringify(runs[0]))
 })
