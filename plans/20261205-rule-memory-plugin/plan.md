@@ -1098,7 +1098,7 @@ From the user's trial after 8.20 (2026-12-06): "please format this better so I a
   - A headless or meta prompt is kept the same way; nothing else about the event changes.
   - Test: an injected prompt with a fake key gives an event whose `prompt` is at most 100 characters and holds no key.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.21-ui Details with a label column and a block per rule
 
