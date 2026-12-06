@@ -26,6 +26,9 @@ export type CMemEvent =
   | { type: 'rule_injected'; ruleIds: string[] }
   | { type: 'rule_denied'; ruleId: string }
   | { type: 'rule_repeated'; ruleId: string }
+  /** A Rules-tab change (step 8.7): never the rule's text. */
+  | { type: 'rule_edited'; ruleId: string; change: 'text' | 'hard' | 'soft' }
+  | { type: 'rule_retired'; ruleId: string }
   | { type: 'classify_timeout' }
   | { type: 'classify_error'; reason?: string; detail?: string }
   | { type: 'guard_error'; reason: string; ruleId?: string }

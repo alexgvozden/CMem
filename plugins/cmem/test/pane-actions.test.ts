@@ -517,7 +517,89 @@ test('rules: Edit updates the text, Make hard refuses a rule with no tool condit
 
   await handlers.onRuleRetire('r-1')
   expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.status).toBe('retired')
+  // Step 8.7: the edit and the retirement are logged; the refused Make hard is not.
+  expect(log.events).toEqual([
+    { type: 'rule_edited', ruleId: 'r-1', change: 'text' },
+    { type: 'rule_retired', ruleId: 'r-1' },
+  ])
+})
+
+// Step 8.7: Rules-tab changes are logged, by id and never with the text.
+
+test('8.7: Edit, Make hard, Make soft and Retire each log their event once', async () => {
+  const files = new Map<string, string>()
+  files.set(
+    norm(userRulesPath(ROOT)),
+    JSON.stringify([rule({ id: 'r-1', text: 'Do not run tests.', when: { tools: ['Bash'], match: 'test' } })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store, log: log.log })
+
+  await handlers.onRuleEdit('r-1', 'Never run tests.')
+  expect(log.events).toEqual([{ type: 'rule_edited', ruleId: 'r-1', change: 'text' }])
+  await handlers.onRuleSetHard('r-1', true)
+  expect(log.events.slice(1)).toEqual([{ type: 'rule_edited', ruleId: 'r-1', change: 'hard' }])
+  await handlers.onRuleSetHard('r-1', false)
+  expect(log.events.slice(2)).toEqual([{ type: 'rule_edited', ruleId: 'r-1', change: 'soft' }])
+  await handlers.onRuleRetire('r-1')
+  expect(log.events.slice(3)).toEqual([{ type: 'rule_retired', ruleId: 'r-1' }])
+  expect(log.events).toHaveLength(4)
+  expect(JSON.stringify(log.events)).not.toMatch(/tests/)
+})
+
+test('8.7: a failed save logs nothing', async () => {
+  const files = new Map<string, string>()
+  files.set(
+    norm(userRulesPath(ROOT)),
+    JSON.stringify([rule({ id: 'r-1', text: 'Do not run tests.', when: { tools: ['Bash'], match: 'test' } })]),
+  )
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  const log = collect()
+  const { engine } = fakeEngine()
+  const rejecting = paneHandlers(engine, {
+    store: {
+      ...store,
+      updateRule: async () => Promise.reject(new Error('locked')),
+      retireRule: async () => Promise.reject(new Error('locked')),
+    },
+    log: log.log,
+  })
+  expect(await rejecting.onRuleEdit('r-1', 'Use bun.')).toBe(false)
+  await rejecting.onRuleSetHard('r-1', true)
+  await rejecting.onRuleRetire('r-1')
+
+  // The store found no such rule: nothing changed, so nothing is logged.
+  const missing = paneHandlers(engine, {
+    store: { ...store, updateRule: async () => undefined, retireRule: async () => undefined },
+    log: log.log,
+  })
+  expect(await missing.onRuleEdit('r-1', 'Use bun.')).toBe(false)
+  await missing.onRuleSetHard('r-1', true)
+  await missing.onRuleRetire('r-1')
+
   expect(log.events).toHaveLength(0)
+})
+
+test('8.7: activity shows edited and retired lines with the rule text from the store', async () => {
+  const events: PaneEventLine[] = [
+    { ts: '2026-12-06T21:18:00', type: 'rule_edited', ruleId: 'r-1', change: 'text' },
+    { ts: '2026-12-06T21:19:00', type: 'rule_retired', ruleId: 'r-2' },
+    { ts: '2026-12-06T21:20:00', type: 'rule_edited', ruleId: 'r-gone', change: 'hard' },
+  ]
+  const model = await buildPaneModel({
+    store: lists([], [rule({ id: 'r-1', text: 'Use pnpm.' }), rule({ id: 'r-2', text: 'Use tabs.', status: 'retired' })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events,
+    now: NOW,
+  })
+
+  expect(model.activity.map(line => `${line.time} ${line.verb} ${line.text}`)).toEqual([
+    '21:19 retired Use tabs.',
+    '21:18 edited Use pnpm.',
+  ])
 })
 
 test('Make hard on a rule with a tool condition sets it hard', async () => {

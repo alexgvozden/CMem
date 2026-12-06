@@ -69,6 +69,12 @@ export type PaneEvent =
   | { type: 'offer_not_rule'; offerId: string }
   | { type: 'note_removed'; ruleId: string; path: string }
   | { type: 'note_restored'; ruleId: string; path: string }
+  /** A Rules-tab change (step 8.7): the rule id and what changed, never its text. */
+  | { type: 'rule_edited'; ruleId: string; change: RuleChange }
+  | { type: 'rule_retired'; ruleId: string }
+
+/** What a Rules-tab edit changed. */
+export type RuleChange = 'text' | 'hard' | 'soft'
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
 export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & { ts?: string }
@@ -526,6 +532,13 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       const text = rule?.text ?? offer?.draft.text
       if (text !== undefined) activity.push({ time, verb: 'saved', text })
+    } else if (event.type === 'rule_edited') {
+      // Step 8.7: the event holds the id only; the text comes from the store.
+      const rule = rulesById.get(event.ruleId)
+      if (rule !== undefined) activity.push({ time, verb: 'edited', text: rule.text })
+    } else if (event.type === 'rule_retired') {
+      const rule = rulesById.get(event.ruleId)
+      if (rule !== undefined) activity.push({ time, verb: 'retired', text: rule.text })
     } else if (event.type === 'classify_timeout') {
       // The view adds "Nothing was blocked." and keeps it when the line is cut.
       activity.push({ time, verb: 'missed', text: 'The classifier timed out.' })
@@ -930,8 +943,13 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     const rule = await ruleWithQuery(id)
     if (rule === undefined) return false
     const next = patch.text === undefined ? patch : { ...patch, text: patch.text.trim() }
-    await deps.store.updateRule(queryOf(rule), id, next)
-    await redraw()
+    const updated = await deps.store.updateRule(queryOf(rule), id, next)
+    if (updated === undefined) {
+      await redraw()
+      return false
+    }
+    // Step 8.7: the id and what changed, never the text.
+    await settle({ type: 'rule_edited', ruleId: id, change: 'text' })
     return true
   }
 
@@ -950,8 +968,12 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       await toast('Its note was removed. Restore the note first, then retire the rule.')
       return
     }
-    await deps.store.retireRule(queryOf(rule), id)
-    await redraw()
+    const retired = await deps.store.retireRule(queryOf(rule), id)
+    if (retired === undefined) {
+      await redraw()
+      return
+    }
+    await settle({ type: 'rule_retired', ruleId: id })
   }
 
   const noop = async (): Promise<void> => {}
@@ -1276,8 +1298,9 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
           await toast('This rule has no tool condition, so it cannot be made hard.')
           return
         }
-        await deps.store.updateRule(queryOf(rule), id, { hard })
-        await redraw()
+        const updated = await deps.store.updateRule(queryOf(rule), id, { hard })
+        if (updated === undefined) await redraw()
+        else await settle({ type: 'rule_edited', ruleId: id, change: hard ? 'hard' : 'soft' })
       }),
     onRuleRetire: id => guarded($, () => oneNoteAtATime(() => retireRule(id))),
     onRestore: id => guarded($, () => oneNoteAtATime(() => restoreAction(id))),

@@ -147,7 +147,7 @@ Rule:
 
 - An offer is `{id, kind: new|update|clash, draft: <rule fields>, updates: <rule id or null>, note: <auto-memory path or null>, excerpt: <first 200 characters of the prompt or note>, model, created}`. The excerpt stays in the local file only.
 - Classifier output, from the research schema widened with `when` and `instead`: `{is_memory, kind, scope, updates, text, when, instead}`, with a strict JSON schema.
-- An event is `{ts, type: offer_shown|offer_accepted|offer_dismissed|offer_not_rule|rule_injected|rule_denied|rule_repeated|classify_timeout|classify_error|note_clash|note_removed|note_restored|cmem_only_on|cmem_only_off|cmem_only_kept, ruleId?, offerId?, model?, ms?}`. It never holds the key or a prompt's text.
+- An event is `{ts, type: offer_shown|offer_accepted|offer_dismissed|offer_not_rule|rule_injected|rule_denied|rule_repeated|rule_edited|rule_retired|classify_timeout|classify_error|note_clash|note_removed|note_restored|cmem_only_on|cmem_only_off|cmem_only_kept, ruleId?, offerId?, model?, ms?}`. It never holds the key or a prompt's text.
 
 Capturing a rule:
 
@@ -822,7 +822,7 @@ The user answered Q14 B. The Rules tab's Edit, Make hard or soft, and Retire eac
   - The activity list shows "edited" and "retired" lines in the style it already uses for "saved".
   - Tests: each of the three buttons logs its event once, and a failed save logs nothing.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 

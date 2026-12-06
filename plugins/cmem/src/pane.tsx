@@ -147,7 +147,7 @@ export type PaneNoteAsk = { ruleId: string; text: string } | null
 /** Why a note was not removed or restored; `changed` is the note's text now. */
 export type PaneNoteNotice = { text: string; changed?: string } | null
 
-export type ActivityVerb = 'refused' | 'added' | 'offered' | 'saved' | 'missed'
+export type ActivityVerb = 'refused' | 'added' | 'offered' | 'saved' | 'edited' | 'retired' | 'missed'
 
 /** One Activity line: its time as shown (`21:22`), a verb and the text. */
 export type PaneActivity = { time: string; verb: ActivityVerb; text: string }
