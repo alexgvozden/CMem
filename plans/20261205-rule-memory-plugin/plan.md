@@ -744,6 +744,57 @@ The user asked for CMem to fully work and be tested for real, not in shadow mode
 - Size: M
 - Status: done 2026-12-06
 
+### 8.4 Review sorts notes about tools, one-off orders and notes already covered
+
+The user asked why notes about how their own plugin's goal runs should work came out as project rules. Auto-memory saves a note in the folder of the project where the chat happened, and the review (5.1) took that folder as the rule's scope. Its prompt could only choose "one repository" or "every project". It had no outcome for a note about a tool the user builds, for an order meant for one run, or for a note the user's CLAUDE.md already says or contradicts. Of the 61 pending offers about 18 were about the user's tooling, 7 were one-run orders, 3 were duplicates and 2 contradicted the global CLAUDE.md. The user chose the full fix and a re-run, and chose to drop the tool notes rather than list them.
+
+- Files: `plugins/cmem/src/or-request.ts`, `src/review.ts`, `src/instructions.ts` (new), `src/pane-actions.ts`, `src/pane.tsx`, `test/review.test.ts`, `test/instructions.test.ts` (new)
+- Acceptance:
+  - Review prompt `r4` has a new required field `about`, with one of these values:
+    - `rule`: a lasting rule for one repository or for every project. It is scoped as before.
+    - `tool`: how a plugin, skill, script or agent workflow the user builds should behave.
+    - `once`: an order for one run, step, phase or review.
+  - It also has a new required field `covered`, with one of these values:
+    - `no`;
+    - `covered`: the user's instructions already say this;
+    - `contradicts`: the instructions now say otherwise.
+  - A note whose `about` is not `rule`, or whose `covered` is not `no`, gets no offer. Its manifest entry is `skipped` with the reason `tool`, `once`, `covered` or `outdated`. The answer is cached as before. The cache key adds a hash of the instructions text, so a changed CLAUDE.md makes notes be asked again.
+  - The instructions are read by `src/instructions.ts` and passed to the review call under an "Instructions the user already has" heading:
+    - The files are `~/.claude/CLAUDE.md` and the note's project `CLAUDE.md`, when the project folder can be found.
+    - `@path` imports are followed: relative to the file, `~` expanded, at most 3 levels deep, each file read once, and a missing file skipped.
+    - The whole text is capped at 40,000 characters, and the project's file is kept first when the text is cut.
+    - Only files that exist are read. Nothing is written.
+  - The `offers` stage merges duplicates:
+    - Rule drafts whose text is the same after lowercasing and removing punctuation and extra spaces, or whose word sets overlap by 80% or more, become one offer.
+    - When they came from two or more projects, the offer is scoped to the user in every project.
+    - The offer keeps every source note in `sourceRefs`, so step 8.1's note states still find each note.
+  - Running `offers` again after `classify --reprocess` changes only offers from earlier review results that are still pending:
+    - it drops those that are no longer made;
+    - it keeps those still made, with the same id.
+    - Saved rules, dismissed offers, clash offers and offers captured from chat are not touched.
+  - The pane's review line counts the skipped notes by reason ("18 about your tools · 7 one-off · 4 already in CLAUDE.md · 2 out of date") on one line. The pane's layout is otherwise unchanged.
+  - Tests:
+    - `test/instructions.test.ts` uses a temp home and covers the imports, the depth limit, a loop, a missing file and the cap.
+    - `test/review.test.ts`, with a fake classifier, covers each skip reason, the cache key changing with the instructions, the merge across two projects and a re-run keeping saved and dismissed offers.
+  - Live, after landing, on the real store: `offers.json` is backed up to `backup/`, then `classify --reprocess` and `offers` run over the raw notes (cost cap $0.50). The counts by reason and the new pending offers are reported on an HTML page. The hashes of the auto-memory files are unchanged.
+- Size: M
+- Status: todo
+
+### 8.5 Live capture points tool rules at the tool, and warns on a clash with CLAUDE.md
+
+The user asked that a rule they state about their own plugin, skills or commands lead to a change in that tool, not to a new rule, and that CMem never quietly save a rule that goes against their instructions. This step builds on 8.4 and uses the same `about` and `covered` fields and the same `src/instructions.ts`.
+
+- Files: `plugins/cmem/src/or-request.ts`, `src/capture.ts`, `src/classify.ts`, `src/pane-actions.ts`, `src/pane.tsx`, `test/capture.test.ts`
+- Acceptance:
+  - The live classifier prompt (the next version after v3) asks for `about` and `covered`, as in 8.4. It is given the global and project instructions from `src/instructions.ts`. Those files are read once per session and again when one of them changes, so the 8 s timeout and fail-open still hold.
+  - `about: tool` makes no rule offer. The pane shows one notice: "This is about how your own tool works. Change the tool instead of saving a rule." with the remark's text, **Copy text** and **Dismiss**. It logs a `tool_note` event with no prompt text.
+  - `about: once` and `covered: covered` make no offer, and log `not_offered` with the reason.
+  - `covered: contradicts` still makes the offer, because a rule stated live may be a deliberate change. The offer shows one warning line, "This goes against your CLAUDE.md", and Save asks first: **Save anyway** or **Cancel**.
+  - Tests in `test/capture.test.ts` use a fake classifier and cover each of the four outcomes. One more test checks that, with no instructions files, capture behaves as before.
+  - Live, in a real headless session (temp home, `--plugin-dir`): a remark about how a skill should behave gives the tool notice; a remark that contradicts a line in the temp `CLAUDE.md` gives the warning.
+- Size: M
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -909,9 +960,13 @@ The whole suite passes (239 tests), validate passes and the key scan finds nothi
 2026-12-06: Phase 8 gate answered "Pause until trial ends". Phases 7 and 8 stay `shown`. After the week, the user keeps or restores the trial, then tries Save, Remove and Restore. To resume, paste the same goal again. The pane layout review page (items 1-15, Q14 shadow buttons) is still open for answers.
 2026-12-06: 8.3 done (8-fix3). The user asked for CMem to fully work and be tested for real, not in shadow mode. A test in real headless Claude sessions (temp home and store, the plugin loaded with `--plugin-dir`, the real classifier) found that a hard rule saved from a live offer refused every Bash call, because the classifier gave `tools: ["Bash"]` with a blank pattern. Fixed: a blank pattern is no pattern, a Bash draft gets a pattern from its words, Make hard needs a pattern or a non-core tool, classifier prompt v3 asks for a narrow pattern, and a draft with a pattern and words is never `always`. Rerun in real sessions: `rm -rf build` refused (`rule_denied`, folder kept) and `ls build` allowed; `git push --force` refused and `--force-with-lease` pushed; a soft commit rule injected and followed. 244 tests pass, validate passes. Left as is: a draft with no pattern and `always: true` stays always (turning it off could lose a real every-request rule; the cost is only context). The run stays paused for the trial.
 
+2026-12-06: added steps 8.4 and 8.5. About half of the 61 pending offers were not real rules: some were about the user's own tooling, some were one-run orders, some were duplicates, and two contradicted the global CLAUDE.md. 8.4 changes the review (prompt r4, a check against the instructions, duplicates merged) and reruns it over the raw notes. 8.5 changes live capture: a rule about a tool points at the tool, and a clash with CLAUDE.md gets a warning. Both are built on Claude at Opus medium, because they touch personal data. Until 8.4 is re-run, dismiss the two "every project" offers about review pages with `-NoOpen` and about phone-size screenshots. The run stays paused for the trial.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
+- 2026-12-06 · P8: notes about how the user's own plugin's goal runs should work were offered as rules of the project where they were written; they belong in that plugin, not in a project — done 2026-12-06: step 8.4 (review prompt r4 drops tool notes, one-run orders and notes the user's CLAUDE.md already covers or contradicts; duplicates across projects become one user-scope offer; re-run over the raw notes)
+- 2026-12-06 · P8: two every-project offers contradict the global CLAUDE.md; when the user states a rule for their own plugin or commands, recommend changing the plugin instead of adding a contradicting rule — done 2026-12-06: step 8.4 (review drops covered and contradicting notes), step 8.5 (live capture: tool notice and a CLAUDE.md clash warning)
 - 2026-12-05 · PLAN: "ok going to sleep, please continue until you finish complete project, make sure no secrets are pushed to remote, copy secret for openrouter from ag for testing purposes" — done 2026-12-05: (1) gates of Phases 1 to 6 do not wait overnight: each is built and checked, marked `shown`, takes its default (Q9: the report's top-ranked model under the cost and privacy rules, fallback the next from another vendor) and goes on; every gate's items go on one morning review page, and any change the user asks for then becomes a `fix <n>` step; (2) the Phase 7 gate stays the user's: CMem-only mode is never switched on for them, so the run stops there and asks; Phase 8 follows the answer; (3) a local pre-push hook scans every push for key shapes, and no key file is ever staged; (4) ag's stored OpenRouter key file is copied, unread and unprinted, into CMem's own key store (`~/.claude/cmem/secrets/openrouter.key`) for the tests and the paid runs, within each step's cost cap
 - 2026-12-06 · 8.2b-ui pane review page: items 6, 7, 8 and 10 ok — done 2026-12-06: nothing to change
 - 2026-12-06 · 8.2b-ui item 12: "what is make hard?" — no change 2026-12-06: answered in chat. **Make hard** saves the offer as a hard rule (Phase 3): before a matching tool call CMem refuses the call, tells Claude what to do instead and tells the user; a plain rule is only added to the prompt as a reminder. The button keeps its label.
