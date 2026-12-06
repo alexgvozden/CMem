@@ -704,6 +704,33 @@ This was step 6.4. It comes after the Phase 7 gate, because "proven" rests on st
 - Size: M
 - Status: done 2026-12-06
 
+### 8.2 Fixes from the user's first live test
+
+The user's first live test on 2026-12-06 found three problems. Save showed "CMem could not do that". This is the Windows rename bug that 8-fix fixes, and the failed writes left `*.tmp-*` files in the store. A prompt saying "remember to …" made no offer: the event log has `classify_timeout`, and step 6.2 measured the primary model's worst call at 3046 ms. The user also asked for spacing between the pane's sections and a UX and UI review to make the pane much better.
+
+- Size: M
+- Status: todo
+
+#### 8.2a Classifier timeout off the prompt's path
+
+- Files: `plugins/cmem/src/classify.ts`, `plugins/cmem/test/classify.test.ts`
+- Acceptance:
+  - Live capture runs after the prompt has entered (`register.tsx`, `void runCapture`), so a longer wait never holds the user up. `CLASSIFY_TIMEOUT_MS` becomes 8000. A timeout still makes no offer and logs one `classify_timeout`.
+  - `test/classify.test.ts` passes with the new value.
+- Status: todo
+
+#### 8.2b-ui Pane UX and UI pass
+
+- Files: `plugins/cmem/src/pane.tsx`, its tests and the pane screenshots (as step 4.3 made them); `pane-actions.ts` only where the layout needs data it does not yet have.
+- Design: Screens (UX and UI)
+- Acceptance:
+  - There is a blank line between the pane's sections: the header, the tabs, the current item, its actions and the list.
+  - At 100 columns or more nothing important is cut off: the header line fits, and long rule texts in the list wrap or are shortened with the full text on the current item.
+  - With many offers (99 after the note review), the list is compact and easy to scan. There is no repeated "Offer N of 99:" prefix, and where the offer records where it came from, the user can tell live offers from ones made from notes.
+  - It keeps every existing action and the keyboard and click paths of step 4.2. It adds no new feature beyond the layout.
+  - The 4.3 states are redrawn at 60 and 110 columns and shown to the user on a review page.
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
