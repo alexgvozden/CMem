@@ -17,7 +17,7 @@ import type { MatchError, ToolCall } from '../src/match'
 import { currentPlatform, modFileSystem, platformFrom } from '../src/mod-fs'
 import { removeArgv } from '../src/note-remove'
 import type { RemoveFs } from '../src/note-remove'
-import { renderPaneView } from '../src/pane'
+import { readMissedPrompt, renderPaneView, setMissedPrompt } from '../src/pane'
 import {
   PANE_ID,
   PANE_TITLE,
@@ -498,8 +498,39 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
           .then(() => $.ui.status(text))
           .catch(() => {})
       },
+      // The missed prompt is held in memory for Try again, never written.
+      onMissed: async text => {
+        await setMissedPrompt($, text)
+        redrawPane($)
+      },
+      onChecked: () => setMissedPrompt($, null),
     },
   )
+}
+
+/**
+ * Runs capture off the prompt's path: the pane shows `listening…` while it
+ * runs, and a failure logs one error event and never throws.
+ */
+function startCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): void {
+  // The pane reads `capturesRunning` to show `listening…` while a call is out.
+  capturesRunning += 1
+  redrawPane($)
+  void runCapture($, prompt)
+    .catch(error => {
+      const root = cmemRoot()
+      if (!root) return
+      const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
+      try {
+        appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
+      } catch {
+        // Never throw into the prompt's path.
+      }
+    })
+    .finally(() => {
+      capturesRunning -= 1
+      redrawPane($)
+    })
 }
 
 /** The store query for a rule: the user file, or its project's file. */
@@ -577,8 +608,15 @@ export const register: Register = on => {
       // Migrated or differs: notes are only read; a differs gets one clash offer.
       notes: noteCheck,
       cmemOnlyFile: { fs, root: onlyRoot },
+      pluginRoot: $.plugin.root,
     })
     const handlers = paneHandlers($, {
+      // Try again: the prompt the classifier missed, held in memory only.
+      tryAgain: async () => {
+        const text = await readMissedPrompt($)
+        if (text === null || text === '' || capturesRunning > 0) return
+        startCapture($, { text })
+      },
       // Remove note, Remove all proven and Restore: only these presses delete or write a note.
       notes: {
         check: noteCheck,
@@ -761,24 +799,7 @@ export const register: Register = on => {
       if (!hearsSession(sessionInteractive, hear)) return result
     }
 
-    // The pane reads `capturesRunning` to show `listening…` while a call is out.
-    capturesRunning += 1
-    redrawPane($)
-    void runCapture($, { text: e.text, isMeta: e.isMeta })
-      .catch(error => {
-        const root = cmemRoot()
-        if (!root) return
-        const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
-        try {
-          appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
-        } catch {
-          // Never throw into the prompt's path.
-        }
-      })
-      .finally(() => {
-        capturesRunning -= 1
-        redrawPane($)
-      })
+    startCapture($, { text: e.text, isMeta: e.isMeta })
 
     return result
   })

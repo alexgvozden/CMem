@@ -266,7 +266,7 @@ test('classify sends the review prompt with the picked models and the privacy se
   const body = calls[0]!.body
   expect(body.model).toBe(MODELS_CONFIG.picked.primary)
   expect(body.models).toEqual([MODELS_CONFIG.picked.primary, MODELS_CONFIG.picked.fallback])
-  expect(body.provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true })
+  expect(body.provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true, sort: 'latency' })
   const system = (body.messages as { content: string }[])[0]!.content
   expect(system).toContain('auto-memory note')
 })

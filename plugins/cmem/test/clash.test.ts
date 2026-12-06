@@ -125,7 +125,7 @@ function stored(files: Map<string, string>, path: string): Rule[] {
   return JSON.parse(files.get(norm(path)) ?? '[]') as Rule[]
 }
 
-test('an update saved with Replace retires the old rule; Keep both leaves both active', async ($, on) => {
+test('an update saved with Use new retires the old rule; Keep both leaves both active', async ($, on) => {
   const files = new Map<string, string>()
   const root = storeRoot('/home/user')
   const rulesPath = userRulesPath(root)
@@ -144,7 +144,7 @@ test('an update saved with Replace retires the old rule; Keep both leaves both a
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  // Replace: the old rule is retired and the new one names it.
+  // Use new: the old rule is retired and the new one names it.
   await ui.press({ key: 'replace-o-rep' })
   const afterReplace = stored(files, rulesPath)
   expect(afterReplace.find(item => item.id === 'r-old-1')?.status).toBe('retired')
@@ -162,7 +162,7 @@ test('an update saved with Replace retires the old rule; Keep both leaves both a
   await ui.unmount()
 })
 
-test('Make hard shows the dry match and saves nothing until Save as hard', async ($, on) => {
+test('Block if broken shows the dry match and saves nothing until Save as blocking', async ($, on) => {
   const files = new Map<string, string>()
   const root = storeRoot('/home/user')
   const rulesPath = userRulesPath(root)
@@ -188,12 +188,12 @@ test('Make hard shows the dry match and saves nothing until Save as hard', async
   // The first press only previews: nothing is saved and the offer stays.
   expect(files.has(norm(rulesPath))).toBe(false)
   expect(JSON.parse(files.get(norm(offersPath)) ?? '[]')).toHaveLength(1)
-  expect((await ui.find({ type: 'Text', text: /would refuse 1 of the last 3 tool calls/ }))?.text).toContain(
-    'would refuse 1 of the last 3 tool calls',
+  expect((await ui.find({ type: 'Text', text: /would have blocked 1 of the last 3 tool calls/ }))?.text).toBe(
+    'If saved as blocking, this rule would have blocked 1 of the last 3 tool calls.',
   )
   expect((await ui.find({ type: 'Text', text: /Bash: pnpm test/ }))?.text).toContain('Bash: pnpm test')
 
-  // Save as hard writes the rule as hard, with the draft's `when`.
+  // Save as blocking writes the rule as hard, with the draft's `when`.
   await ui.press({ key: 'hard-save-o-hard' })
   const rules = stored(files, rulesPath)
   expect(rules).toHaveLength(1)
@@ -203,7 +203,7 @@ test('Make hard shows the dry match and saves nothing until Save as hard', async
   await ui.unmount()
 })
 
-test('Make hard is not offered for a draft with no tool or pattern', async ($, on) => {
+test('Block if broken is not offered for a draft with no tool or pattern', async ($, on) => {
   const files = new Map<string, string>()
   const root = storeRoot('/home/user')
   sandbox(on, files)
@@ -230,7 +230,7 @@ test('Make hard is not offered for a draft with no tool or pattern', async ($, o
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // The pane draws one offer at a time: the first two have no Make hard, the last does.
+  // The pane draws one offer at a time: the first two have no Block if broken, the last does.
   expect(await ui.find({ key: 'hard-o-words' })).toBeUndefined()
   await ui.press({ key: 'offer-next' })
   expect(await ui.find({ key: 'hard-o-blank' })).toBeUndefined()
@@ -265,8 +265,8 @@ test('the dry match reads at most the last 20 tool calls', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'hard-o-cap' })
 
-  expect((await ui.find({ type: 'Text', text: /would refuse 0 of the last 20 tool calls/ }))?.text).toContain(
-    'would refuse 0 of the last 20 tool calls',
+  expect((await ui.find({ type: 'Text', text: /would have blocked 0 of the last 20 tool calls/ }))?.text).toContain(
+    'would have blocked 0 of the last 20 tool calls',
   )
   expect(await ui.find({ type: 'Text', text: /Bash: pnpm test/ })).toBeUndefined()
   await ui.unmount()
@@ -297,7 +297,7 @@ test('a project-scope hard rule fires only in its own project', async ($, on) =>
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'hard-o-proj' })
 
-  // No calls yet: the pane says so and still offers Save as hard.
+  // No calls yet: the pane says so and still offers Save as blocking.
   expect((await ui.find({ type: 'Text', text: /No tool calls yet in this session\./ }))?.text).toBe(
     'No tool calls yet in this session.',
   )

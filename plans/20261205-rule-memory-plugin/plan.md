@@ -874,6 +874,46 @@ The user's answer to Q18: no Restore button or anything like it; `/cmem-only off
 - Size: S
 - Status: done 2026-12-06
 
+### 8.11 Clearer pane words, clash choices and Activity details
+
+From the user's v0.2.0 review: "Make hard" was unclear, the update and clash choices did not say what each keeps, and an Activity row showed no details.
+
+- Files: `plugins/cmem/src/pane.tsx`, `src/pane-actions.ts`, `src/note-check.ts`, `src/store.ts`, `types/index.d.ts`, and their tests
+- Acceptance:
+  - The words are **Block if broken**, **Save as blocking** and **Stop blocking**, and the tag is `● blocks`. On an update offer the choices are **Use new**, **Keep both** and **Keep old**, with a hint line.
+  - A note clash has four choices: **Both apply**, **Use the note**, **Merge** and **Keep the rule**, with a hint line. Merge edits one rule under a label that says what it replaces.
+  - An Activity row can be selected, and shows a **Details** block under it.
+  - The suite passes locally.
+- Size: M
+- Status: done 2026-12-06
+
+### 8.12 Classifier waits less, and its errors say what to do
+
+A rule the user typed got "classifier error … timed out". A probe found random upstream stalls of 8 s on calls that otherwise take 2.5 s. The key and the request size were not the cause.
+
+- Files: `plugins/cmem/src/classify.ts`, `src/or-request.ts`, `src/capture.ts`, `src/events.ts`, `src/pane.tsx`, `src/pane-actions.ts`, `hooks/register.tsx`, `types/index.d.ts`, their tests, README, CHANGELOG
+- Acceptance:
+  - The request is hedged: the fallback model is also asked after 4 s, the first good answer wins, and the cap is 15 s. Providers are sorted by latency within the privacy settings.
+  - The header error can be clicked. It opens Activity on the error, which shows what happened, the cause and what to do, plus **Try again**. The missed prompt is held in memory only.
+  - The status line shows "CMem: checking for a rule…". A toast says when a rule was heard, or when a prompt could not be checked.
+  - The suite passes locally (301), and validate passes.
+- Size: M
+- Status: done 2026-12-06
+
+### 8.13 A rule Claude already wrote into CLAUDE.md or memory is not offered again
+
+The user's answer (2026-12-06): keep both. Short behaviour rules live in CMem, long policies stay in CLAUDE.md, and everything still works when CMem is off. When Claude, in the same turn, writes the rule the user just stated into CLAUDE.md or a memory note, CMem should not offer a duplicate.
+
+- Files: `plugins/cmem/src/capture.ts`, a turn-end hook in `hooks/register.tsx`, `src/pane.tsx`, `test/capture.test.ts`
+- Acceptance:
+  - At the end of the turn, if a pending live offer's prompt came in that turn, and Claude edited or wrote a `CLAUDE.md` file or a file under the project's memory folder in that turn, CMem checks whether the new text covers the offer. The check is a word-overlap test first, then one classifier call only when the overlap is unclear.
+  - A covered offer shows as "Covered by CLAUDE.md" (or "Covered by a memory note"). It offers **Save in CMem too** and **Dismiss**, and is not counted as a false offer.
+  - With no such edit, offers behave as before. CMem changes no CLAUDE.md or memory file.
+  - Tests use a fake classifier: an edit that covers the rule; an edit about something else; no edit.
+  - The suite passes locally, and a CHANGELOG line is added under Unreleased.
+- Size: M
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.

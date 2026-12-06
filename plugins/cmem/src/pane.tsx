@@ -58,8 +58,11 @@ export type PaneStatus = {
   review: ReviewProgress | null
   /** Notes the review gave no offer, by reason (step 8.4); absent when none. */
   reviewSkipped?: ReviewSkipped
-  /** The last classifier error in words, and its time as shown (`21:05`). */
-  lastError: { text: string; time: string } | null
+  /**
+   * The last classifier error in words, its time as shown (`21:05`), and the
+   * key of its Activity row, which a press on the error opens.
+   */
+  lastError: { text: string; time: string; key?: string } | null
   /** The command that sets the key, shown when it is not set. */
   keyCommand?: string
   /** CMem-only while it is on; `null` when auto memory is on; absent, no part is drawn. */
@@ -149,8 +152,19 @@ export type PaneNoteNotice = { text: string; changed?: string } | null
 
 export type ActivityVerb = 'refused' | 'added' | 'offered' | 'saved' | 'edited' | 'retired' | 'missed'
 
-/** One Activity line: its time as shown (`21:22`), a verb and the text. */
-export type PaneActivity = { time: string; verb: ActivityVerb; text: string }
+/**
+ * One Activity line: a key that stays the same across redraws, its time as
+ * shown (`21:22`), a verb, the text, and the lines shown when it is selected.
+ */
+export type PaneActivity = {
+  key: string
+  time: string
+  verb: ActivityVerb
+  text: string
+  details: string[]
+  /** A classifier error's cause and what to do, wrapped rather than cut. */
+  help?: string[]
+}
 
 /** The first-run offer to review the auto-memory notes. */
 export type FirstRunOffer = { notes: number; projects: number }
@@ -197,10 +211,14 @@ export type PaneHandlers = {
   onKeepBoth: (offerId: string) => Act
   /** Update: Keep old. */
   onKeepOld: (offerId: string) => Act
-  /** Note clash: Edit the rule, with the rule's new text. */
-  onEditRule: (offerId: string, text: string) => EditAct
-  /** Note clash: Retire the rule. */
-  onRetireRule: (offerId: string) => Act
+  /** Note clash: Both apply, which adds the note's rule beside the old one. */
+  onBothApply: (offerId: string) => Act
+  /** Note clash: Use the note, which replaces the rule with the note's. */
+  onUseNote: (offerId: string) => Act
+  /** Note clash: Merge, with the merged rule's text, which replaces the rule. */
+  onMerge: (offerId: string, text: string) => EditAct
+  /** Note clash: Keep the rule, which links the note to it. */
+  onKeepRule: (offerId: string) => Act
   /** Rules: Edit, with the new text. */
   onRuleEdit: (ruleId: string, text: string) => EditAct
   /** Rules: Make hard or Make soft. */
@@ -231,6 +249,8 @@ export type PaneHandlers = {
   onToolNoticeCopy: (surface?: RenderSurface) => Act
   /** Tool notice: Dismiss. */
   onToolNoticeDismiss: () => Act
+  /** Classifier error: Try again, which reruns capture on the prompt it missed. */
+  onTryAgain: () => Act
 }
 
 export type PaneTab = 'offers' | 'rules' | 'activity'
@@ -244,10 +264,23 @@ type SaveAsk = { id: string; how: 'save' | 'hard' | 'edit'; text?: string }
 const tabAtom = atom({ plugin: 'cmem', key: 'paneTab' } as const, null as PaneTab | null)
 const offerIndexAtom = atom({ plugin: 'cmem', key: 'offerIndex' } as const, 0)
 const selectedRuleAtom = atom({ plugin: 'cmem', key: 'selectedRule' } as const, null as string | null)
+const selectedActivityAtom = atom({ plugin: 'cmem', key: 'selectedActivity' } as const, null as string | null)
 const filterAtom = atom({ plugin: 'cmem', key: 'ruleFilter' } as const, '')
 const dismissAtom = atom({ plugin: 'cmem', key: 'dismissAsk' } as const, null as string | null)
 const editAtom = atom({ plugin: 'cmem', key: 'paneEdit' } as const, null as PaneEdit | null)
 const saveAskAtom = atom({ plugin: 'cmem', key: 'saveAsk' } as const, null as SaveAsk | null)
+/** The last prompt the classifier missed, for Try again; in memory only, never written to disk or the log. */
+export const missedPromptAtom = atom({ plugin: 'cmem', key: 'missedPrompt' } as const, null as string | null)
+
+/** Holds the prompt the classifier missed, or clears it with `null`. */
+export async function setMissedPrompt($: EngineInterface, text: string | null): Promise<void> {
+  await update($, missedPromptAtom, () => text)
+}
+
+/** The prompt the classifier last missed, or `null`. */
+export async function readMissedPrompt($: EngineInterface): Promise<string | null> {
+  return (await read($, missedPromptAtom)) ?? null
+}
 
 /** Where the view keeps its own state: reads and writes by atom. */
 export type PaneViewStore = {
@@ -264,20 +297,24 @@ function atomStore($: EngineInterface): PaneViewStore {
     if (item === tabAtom) return read($, tabAtom)
     if (item === offerIndexAtom) return read($, offerIndexAtom)
     if (item === selectedRuleAtom) return read($, selectedRuleAtom)
+    if (item === selectedActivityAtom) return read($, selectedActivityAtom)
     if (item === filterAtom) return read($, filterAtom)
     if (item === dismissAtom) return read($, dismissAtom)
     if (item === editAtom) return read($, editAtom)
     if (item === saveAskAtom) return read($, saveAskAtom)
+    if (item === missedPromptAtom) return read($, missedPromptAtom)
     return undefined
   }
   const updateAny = async (item: Atom<unknown>, fn: Fn): Promise<void> => {
     if (item === tabAtom) await update($, tabAtom, fn as (v: PaneTab | null) => PaneTab | null)
     else if (item === offerIndexAtom) await update($, offerIndexAtom, fn as (v: number) => number)
     else if (item === selectedRuleAtom) await update($, selectedRuleAtom, fn as (v: string | null) => string | null)
+    else if (item === selectedActivityAtom) await update($, selectedActivityAtom, fn as (v: string | null) => string | null)
     else if (item === filterAtom) await update($, filterAtom, fn as (v: string) => string)
     else if (item === dismissAtom) await update($, dismissAtom, fn as (v: string | null) => string | null)
     else if (item === editAtom) await update($, editAtom, fn as (v: PaneEdit | null) => PaneEdit | null)
     else if (item === saveAskAtom) await update($, saveAskAtom, fn as (v: SaveAsk | null) => SaveAsk | null)
+    else if (item === missedPromptAtom) await update($, missedPromptAtom, fn as (v: string | null) => string | null)
   }
   return {
     read: async <T,>(item: Atom<T>) => ((await readAny(item as Atom<unknown>)) ?? item.initial) as T,
@@ -305,15 +342,15 @@ function shown(text: string): string {
 }
 
 /** The status line's parts; the one that needs attention is in the accent. */
-function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean }> {
-  const parts: Array<{ text: string; alert?: boolean }> = [{ text: 'CMem' }]
+function statusParts(status: PaneStatus): StatusPart[] {
+  const parts: StatusPart[] = [{ text: 'CMem' }]
   if (!status.keySet) {
     parts.push({ text: 'key not set', alert: true }, { text: 'capture off' })
   } else {
     parts.push({ text: 'key set' })
     if (status.shadow) parts.push({ text: 'shadow mode', alert: true })
     else if (status.classifier === 'listening') parts.push({ text: 'listening…' })
-    else if (status.classifier === 'error') parts.push({ text: 'classifier error', alert: true })
+    else if (status.classifier === 'error') parts.push({ text: 'classifier error', alert: true, opens: true })
     else parts.push({ text: `classifier ${status.classifier}` })
   }
   if (status.review) parts.push({ text: `review ${status.review.done} of ${status.review.total}` })
@@ -337,7 +374,8 @@ function statusParts(status: PaneStatus): Array<{ text: string; alert?: boolean 
   return parts
 }
 
-type StatusPart = { text: string; alert?: boolean }
+/** A status part; `opens` is the classifier error, which a press opens in Activity. */
+type StatusPart = { text: string; alert?: boolean; opens?: boolean }
 
 /**
  * The status line packed into lines of at most `cols`, breaking only between
@@ -386,8 +424,8 @@ function cmemOnlyLines(model: PaneModel): NoticeLine[] {
   return lines
 }
 
-/** The line a notice block shows: the first plain, the rest dim. */
-type NoticeLine = { text: string; dim?: boolean }
+/** The line a notice block shows: the first plain, the rest dim; `opens` opens the error in Activity. */
+type NoticeLine = { text: string; dim?: boolean; opens?: boolean }
 
 function noticeLines(status: PaneStatus): NoticeLine[] {
   if (!status.keySet) {
@@ -406,6 +444,7 @@ function noticeLines(status: PaneStatus): NoticeLine[] {
         text: error
           ? `The classifier could not be reached at ${error.time}${words ? `: ${words}` : ''}.`
           : 'The classifier could not be reached.',
+        opens: true,
       },
       { text: 'Nothing was blocked. Your saved rules still apply.', dim: true },
       { text: 'CMem tries again with your next prompt.', dim: true },
@@ -421,7 +460,7 @@ function scopeWords(scope: RuleScope, project?: string): string {
 
 /** A rule's row in `width` columns: the text is cut, never its mark, count or note tag. */
 function ruleLine(rule: PaneRule, width: number): string {
-  const mark = rule.hard ? '● hard' : '○'
+  const mark = rule.hard ? '● blocks' : '○'
   let suffix: string
   if (rule.note?.state === 'removed') {
     suffix = `   note removed${rule.note.removed ? ` ${rule.note.removed}` : ''} · `
@@ -492,10 +531,12 @@ export async function renderPaneView(
   const picked = await view.read(tabAtom)
   const offerIndex = (await view.read(offerIndexAtom)) ?? 0
   const selectedId = await view.read(selectedRuleAtom)
+  const selectedActivity = await view.read(selectedActivityAtom)
   const filter = (await view.read(filterAtom)) ?? ''
   const dismissAsk = await view.read(dismissAtom)
   const edit = await view.read(editAtom)
   const askRead: unknown = await view.read(saveAskAtom)
+  const missedPrompt = await view.read(missedPromptAtom)
   // A question left open by an older build was stored as the bare offer id.
   const saveAsk: SaveAsk | null =
     typeof askRead === 'string' ? { id: askRead, how: 'save' } : ((askRead as SaveAsk | null) ?? null)
@@ -509,6 +550,12 @@ export async function renderPaneView(
   const toggleEdit = (to: PaneEdit) =>
     view.update(editAtom, open => (open && open.kind === to.kind && open.id === to.id ? null : to))
   const noop = () => undefined
+  // A press on the classifier error opens Activity with that error's row selected.
+  const openError = async () => {
+    await setTab('activity')
+    const key = status.lastError?.key
+    if (key !== undefined) await view.update(selectedActivityAtom, () => key)
+  }
 
   let used = 0
   const body: unknown[] = []
@@ -522,11 +569,22 @@ export async function renderPaneView(
   // The status line, wrapped between its parts when the pane is narrow.
   const statusLine = statusLines(statusParts(status), cols).map((line, row) => (
     <Box key={`status-${row}`} flexDirection="row">
-      {line.map((part, index) => (
-        <Text key={`status-${row}-${index}`} dimColor={!part.alert} color={part.alert ? ACCENT : undefined}>
-          {index === 0 ? part.text : ` · ${part.text}`}
-        </Text>
-      ))}
+      {line.map((part, index) =>
+        part.opens === true ? (
+          <Box key={`status-${row}-${index}`} flexDirection="row">
+            {index > 0 && <Text dimColor> · </Text>}
+            <Button key="status-error" plain label={part.text} onPress={openError}>
+              <Text color={ACCENT} underline>
+                {part.text}
+              </Text>
+            </Button>
+          </Box>
+        ) : (
+          <Text key={`status-${row}-${index}`} dimColor={!part.alert} color={part.alert ? ACCENT : undefined}>
+            {index === 0 ? part.text : ` · ${part.text}`}
+          </Text>
+        ),
+      )}
     </Box>
   ))
   used += statusLine.length
@@ -559,9 +617,15 @@ export async function renderPaneView(
   const notice = [...noticeLines(status), ...cmemOnlyLines(model)]
   notice.forEach((line, index) => {
     body.push(
-      <Text key={`notice-${index}`} dimColor={line.dim === true}>
-        {line.text}
-      </Text>,
+      line.opens === true ? (
+        <Button key="notice-error" plain label={line.text} onPress={openError}>
+          <Text key={`notice-${index}`}>{line.text}</Text>
+        </Button>
+      ) : (
+        <Text key={`notice-${index}`} dimColor={line.dim === true}>
+          {line.text}
+        </Text>
+      ),
     )
     used += rowsOf(line.text)
   })
@@ -821,7 +885,7 @@ export async function renderPaneView(
       const head =
         preview.total === 0
           ? 'No tool calls yet in this session.'
-          : `This rule would refuse ${preview.count} of the last ${plural(preview.total, 'tool call')}.`
+          : `If saved as blocking, this rule would have blocked ${preview.count} of the last ${plural(preview.total, 'tool call')}.`
       body.push(
         <Text key={`hard-head-${id}`} dimColor>
           {head}
@@ -850,7 +914,7 @@ export async function renderPaneView(
                 : () => handlers.onSaveAsHard(id)
             }
           >
-            Save as hard
+            Save as blocking
           </Button>
         </Box>,
       )
@@ -933,7 +997,7 @@ export async function renderPaneView(
         </Button>
         {offer.canBeHard && !preview && (
           <Button key={`hard-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onMakeHard(id)}>
-            Make hard
+            Block if broken
           </Button>
         )}
         <Button key={`dismiss-${id}`} onPress={() => view.update(dismissAtom, () => id)}>
@@ -958,37 +1022,54 @@ export async function renderPaneView(
           : 'Clash: a new rule and a rule you have disagree'
     cardHeading(heading, offers.indexOf(offer))
 
+    // Each side is a block of its own: a bold label with its source, then its text indented
+    // below, and a blank row between the two sides, so it is clear which text is which.
     const pair = (key: string, label: string, text: string, source: string, bright: boolean) => {
-      const line = `${label}: ${cut(shown(text), cols * 2 - label.length - 2)}`
+      const line = cut(shown(text), (cols - 2) * 2)
       body.push(
-        <Text key={`${key}-text`} bold={bright}>
-          {line}
-        </Text>,
-        <Text key={`${key}-source`} dimColor wrap="truncate-end">
-          {cut(shown(source), cols)}
-        </Text>,
+        <Box key={`${key}-label`} flexDirection="row">
+          <Text bold>{label}</Text>
+          <Text dimColor wrap="truncate-end">
+            {` · ${cut(shown(source), Math.max(1, cols - label.length - 3))}`}
+          </Text>
+        </Box>,
+        <Box key={`${key}-text`} paddingLeft={2}>
+          <Text bold={bright}>{line}</Text>
+        </Box>,
       )
-      used += rowsOf(line) + 1
+      used += 1 + Math.max(1, Math.ceil(line.length / Math.max(1, cols - 2)))
     }
 
     const old = offer.old ?? { text: '', source: '' }
     if (noteClash) {
-      pair(`note-${id}`, 'Note', offer.note!.text, offer.note!.path, false)
+      pair(`note-${id}`, 'Memory note', offer.note!.text, offer.note!.path, false)
+      body.push(gap(`gap-pair-${id}`))
       pair(`rule-${id}`, 'Rule', old.text, old.source, false)
     } else {
       pair(`old-${id}`, 'Old', old.text, old.source, false)
+      body.push(gap(`gap-pair-${id}`))
       const heard = offer.heard ?? (offer.fromNote !== undefined ? `from memory note ${offer.fromNote}` : 'heard just now')
       pair(`new-${id}`, 'New', offer.text, heard, true)
     }
 
-    if (noteClash && !shadow && edit?.kind === 'clash' && edit.id === id) {
+    // Two notes with no rule: only Keep both, since there is no rule to merge, keep or replace.
+    const ruleButtons = noteClash && offer.noRule !== true
+    const merging = ruleButtons && !shadow && edit?.kind === 'clash' && edit.id === id
+    if (merging) {
+      body.push(
+        gap(`gap-edit-${id}`),
+        <Text key={`merge-label-${id}`} bold>
+          Merged rule (replaces the rule; the memory note stays as it is):
+        </Text>,
+      )
+      used += 1
       body.push(
         <Input
-          key={`edit-rule-field-${id}`}
+          key={`merge-field-${id}`}
           value={maskKeys(old.text)}
           submitLabel="Save"
           onSubmit={async (value: string) => {
-            if ((await handlers.onEditRule(id, value)) !== false) await closeEdit()
+            if ((await handlers.onMerge(id, value)) !== false) await closeEdit()
           }}
         />,
       )
@@ -997,42 +1078,63 @@ export async function renderPaneView(
 
     body.push(gap(`gap-actions-${id}`))
 
-    // In shadow mode the note clash's buttons are all drawn dim.
-    if (noteClash) {
-      // Two notes with no rule: only Keep both, since there is no rule to edit or retire.
-      const ruleButtons = offer.noRule !== true
+    /** One dim line under the buttons that says what each one does. */
+    const hint = (key: string, text: string) => {
       body.push(
-        <Box key={`clash-actions-${id}`} flexDirection="row">
-          {ruleButtons ? (
-            <Button
-              key={`edit-rule-${id}`}
-              variant={shadow ? undefined : 'primary'}
-              dimColor={shadow}
-              onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}
-            >
-              Edit the rule
-            </Button>
-          ) : null}
+        <Text key={key} dimColor>
+          {text}
+        </Text>,
+      )
+      used += rowsOf(text)
+    }
+
+    // In shadow mode the clash's buttons are all drawn dim and do nothing.
+    if (ruleButtons) {
+      body.push(
+        <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
+          <Button
+            key={`both-${id}`}
+            variant={shadow ? undefined : 'primary'}
+            dimColor={shadow}
+            onPress={shadow ? noop : () => handlers.onBothApply(id)}
+          >
+            Both apply
+          </Button>
+          <Button key={`use-note-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onUseNote(id)}>
+            Use the note
+          </Button>
+          <Button key={`merge-${id}`} dimColor={shadow} onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}>
+            {merging ? 'Cancel merge' : 'Merge'}
+          </Button>
+          <Button key={`keep-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepRule(id)}>
+            Keep the rule
+          </Button>
+        </Box>,
+      )
+      used += 1
+      hint(
+        `clash-hint-${id}`,
+        'Both apply keeps both · Use the note replaces the rule · Merge edits one rule from both · Keep the rule links the note to it',
+      )
+    } else if (noteClash) {
+      body.push(
+        <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
           <Button key={`keep-both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepBoth(id)}>
             Keep both
           </Button>
-          {ruleButtons ? (
-            <Button key={`retire-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onRetireRule(id)}>
-              Retire the rule
-            </Button>
-          ) : null}
         </Box>,
       )
+      used += 1
     } else {
       body.push(
-        <Box key={`update-actions-${id}`} flexDirection="row">
+        <Box key={`update-actions-${id}`} flexDirection="row" columnGap={2}>
           <Button
             key={`replace-${id}`}
             variant={shadow ? undefined : 'primary'}
             dimColor={shadow}
             onPress={shadow ? noop : () => handlers.onReplace(id)}
           >
-            Replace
+            Use new
           </Button>
           <Button key={`keep-both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepBoth(id)}>
             Keep both
@@ -1042,8 +1144,12 @@ export async function renderPaneView(
           </Button>
         </Box>,
       )
+      used += 1
+      hint(
+        `update-hint-${id}`,
+        'Use new replaces the old rule · Keep both saves the new one as well · Keep old drops this offer',
+      )
     }
-    used += 1
   }
 
   /** One row: Turn on, its question, or Keep while the trial runs (`/cmem-only off` turns it off). */
@@ -1251,7 +1357,7 @@ export async function renderPaneView(
           Edit
         </Button>
         <Button key="rule-hard" onPress={() => handlers.onRuleSetHard(selected.id, !selected.hard)}>
-          {selected.hard ? 'Make soft' : 'Make hard'}
+          {selected.hard ? 'Stop blocking' : 'Block if broken'}
         </Button>
         <Button key="rule-retire" onPress={() => handlers.onRuleRetire(selected.id)}>
           Retire
@@ -1267,11 +1373,23 @@ export async function renderPaneView(
   }
 
   function drawActivity(): void {
-    const room = PANE_ROWS - used
-    if (activity.length === 0 || room <= 0) return
-    const fits = activity.length <= room ? activity.length : room - 1
+    const all = PANE_ROWS - used
+    if (activity.length === 0 || all <= 0) return
+    // A selected row's details sit below the list: a gap, the bold "Details" line, then its lines.
+    const chosen = selectedActivity == null ? undefined : activity.find(item => item.key === selectedActivity)
+    const detailLines = chosen === undefined ? [] : chosen.details.map(line => cut(shown(line), Math.max(10, cols - 2)))
+    // The cause and what to do wrap, so a command is never cut.
+    const helpLines = (chosen?.help ?? []).map(line => shown(line))
+    const helpRows = helpLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(10, cols - 2))), 0)
+    // Try again sits on the newest error's row while its prompt is held in memory.
+    const canRetry =
+      chosen !== undefined && missedPrompt != null && missedPrompt !== '' && chosen.key === status.lastError?.key
+    const detailRows = chosen === undefined ? 0 : 2 + detailLines.length + helpRows + (canRetry ? 1 : 0)
+    const room = Math.max(1, all - detailRows)
+    const fits = activity.length <= room ? activity.length : Math.max(1, room - 1)
     activity.slice(0, fits).forEach((item, at) => {
-      const room = Math.max(10, cols - item.time.length - 11)
+      const isSelected = item.key === chosen?.key
+      const room = Math.max(10, cols - item.time.length - 13)
       let text = cut(shown(item.text), room)
       if (item.verb === 'missed' && !/nothing was blocked/i.test(item.text)) {
         // The reason is cut, never the words that say nothing was blocked.
@@ -1280,19 +1398,65 @@ export async function renderPaneView(
         const short = cut(reason, Math.max(10, room - tail.length - 1))
         text = short.endsWith('…') ? `${short}${tail}` : `${short}.${tail}`
       }
+      // A press selects the row; a press on the selected row clears it.
+      const mark = isSelected ? '› ' : '  '
       body.push(
         <Box key={`activity-${at}`} flexDirection="row">
-          <Text dimColor>{`${item.time}  `}</Text>
-          <Text color={item.verb === 'refused' ? ACCENT : undefined} dimColor={item.verb === 'missed'}>
-            {`${item.verb.padEnd(7)}  `}
-          </Text>
-          <Text dimColor={item.verb === 'missed'} wrap="truncate-end">
-            {text}
-          </Text>
+          <Button
+            key={`activity-row-${item.key}`}
+            plain
+            label={`${mark}${item.time}  ${item.verb.padEnd(7)}  ${text}`}
+            onPress={() => view.update(selectedActivityAtom, open => (open === item.key ? null : item.key))}
+          >
+            <Text bold={isSelected} color={isSelected ? ACCENT : undefined}>
+              {mark}
+            </Text>
+            <Text dimColor={!isSelected}>{`${item.time}  `}</Text>
+            <Text color={item.verb === 'refused' ? ACCENT : undefined} dimColor={item.verb === 'missed'}>
+              {`${item.verb.padEnd(7)}  `}
+            </Text>
+            <Text bold={isSelected} dimColor={item.verb === 'missed'} wrap="truncate-end">
+              {text}
+            </Text>
+          </Button>
         </Box>,
       )
     })
     if (fits < activity.length) body.push(more('activity-more', activity.length - fits))
     used += Math.min(room, activity.length)
+    if (chosen === undefined) return
+    body.push(
+      gap('gap-activity-details'),
+      <Text key="activity-details" bold>
+        Details
+      </Text>,
+    )
+    used += 1
+    detailLines.forEach((line, at) => {
+      body.push(
+        <Box key={`activity-detail-${at}`} paddingLeft={2}>
+          <Text wrap="truncate-end">{line}</Text>
+        </Box>,
+      )
+    })
+    used += detailLines.length
+    helpLines.forEach((line, at) => {
+      body.push(
+        <Box key={`activity-help-${at}`} paddingLeft={2}>
+          <Text>{line}</Text>
+        </Box>,
+      )
+    })
+    used += helpRows
+    if (canRetry) {
+      body.push(
+        <Box key="activity-retry" paddingLeft={2} flexDirection="row">
+          <Button key="try-again" onPress={() => handlers.onTryAgain()}>
+            Try again
+          </Button>
+        </Box>,
+      )
+      used += 1
+    }
   }
 }

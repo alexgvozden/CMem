@@ -72,7 +72,7 @@ export type CaptureEvent =
   | { type: 'rule_denied'; ruleId: string }
   | { type: 'guard_error'; reason: string; ruleId?: string }
   | { type: 'inject_error'; reason: string }
-  | { type: 'classify_timeout' }
+  | { type: 'classify_timeout'; detail?: string }
   | { type: 'classify_error'; reason?: string; detail?: string }
   /** A remark about the user's own tool (step 8.5): no offer, never the prompt's text. */
   | { type: 'tool_note'; model?: string }
@@ -109,6 +109,47 @@ export type CaptureDeps = {
   instructions?: () => Promise<string>
   /** Shows the pane's tool notice with the remark's text (step 8.5). */
   toolNotice?: (text: string) => void | Promise<void>
+  /**
+   * Called with the prompt's text when the classifier could not be reached, so
+   * the pane can offer Try again. The caller keeps it in memory only.
+   */
+  onMissed?: (prompt: string) => void | Promise<void>
+  /** Called when the classifier answered, so a held missed prompt is dropped. */
+  onChecked?: () => void | Promise<void>
+}
+
+/** The status line while the classifier is asked. */
+export const CHECKING_STATUS = 'CMem: checking for a rule…'
+
+/** The toast when an offer is waiting. */
+export const HEARD_TOAST = 'CMem heard a rule. Save it in the CMem pane.'
+
+/** Why the classifier failed, in a few plain words for the toast. */
+export function shortReason(reason: string | undefined): string {
+  switch (reason) {
+    case 'timeout':
+      return 'both models were slow to answer'
+    case 'network':
+      return 'no connection to OpenRouter'
+    case 'no_endpoints':
+      return "no provider meets CMem's privacy settings right now"
+    case 'bad_json':
+      return 'the model answered in a broken form'
+    case 'http_401':
+    case 'http_403':
+      return 'the OpenRouter key was refused'
+    case 'http_402':
+      return 'the OpenRouter account is out of credit'
+    case 'http_429':
+      return 'too many requests'
+  }
+  if (reason?.startsWith('http_')) return `OpenRouter answered ${reason.slice(5)}`
+  return 'something went wrong'
+}
+
+/** The toast when the classifier could not be reached. */
+export function missedToast(reason: string | undefined): string {
+  return `CMem could not check this prompt: ${shortReason(reason)}. Open the CMem pane and click the error for details.`
 }
 
 /**
@@ -205,17 +246,37 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
       instructions = ''
     }
   }
-  const result = await deps.classify({
-    prompt: prompt.text,
-    rules: rules.map(rule => ({ id: rule.id, scope: rule.scope, text: rule.text })),
-    key: keyState.key,
-    log: event => {
-      if (event.reason === 'timeout') quietly(() => deps.log({ type: 'classify_timeout' }))
-      else quietly(() => deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail }))
-    },
-    ...(instructions === '' ? {} : { instructions }),
-  })
-  if (!result || !result.answer.is_memory) return
+  quietly(() => deps.status(CHECKING_STATUS))
+  let failed: string | undefined
+  let result: ClassifyResult | undefined
+  try {
+    result = await deps.classify({
+      prompt: prompt.text,
+      rules: rules.map(rule => ({ id: rule.id, scope: rule.scope, text: rule.text })),
+      key: keyState.key,
+      log: event => {
+        failed = event.reason
+        if (event.reason === 'timeout') {
+          const detail = event.detail
+          quietly(() => deps.log(detail === undefined ? { type: 'classify_timeout' } : { type: 'classify_timeout', detail }))
+        } else quietly(() => deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail }))
+      },
+      ...(instructions === '' ? {} : { instructions }),
+    })
+  } finally {
+    // Every outcome clears the "checking" line.
+    quietly(() => deps.status(''))
+  }
+  if (!result) {
+    const onMissed = deps.onMissed
+    if (onMissed) quietly(() => onMissed(prompt.text))
+    const reason = failed
+    quietly(() => deps.toast(missedToast(reason)))
+    return
+  }
+  const onChecked = deps.onChecked
+  if (onChecked) quietly(() => onChecked())
+  if (!result.answer.is_memory) return
 
   const answer = result.answer
   if (answer.text.trim() === '') return
@@ -264,5 +325,5 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
 
   const added = await deps.store.addOffer(offer)
   await deps.log({ type: 'offer_shown', offerId: added.id, model: result.model })
-  quietly(() => deps.toast(`CMem: ${kind} offer ready to review`))
+  quietly(() => deps.toast(HEARD_TOAST))
 }

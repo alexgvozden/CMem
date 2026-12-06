@@ -29,7 +29,8 @@ export type CMemEvent =
   /** A Rules-tab change (step 8.7): never the rule's text. */
   | { type: 'rule_edited'; ruleId: string; change: 'text' | 'hard' | 'soft' }
   | { type: 'rule_retired'; ruleId: string }
-  | { type: 'classify_timeout' }
+  /** `detail`: how long it waited, the models tried and the request's size; never prompt text. */
+  | { type: 'classify_timeout'; detail?: string }
   | { type: 'classify_error'; reason?: string; detail?: string }
   | { type: 'guard_error'; reason: string; ruleId?: string }
   | { type: 'inject_error'; reason: string }

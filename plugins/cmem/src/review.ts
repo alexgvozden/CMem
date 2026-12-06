@@ -94,7 +94,7 @@ export const DEFAULT_FLAGS: ReviewFlags = {
   dryRun: false,
 }
 
-/** The timeout per classifier call in the review (live capture uses 8 s). */
+/** The timeout per classifier call in the review (live capture waits at most 15 s). */
 export const REVIEW_TIMEOUT_MS = 10_000
 /** A timeout, 429 or 5xx is retried up to this many times. */
 export const MAX_RETRIES = 3

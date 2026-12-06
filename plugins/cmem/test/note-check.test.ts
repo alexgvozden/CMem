@@ -7,7 +7,7 @@ import { checkNotes, sameAsDraft, shownNotePath } from '../src/note-check'
 import type { NoteCheckDeps } from '../src/note-check'
 import { CLASH_PROMPT_VERSION, clashSystemPrompt } from '../src/or-request'
 import { buildPaneModel, firstRunOfferAtStart, paneHandlers } from '../src/pane-actions'
-import type { PaneEvent } from '../src/pane-actions'
+import type { NoteRemoveDeps, PaneEvent } from '../src/pane-actions'
 import { storeRoot } from '../src/paths'
 import {
   DEFAULT_FLAGS,
@@ -234,7 +234,7 @@ test('migrated: the same rule apart from whitespace and an unchanged note make n
   expect(notesHash(r.files)).toBe(before)
 })
 
-test('differs: another wording or scope gets one clash offer, never twice; Retire the rule retires it', async () => {
+test('differs: another wording or scope gets one clash offer, never twice; Use the note replaces the rule', async () => {
   const r = await reviewed()
   const before = notesHash(r.files)
   await saveFromNote(r.store, r.path, 'r-words', { text: 'Prefer pnpm.' })
@@ -256,12 +256,16 @@ test('differs: another wording or scope gets one clash offer, never twice; Retir
 
   const id = offers.find(o => o.updates === 'r-words')?.id as string
   const logged: PaneEvent[] = []
-  await paneHandlers(fakeEngine(), { store: r.store, log: async e => void logged.push(e), project: 'app' }).onRetireRule(id)
-  const retired = (await r.store.listRules({ scope: 'project', project: 'app' }, true)).find(rule => rule.id === 'r-words')
-  expect(retired?.status).toBe('retired')
+  const notes = { check: r.noteDeps } as unknown as NoteRemoveDeps
+  await paneHandlers(fakeEngine(), { store: r.store, log: async e => void logged.push(e), project: 'app', notes }).onUseNote(id)
+  const project = await r.store.listRules({ scope: 'project', project: 'app' }, true)
+  expect(project.find(rule => rule.id === 'r-words')?.status).toBe('retired')
+  const replaced = project.find(rule => rule.id === `r-${id}`)
+  expect(replaced?.text).toBe('Use pnpm, not npm.')
+  expect(replaced?.noteHash).toBe(sha256Hex(PNPM))
   expect((await r.store.listOffers()).some(offer => offer.id === id)).toBe(false)
-  expect(logged).toEqual([{ type: 'offer_accepted', offerId: id, ruleId: 'r-words' }])
-  // A retired rule's offer is not made again.
+  expect(logged).toEqual([{ type: 'offer_accepted', offerId: id, ruleId: `r-${id}` }])
+  // A retired rule's offer is not made again, and the note's rule reads as migrated.
   await model(r)
   expect(await clashOffers(r.store)).toHaveLength(1)
   expect(notesHash(r.files)).toBe(before)
@@ -284,7 +288,7 @@ test('a note changed since the review makes its rule differ', async () => {
   expect(sameAsDraft(rule, draftFor(RULE_ANSWER, 'app'))).toBe(true)
 })
 
-test('a note against a rule: one call per project, one offer and event, cached; Edit the rule changes its text', async () => {
+test('a note against a rule: one call per project, one offer and event, cached; Merge replaces the rule', async () => {
   const r = await reviewed({}, user => [{ note: idOf(user, 'pnpm'), rule: 'r-npm', other_note: null, reason: 'npm against pnpm' }])
   const before = notesHash(r.files)
   await r.store.addRule({ id: 'r-npm', scope: 'user', text: 'Always use npm.', hard: false })
@@ -295,7 +299,7 @@ test('a note against a rule: one call per project, one offer and event, cached; 
   expect(summary.projects).toBe(1)
   expect(r.calls.length - callsBefore).toBe(1)
   const call = r.calls[r.calls.length - 1]
-  expect(call?.body.provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true })
+  expect(call?.body.provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true, sort: 'latency' })
   expect(call?.user).toContain('[r-npm] (user) Always use npm.')
   const offers = await clashOffers(r.store)
   expect(offers).toHaveLength(1)
@@ -311,13 +315,33 @@ test('a note against a rule: one call per project, one offer and event, cached; 
   const id = offers[0]?.id as string
   const logged: PaneEvent[] = []
   const handlers = paneHandlers(fakeEngine(), { store: r.store, log: async e => void logged.push(e), project: 'app' })
-  expect(await handlers.onEditRule(id, '  Use pnpm here. ')).toBe(true)
-  const edited = (await r.store.listRules({ scope: 'user' }, true)).find(rule => rule.id === 'r-npm')
-  expect(edited?.text).toBe('Use pnpm here.')
-  expect(edited?.status).not.toBe('retired')
+  expect(await handlers.onMerge(id, '  Use pnpm here. ')).toBe(true)
+  const all = [
+    ...(await r.store.listRules({ scope: 'user' }, true)),
+    ...(await r.store.listRules({ scope: 'project', project: 'app' }, true)),
+  ]
+  expect(all.find(rule => rule.id === 'r-npm')?.status).toBe('retired')
+  const merged = all.find(rule => rule.id === `r-${id}`)
+  expect(merged?.text).toBe('Use pnpm here.')
+  expect(merged?.sourceRef).toBe(r.path)
   expect(await clashOffers(r.store)).toHaveLength(0)
-  expect(logged).toEqual([{ type: 'offer_accepted', offerId: id, ruleId: 'r-npm' }])
+  expect(logged).toEqual([{ type: 'offer_accepted', offerId: id, ruleId: `r-${id}` }])
   expect(notesHash(r.files)).toBe(before)
+})
+
+test('a settled clash: a rule whose noteHash matches the note reads as migrated, until the note changes', async () => {
+  const r = await reviewed()
+  const saved = await saveFromNote(r.store, r.path, 'r-merged', { text: 'Use pnpm; CI runs the rest.' })
+  expect((await checkNotes([saved], { fs: r.fs, root: ROOT, now: () => NOW })).get('r-merged')).toBe('differs')
+
+  const settled = (await r.store.updateRule({ scope: 'project', project: 'app' }, 'r-merged', {
+    noteHash: sha256Hex(PNPM),
+  })) as Rule
+  expect((await checkNotes([settled], r.noteDeps)).get('r-merged')).toBe('migrated')
+  expect(await clashOffers(r.store)).toHaveLength(0)
+
+  r.files.set(r.path, PNPM.replace('never npm', 'or yarn'))
+  expect((await checkNotes([settled], r.noteDeps)).get('r-merged')).toBe('differs')
 })
 
 test('a note against another note: the other note shows in the rule place; Keep both removes the offer', async () => {
@@ -448,7 +472,7 @@ test('clash prompt c2: same situation and opposite instructions only; the versio
   expect(clashKeyFor(['h1'], [{ id: 'r', text: 't' }])).toBe(sha256Hex(`${reviewModels().join(',')}\nc2\nh1\nr=t`))
 })
 
-test('a clash between two notes has no rule, so Edit and Retire the rule are not drawn', async () => {
+test('a clash between two notes has no rule, so only Keep both is drawn', async () => {
   const r = await reviewed({ 'installs.md': NPM }, user => [
     { note: idOf(user, 'pnpm'), rule: null, other_note: idOf(user, 'with npm'), reason: 'pnpm against npm' },
   ])

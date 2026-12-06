@@ -24,10 +24,11 @@ for (const model of CANDIDATE_IDS) {
     const body = build(model)
     const provider = body.provider as Record<string, unknown>
 
-    expect(provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true })
+    expect(provider).toEqual({ data_collection: 'deny', zdr: true, require_parameters: true, sort: 'latency' })
     expect('order' in provider).toBe(false)
     expect('only' in provider).toBe(false)
-    expect('sort' in provider).toBe(false)
+    // Latency first among the endpoints that pass the privacy settings; no fixed order.
+    expect(provider.sort).toBe('latency')
 
     expect(body.max_tokens).toBe(300)
     const settings = MODEL_SETTINGS[model] ?? {}

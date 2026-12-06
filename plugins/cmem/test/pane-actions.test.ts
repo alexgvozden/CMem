@@ -1,9 +1,9 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { buildPaneModel, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
-import type { PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
-import { firstRunPath, manifestPath, readFirstRunDecline } from '../src/review'
+import { buildPaneModel, errorHelp, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
+import type { NoteRemoveDeps, PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
+import { firstRunPath, manifestPath, readFirstRunDecline, sha256Hex } from '../src/review'
 import type { ReviewSummary } from '../src/review'
 import { offersPath, projectRulesPath, storeRoot, userRulesPath } from '../src/paths'
 import { openStore } from '../src/store'
@@ -170,7 +170,12 @@ test('status: listening while a capture runs, and the newest classifier error in
     now: NOW,
   })
   expect(failed.status.classifier).toBe('error')
-  expect(failed.status.lastError).toEqual({ text: 'openrouter.ai did not answer.', time: '21:07' })
+  // The key is the error's Activity row, which a press on the header opens.
+  expect(failed.status.lastError).toEqual({
+    text: 'openrouter.ai did not answer.',
+    time: '21:07',
+    key: '2026-12-06T21:07:00-1',
+  })
 
   const off = await buildPaneModel({
     store: lists([], []),
@@ -180,6 +185,48 @@ test('status: listening while a capture runs, and the newest classifier error in
     now: NOW,
   })
   expect(off.status.classifier).toBe('off')
+})
+
+test('an error row shows what happened, the cause and what to do, and stays when older than the newest twenty', async () => {
+  const detail = 'waited 15 s; a/one and b/two gave no answer; request 3 k chars'
+  const events: PaneEventLine[] = [
+    { ts: '2026-12-06T21:07:00', type: 'classify_timeout', detail },
+    ...Array.from({ length: 25 }, (_, i): PaneEventLine => ({
+      ts: `2026-12-06T21:${String(10 + i).padStart(2, '0')}:00`,
+      type: 'rule_injected',
+      ruleIds: [],
+    })),
+  ]
+  const model = await buildPaneModel({
+    store: lists([], []),
+    settings: SETTINGS,
+    key: { status: 'set', source: 'env', key: 'k' },
+    events,
+    now: NOW,
+    pluginRoot: String.raw`C:\plugins\cmem`,
+  })
+  expect(model.status.lastError?.key).toBe('2026-12-06T21:07:00-0')
+  expect(model.activity).toHaveLength(21)
+  const row = model.activity.find(line => line.key === model.status.lastError?.key)!
+  expect(row.verb).toBe('missed')
+  expect(row.help).toEqual([
+    `What happened: ${detail}`,
+    'Cause: both models were slow to answer.',
+    'What to do: nothing to fix on your side; use Try again.',
+  ])
+
+  expect(errorHelp('http_401', String.raw`C:\plugins\cmem`)).toEqual([
+    'Cause: OpenRouter refused the key.',
+    'What to do: set it again: run powershell -NoProfile -ExecutionPolicy Bypass -File C:/plugins/cmem/scripts/cmem-key.ps1 set in your own terminal, not in the chat (pwsh -File on macOS or Linux), then Try again.',
+  ])
+  expect(errorHelp('http_402')[1]).toBe('What to do: add credit at openrouter.ai/settings/credits, then Try again.')
+  expect(errorHelp('http_429')[1]).toBe('What to do: nothing; CMem tries again with your next prompt.')
+  expect(errorHelp('no_endpoints')[0]).toBe("Cause: no provider meets CMem's privacy settings for this model right now.")
+  expect(errorHelp('network')[1]).toBe('What to do: check the connection, then Try again.')
+  expect(errorHelp('bad_json')).toEqual(['Cause: the model answered in a broken form.', 'What to do: Try again.'])
+  expect(errorHelp('no_key')[1]).toContain('What to do: run powershell -NoProfile -ExecutionPolicy Bypass -File <plugin root>/scripts/cmem-key.ps1 set')
+  // The help never carries the key.
+  expect(JSON.stringify(model)).not.toContain('"k"')
 })
 
 test('offers carry the scope override, when in words, can be hard and the old rule line', async () => {
@@ -268,6 +315,21 @@ test('activity maps events to verbs, newest first, and skips a missing rule', as
     '21:20 offered Use pnpm.',
     '21:18 saved Run tests on CI',
   ])
+
+  // Each row has a key of its time and place in the log, and detail lines for the Details block.
+  const refused = model.activity.find(line => line.verb === 'refused')!
+  expect(refused.key).toBe('2026-12-06T21:22:00-3')
+  expect(refused.details).toEqual([
+    '2026-12-06 21:22:00',
+    'Rule: Run tests on CI',
+    'Scope: yours, every project',
+    'Kind: added to your prompt when it applies',
+    'Fired 0',
+  ])
+  const saved = model.activity.find(line => line.verb === 'saved')!
+  expect(saved.key).toBe('2026-12-06T21:18:00-0')
+  expect(saved.details).toEqual(['2026-12-06 21:18:00', 'Offer: Use pnpm.', 'Became rule r-1'])
+  expect(new Set(model.activity.map(line => line.key)).size).toBe(model.activity.length)
 })
 
 // The handlers: one store change and one event per button.
@@ -291,7 +353,7 @@ test('Save writes one rule, removes the offer and logs offer_accepted', async ()
   expect(invalidated()).toBeGreaterThan(0)
 })
 
-test('Save as hard writes the rule as hard with its when', async () => {
+test('Save as blocking writes the rule as hard with its when', async () => {
   const files = new Map<string, string>()
   const when = { tools: ['Bash'], match: '\\btest\\b' }
   files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-1', draft: { text: 'Do not run tests.', when } })]))
@@ -440,7 +502,7 @@ test('an update whose old rule is gone saves nothing, shows a toast and stays', 
   expect(log.events).toHaveLength(0)
 })
 
-test('Make hard previews the dry match and saves nothing until Save as hard', async () => {
+test('Block if broken previews the dry match and saves nothing until Save as blocking', async () => {
   const files = new Map<string, string>()
   files.set(
     norm(offersPath(ROOT)),
@@ -500,7 +562,7 @@ test('a second Save while the first runs does nothing', async () => {
   expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-1', ruleId: 'r-o-1' }])
 })
 
-test('rules: Edit updates the text, Make hard refuses a rule with no tool condition, Retire retires', async () => {
+test('rules: Edit updates the text, Block if broken refuses a rule with no tool condition, Retire retires', async () => {
   const files = new Map<string, string>()
   files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-1', text: 'Use npm.' })]))
   const store = openStore({ fs: memFs(files), root: ROOT })
@@ -517,7 +579,7 @@ test('rules: Edit updates the text, Make hard refuses a rule with no tool condit
 
   await handlers.onRuleRetire('r-1')
   expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.status).toBe('retired')
-  // Step 8.7: the edit and the retirement are logged; the refused Make hard is not.
+  // Step 8.7: the edit and the retirement are logged; the refused Block if broken is not.
   expect(log.events).toEqual([
     { type: 'rule_edited', ruleId: 'r-1', change: 'text' },
     { type: 'rule_retired', ruleId: 'r-1' },
@@ -526,7 +588,7 @@ test('rules: Edit updates the text, Make hard refuses a rule with no tool condit
 
 // Step 8.7: Rules-tab changes are logged, by id and never with the text.
 
-test('8.7: Edit, Make hard, Make soft and Retire each log their event once', async () => {
+test('8.7: Edit, Block if broken, Stop blocking and Retire each log their event once', async () => {
   const files = new Map<string, string>()
   files.set(
     norm(userRulesPath(ROOT)),
@@ -602,7 +664,7 @@ test('8.7: activity shows edited and retired lines with the rule text from the s
   ])
 })
 
-test('Make hard on a rule with a tool condition sets it hard', async () => {
+test('Block if broken on a rule with a tool condition sets it hard', async () => {
   const files = new Map<string, string>()
   files.set(
     norm(userRulesPath(ROOT)),
@@ -634,8 +696,7 @@ test('without first-run deps or a clash offer, these handlers draw nothing', asy
   const { engine, invalidated } = fakeEngine()
   const handlers = paneHandlers(engine, deps)
 
-  await handlers.onEditRule('o-1', 'text')
-  await handlers.onRetireRule('o-1')
+  await handlers.onKeepRule('o-1')
   await handlers.onRestore('r-1')
   await handlers.onRemoveAllProven()
   await handlers.onReview()
@@ -750,13 +811,10 @@ test('4: an error older than the last classifier answer no longer shows', async 
   expect(before.status.classifier).toBe('error')
 })
 
-test('6: Keep both on a note clash removes the offer and keeps the rule', async () => {
+test('6: Keep both on a note clash that names no rule removes the offer and changes no rule', async () => {
   const files = new Map<string, string>()
   files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-ci' })]))
-  files.set(
-    norm(offersPath(ROOT)),
-    JSON.stringify([offer({ id: 'o-note', kind: 'clash', updates: 'r-ci', note: 'memory/testing.md' })]),
-  )
+  files.set(norm(offersPath(ROOT)), JSON.stringify([offer({ id: 'o-note', kind: 'clash', note: 'memory/testing.md' })]))
   const store = openStore({ fs: memFs(files), root: ROOT })
   const log = collect()
   const { engine } = fakeEngine()
@@ -766,6 +824,117 @@ test('6: Keep both on a note clash removes the offer and keeps the rule', async 
   expect(readJson<Rule[]>(files, userRulesPath(ROOT)).map(item => item.id)).toEqual(['r-ci'])
   expect(readJson<Offer[]>(files, offersPath(ROOT))).toHaveLength(0)
   expect(log.events).toEqual([{ type: 'offer_dismissed', offerId: 'o-note' }])
+})
+
+// The four note-clash buttons: Both apply, Use the note, Merge, Keep the rule.
+
+const NOTE = '/home/user/.claude/projects/my-app/memory/testing.md'
+const NOTE_TEXT = 'Run unit tests locally before a push.'
+
+/** A rule, a note on disk and a clash offer between them, with the note deps the handlers read. */
+function noteClash(old: Partial<Rule> = {}) {
+  const files = new Map<string, string>()
+  files.set(norm(NOTE), NOTE_TEXT)
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([rule({ id: 'r-ci', text: 'Run tests on CI, not locally', ...old })]))
+  files.set(
+    norm(offersPath(ROOT)),
+    JSON.stringify([
+      offer({ id: 'o-4', kind: 'clash', updates: 'r-ci', note: NOTE, draft: { text: 'Run unit tests locally' } }),
+    ]),
+  )
+  const fs = memFs(files)
+  const store = openStore({ fs, root: ROOT })
+  const log = collect()
+  const { engine, toasts } = fakeEngine()
+  const notes = {
+    check: { fs, root: ROOT, now: () => NOW },
+    fs,
+    root: ROOT,
+    onlyRoot: ROOT,
+    readEvents: async () => [],
+    now: () => NOW,
+  } as unknown as NoteRemoveDeps
+  const handlers = paneHandlers(engine, { store, log: log.log, notes })
+  const rules = (): Rule[] => readJson<Rule[]>(files, userRulesPath(ROOT))
+  const offers = (): Offer[] => readJson<Offer[]>(files, offersPath(ROOT))
+  return { handlers, rules, offers, log, toasts }
+}
+
+test('Both apply keeps the old rule and adds the note rule with the note hash', async () => {
+  const { handlers, rules, offers, log } = noteClash()
+  expect(await handlers.onBothApply('o-4')).toBe(true)
+
+  const list = rules()
+  expect(list.map(item => [item.id, item.status])).toEqual([
+    ['r-ci', 'active'],
+    ['r-o-4', 'active'],
+  ])
+  expect(list[1]?.text).toBe('Run unit tests locally')
+  expect(list[1]?.sourceRef).toBe(NOTE)
+  expect(list[1]?.noteHash).toBe(sha256Hex(NOTE_TEXT))
+  expect(offers()).toHaveLength(0)
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-4', ruleId: 'r-o-4' }])
+})
+
+test('Both apply marks an old rule from the same note as settled too', async () => {
+  const { handlers, rules } = noteClash({ source: 'auto-memory', sourceRef: NOTE })
+  await handlers.onBothApply('o-4')
+  expect(rules()[0]?.noteHash).toBe(sha256Hex(NOTE_TEXT))
+  expect(rules()[0]?.status).toBe('active')
+})
+
+test('Use the note replaces the rule with the note rule and its hash', async () => {
+  const { handlers, rules, offers } = noteClash()
+  expect(await handlers.onUseNote('o-4')).toBe(true)
+
+  const list = rules()
+  expect(list.map(item => [item.id, item.status])).toEqual([
+    ['r-ci', 'retired'],
+    ['r-o-4', 'active'],
+  ])
+  expect(list[1]?.supersedes).toBe('r-ci')
+  expect(list[1]?.noteHash).toBe(sha256Hex(NOTE_TEXT))
+  expect(offers()).toHaveLength(0)
+})
+
+test('Merge replaces the rule with the merged text; an empty merge is refused', async () => {
+  const { handlers, rules, offers, toasts } = noteClash()
+  expect(await handlers.onMerge('o-4', '   ')).toBe(false)
+  expect(toasts).toEqual(['A rule needs some text.'])
+  expect(rules()).toHaveLength(1)
+
+  expect(await handlers.onMerge('o-4', ' Run unit tests locally; the full suite runs on CI ')).toBe(true)
+  const list = rules()
+  expect(list[0]?.status).toBe('retired')
+  expect(list[1]?.text).toBe('Run unit tests locally; the full suite runs on CI')
+  expect(list[1]?.noteHash).toBe(sha256Hex(NOTE_TEXT))
+  expect(offers()).toHaveLength(0)
+})
+
+test('Keep the rule links the note to the rule and leaves its text', async () => {
+  const { handlers, rules, offers, log } = noteClash()
+  expect(await handlers.onKeepRule('o-4')).toBe(true)
+
+  const list = rules()
+  expect(list).toHaveLength(1)
+  expect(list[0]?.text).toBe('Run tests on CI, not locally')
+  expect(list[0]?.source).toBe('auto-memory')
+  expect(list[0]?.sourceRef).toBe(NOTE)
+  expect(list[0]?.noteHash).toBe(sha256Hex(NOTE_TEXT))
+  expect(offers()).toHaveLength(0)
+  expect(log.events).toEqual([{ type: 'offer_accepted', offerId: 'o-4', ruleId: 'r-ci' }])
+})
+
+test('Keep the rule on a rule linked to another note keeps that link and drops the offer', async () => {
+  const other = '/home/user/.claude/projects/my-app/memory/ci.md'
+  const { handlers, rules, offers, log, toasts } = noteClash({ source: 'auto-memory', sourceRef: other })
+  expect(await handlers.onKeepRule('o-4')).toBe(true)
+
+  expect(toasts).toEqual(['This rule is already linked to another note; the note stays as it is.'])
+  expect(rules()[0]?.sourceRef).toBe(other)
+  expect(rules()[0]?.noteHash).toBeUndefined()
+  expect(offers()).toHaveLength(0)
+  expect(log.events).toEqual([{ type: 'offer_dismissed', offerId: 'o-4' }])
 })
 
 test('8: an empty Edit is refused with a toast and writes nothing', async () => {

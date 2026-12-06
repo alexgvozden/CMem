@@ -1,6 +1,6 @@
 {
   "name": "cmem",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rule memory: listens for the rules you give Claude and applies them.",
   "author": {
     "name": "CMem"

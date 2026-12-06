@@ -73,6 +73,19 @@ export async function checkNotes(rules: readonly Rule[], deps: NoteCheckDeps): P
 
   for (const rule of fromNotes) {
     const ref = rule.sourceRef as string
+    // A clash the user settled for this version of the note stays settled.
+    if (rule.noteHash !== undefined) {
+      let settled = false
+      try {
+        settled = sha256Hex(await deps.fs.read(ref)) === rule.noteHash
+      } catch {
+        settled = false
+      }
+      if (settled) {
+        states.set(rule.id, 'migrated')
+        continue
+      }
+    }
     const item = items.find((i) => i.path === ref)
     if (!item || item.hash === undefined || item.cacheKey === undefined) continue
     let answer: ClassifyAnswer

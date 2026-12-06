@@ -372,7 +372,7 @@ export function buildBody({ model, models, system, user, name, schema, maxTokens
     max_tokens: maxTokens,
     temperature: 0,
     usage: { include: true },
-    provider: { data_collection: 'deny', zdr: true, require_parameters: true },
+    provider: { data_collection: 'deny', zdr: true, require_parameters: true, sort: 'latency' },
   }
 
   if (models !== undefined && models.length > 0) {

@@ -28,6 +28,7 @@ import {
   readClashes,
   readFirstRunDecline,
   readManifest,
+  sha256Hex,
   withReviewLock,
   writeFirstRunDecline,
 } from './review'
@@ -319,6 +320,8 @@ export type PaneModelDeps = {
   noteNotice?: PaneNoteNotice
   /** The tool notice (step 8.5), from `readPaneState`. */
   toolNotice?: PaneToolNotice
+  /** The plugin's folder, for the key command in an error's guidance. */
+  pluginRoot?: string
 }
 
 function pad2(n: number): string {
@@ -332,8 +335,27 @@ function hhmm(iso: string | undefined, fallback: Date): string {
   return `${pad2(when.getHours())}:${pad2(when.getMinutes())}`
 }
 
+/** The full local date and time (`2026-12-06 21:22:05`), for an Activity row's details. */
+function fullTime(iso: string | undefined, fallback: Date): string {
+  const date = iso === undefined ? fallback : new Date(iso)
+  const when = Number.isNaN(date.getTime()) ? fallback : date
+  const day = `${when.getFullYear()}-${pad2(when.getMonth() + 1)}-${pad2(when.getDate())}`
+  return `${day} ${pad2(when.getHours())}:${pad2(when.getMinutes())}:${pad2(when.getSeconds())}`
+}
+
 function fired(rule: Rule): number {
   return rule.stats.injected + rule.stats.denied
+}
+
+/** A rule's detail lines in the Activity tab: text, scope, blocks or soft, when, fired. */
+function ruleDetails(rule: Rule): string[] {
+  const lines = [`Rule: ${rule.text}`]
+  lines.push(`Scope: ${rule.scope === 'project' ? `project ${rule.project ?? ''}`.trim() : 'yours, every project'}`)
+  lines.push(rule.hard ? 'Kind: blocks a tool call that breaks it' : 'Kind: added to your prompt when it applies')
+  const when = whenWords(rule.when)
+  if (when !== undefined) lines.push(`When: ${when}`)
+  lines.push(`Fired ${fired(rule)}`)
+  return lines
 }
 
 /** The rule's words in the classifier's error line, never the key or a prompt. */
@@ -345,6 +367,35 @@ function errorWords(reason: string | undefined): string {
   if (reason === 'timeout') return 'The classifier timed out'
   if (reason.startsWith('http_')) return `OpenRouter answered ${reason.slice(5)}`
   return `The classifier failed (${reason})`
+}
+
+/** The command that sets the key, run in the user's own terminal. */
+export function keyCommand(pluginRoot?: string): string {
+  const root = (pluginRoot ?? '<plugin root>').replace(/\\/g, '/')
+  return `powershell -NoProfile -ExecutionPolicy Bypass -File ${root}/scripts/cmem-key.ps1 set`
+}
+
+/**
+ * A classifier error's cause in plain words and what to do, for its Activity
+ * row's details. Never the key or a prompt.
+ */
+export function errorHelp(reason: string | undefined, pluginRoot?: string): string[] {
+  const setKey = `${keyCommand(pluginRoot)} in your own terminal, not in the chat (pwsh -File on macOS or Linux), then Try again.`
+  const help = (cause: string, todo: string) => [`Cause: ${cause}`, `What to do: ${todo}`]
+  if (reason === 'no_key') return help('there is no OpenRouter key, so CMem cannot ask the classifier.', `run ${setKey}`)
+  if (reason === 'http_401' || reason === 'http_403') return help('OpenRouter refused the key.', `set it again: run ${setKey}`)
+  if (reason === 'http_402') return help('the OpenRouter account is out of credit.', 'add credit at openrouter.ai/settings/credits, then Try again.')
+  if (reason === 'http_429') return help('too many requests went to OpenRouter at once.', 'nothing; CMem tries again with your next prompt.')
+  if (reason === 'no_endpoints') {
+    return help("no provider meets CMem's privacy settings for this model right now.", 'try again later.')
+  }
+  if (reason === 'timeout') return help('both models were slow to answer.', 'nothing to fix on your side; use Try again.')
+  if (reason === 'network') return help('there was no connection to OpenRouter.', 'check the connection, then Try again.')
+  if (reason === 'bad_json') return help('the model answered in a broken form.', 'Try again.')
+  if (reason?.startsWith('http_') === true) {
+    return help(`OpenRouter or its provider had a problem (${reason.slice(5)}).`, 'Try again; if it keeps failing, try later.')
+  }
+  return help('something went wrong while asking the classifier.', 'Try again.')
 }
 
 /** `when` in words, such as "Bash commands that mention npm". */
@@ -378,8 +429,8 @@ function sourceLine(rule: Rule): string {
   return `${rule.scope === 'user' ? 'yours' : 'this project'} · fired ${fired(rule)}`
 }
 
-/** The newest classifier event; the log is append order, so scan from the end. */
-function newestClassifierEvent(events: PaneEventLine[]): PaneEventLine | undefined {
+/** The newest classifier event and its place in the log; the log is append order, so scan from the end. */
+function newestClassifierEvent(events: PaneEventLine[]): { event: PaneEventLine; index: number } | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]
     if (
@@ -388,10 +439,15 @@ function newestClassifierEvent(events: PaneEventLine[]): PaneEventLine | undefin
       event?.type === 'classify_timeout' ||
       event?.type === 'classify_error'
     ) {
-      return event
+      return { event, index: i }
     }
   }
   return undefined
+}
+
+/** An Activity row's key: the event's time and its place in the log, so two events in one second stay apart. */
+function activityKey(event: PaneEventLine, index: number): string {
+  return `${event.ts ?? ''}-${index}`
 }
 
 /** True when an error at `ts` came after the last answer, or there was none. */
@@ -426,9 +482,11 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
   }
   const offers = await deps.store.listOffers()
 
-  const newest = newestClassifierEvent(deps.events)
+  const found = newestClassifierEvent(deps.events)
+  const newest = found?.event
   let classifier: ClassifierState = 'on'
-  let lastError: { text: string; time: string } | null = null
+  let lastError: { text: string; time: string; key: string } | null = null
+  let errorIndex: number | undefined
   if (deps.settings.classifier === 'off') classifier = 'off'
   else if (deps.captureRunning === true) classifier = 'listening'
   else if (
@@ -438,7 +496,8 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     classifier = 'error'
     const words =
       newest.type === 'classify_timeout' ? 'The classifier timed out' : errorWords(newest.reason)
-    lastError = { text: `${words}.`, time: hhmm(newest.ts, deps.now) }
+    errorIndex = found?.index ?? 0
+    lastError = { text: `${words}.`, time: hhmm(newest.ts, deps.now), key: activityKey(newest, errorIndex) }
   }
 
   const userById = new Map(userRules.map(rule => [rule.id, rule]))
@@ -515,44 +574,86 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
 
   const rulesById = new Map([...userRules, ...projectRules].map(rule => [rule.id, rule]))
   const activity: PaneActivity[] = []
-  for (const event of deps.events.slice(-20).reverse()) {
+  // The key holds the event's place in the log, so two events in one second stay apart.
+  const recent = deps.events.slice(-20)
+  const first = deps.events.length - recent.length
+  for (let i = recent.length - 1; i >= 0; i--) addRow(recent[i] as PaneEventLine, first + i)
+  // The error the header opens keeps its row, even when it is older than the newest twenty.
+  if (errorIndex !== undefined && errorIndex < first) addRow(deps.events[errorIndex] as PaneEventLine, errorIndex)
+
+  function addRow(event: PaneEventLine, index: number): void {
     const time = hhmm(event.ts, deps.now)
+    const key = activityKey(event, index)
+    const at = fullTime(event.ts, deps.now)
+    const push = (verb: PaneActivity['verb'], text: string, more: string[] = [], help?: string[]): void => {
+      activity.push({ key, time, verb, text, details: [at, ...more], ...(help === undefined ? {} : { help }) })
+    }
+    // A classifier error's details: what happened, the cause in plain words, and what to do.
+    const missed = (reason: string | undefined, detail: string | undefined): string[] => [
+      ...(detail === undefined || detail === '' ? [] : [`What happened: ${detail}`]),
+      ...errorHelp(reason, deps.pluginRoot),
+    ]
     if (event.type === 'rule_denied') {
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) activity.push({ time, verb: 'refused', text: rule.text })
+      if (rule !== undefined) push('refused', rule.text, ruleDetails(rule))
     } else if (event.type === 'rule_injected') {
       const n = event.ruleIds.length
-      activity.push({ time, verb: 'added', text: `${n} ${n === 1 ? 'rule' : 'rules'} to your prompt` })
+      const rules = event.ruleIds.map(id => rulesById.get(id)).filter((rule): rule is Rule => rule !== undefined)
+      push(
+        'added',
+        `${n} ${n === 1 ? 'rule' : 'rules'} to your prompt`,
+        rules.flatMap(rule => ruleDetails(rule)),
+      )
     } else if (event.type === 'offer_shown') {
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
-      if (offer !== undefined) activity.push({ time, verb: 'offered', text: offer.draft.text })
+      if (offer !== undefined) {
+        const more = [`Offer: ${offer.draft.text}`]
+        if (offer.note) more.push(`Note: ${offer.note}`)
+        push('offered', offer.draft.text, more)
+      }
     } else if (event.type === 'offer_accepted') {
       const rule = event.ruleId === undefined ? undefined : rulesById.get(event.ruleId)
       const offer = event.offerId === undefined ? undefined : offerById.get(event.offerId)
       const text = rule?.text ?? offer?.draft.text
-      if (text !== undefined) activity.push({ time, verb: 'saved', text })
+      if (text !== undefined) {
+        const more = [`Offer: ${offer?.draft.text ?? text}`]
+        const note = offer?.note ?? rule?.sourceRef
+        if (note) more.push(`Note: ${note}`)
+        if (event.ruleId !== undefined) more.push(`Became rule ${event.ruleId}`)
+        push('saved', text, more)
+      }
     } else if (event.type === 'rule_edited') {
       // Step 8.7: the event holds the id only; the text comes from the store.
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) activity.push({ time, verb: 'edited', text: rule.text })
+      if (rule !== undefined) push('edited', rule.text, ruleDetails(rule))
     } else if (event.type === 'rule_retired') {
       const rule = rulesById.get(event.ruleId)
-      if (rule !== undefined) activity.push({ time, verb: 'retired', text: rule.text })
+      if (rule !== undefined) push('retired', rule.text, ruleDetails(rule))
     } else if (event.type === 'classify_timeout') {
       // The view adds "Nothing was blocked." and keeps it when the line is cut.
-      activity.push({ time, verb: 'missed', text: 'The classifier timed out.' })
+      push('missed', 'The classifier timed out.', ['Reason: timeout'], missed('timeout', event.detail))
     } else if (event.type === 'classify_error') {
-      activity.push({ time, verb: 'missed', text: `${errorWords(event.reason)}.` })
+      push(
+        'missed',
+        `${errorWords(event.reason)}.`,
+        [`Reason: ${event.reason ?? 'unknown'}`],
+        missed(event.reason, event.detail),
+      )
     } else if (event.type === 'guard_error') {
-      activity.push({ time, verb: 'missed', text: 'The guard could not check a call.' })
+      push('missed', 'The guard could not check a call.', [`Reason: ${event.reason}`])
     } else if (event.type === 'review_batch') {
       // The auto-memory review (step 5.1): counts only, never a note's text.
       const stopped = event.stopped === undefined ? '' : ' Stopped.'
-      activity.push({
-        time,
-        verb: event.failed > 0 ? 'missed' : 'offered',
-        text: `Note review ${event.stage}, batch ${event.batch}: ${event.done} done, ${event.skipped} skipped, ${event.failed} failed.${stopped}`,
-      })
+      const more = [
+        `Stage ${event.stage}, batch ${event.batch}`,
+        `${event.done} done, ${event.skipped} skipped, ${event.failed} failed`,
+      ]
+      if (event.stopped !== undefined) more.push(`Stopped: ${String(event.stopped)}`)
+      push(
+        event.failed > 0 ? 'missed' : 'offered',
+        `Note review ${event.stage}, batch ${event.batch}: ${event.done} done, ${event.skipped} skipped, ${event.failed} failed.${stopped}`,
+        more,
+      )
     }
   }
 
@@ -655,6 +756,8 @@ export type PaneActionDeps = {
   cmemOnly?: CmemOnlyDeps
   /** When set, Remove note, Remove all proven and Restore act; without it they do nothing. */
   notes?: NoteRemoveDeps
+  /** Try again: reruns capture on the prompt the classifier last missed; without it the button does nothing. */
+  tryAgain?: () => void | Promise<void>
 }
 
 /** What Remove note and Restore need: the check, the files and the trial. */
@@ -805,6 +908,8 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     keep?: boolean
     /** The text to save instead of the draft's (Edit). */
     text?: string
+    /** The note's hash, when a note clash was settled, so the note check reads it as migrated. */
+    noteHash?: string
   }
 
   /**
@@ -852,6 +957,7 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
           ...(offer.draft.instead === undefined ? {} : { instead: offer.draft.instead }),
           // A note offer (step 5.1's review) saves as auto-memory with its note path.
           ...(offer.note ? { source: 'auto-memory' as const, sourceRef: offer.note } : { source: SOURCE }),
+          ...(options.noteHash === undefined ? {} : { noteHash: options.noteHash }),
           ...(replace ? { supersedes: offer.updates } : {}),
           ...(captured === undefined ? {} : { supersedesProject: captured }),
         })
@@ -868,12 +974,12 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
   }
 
   /**
-   * Keep both: adds the new rule beside the old one. On a note clash there is
-   * no new rule, only a note, so the offer goes and the rule stays as it is.
+   * Keep both: adds the new rule beside the old one. On a note clash that names
+   * no rule there is nothing to add beside, so the offer goes and nothing changes.
    */
   const keepBoth = async (id: string): Promise<boolean> => {
     const offer = await offerById(id)
-    if (offer !== undefined && offer.kind === 'clash' && offer.note != null) {
+    if (offer !== undefined && offer.kind === 'clash' && offer.note != null && offer.updates === null) {
       await dismiss(id, 'offer_dismissed')
       return true
     }
@@ -998,30 +1104,83 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     return { offer, rule }
   }
 
-  /** Note clash, Edit the rule: the rule takes the new text; the note is left as it is. */
-  const editClashRule = async (id: string, text: string): Promise<boolean> => {
+  /**
+   * The note's hash as it is now, read at press time; undefined when the offer
+   * has no note or the note cannot be read, so the rule is saved without one.
+   */
+  const noteHashOf = async (offer: Offer | undefined): Promise<string | undefined> => {
+    const fs = deps.notes?.check.fs
+    if (offer === undefined || !offer.note || fs === undefined) return undefined
+    try {
+      return sha256Hex(await fs.read(offer.note))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Note clash, Both apply: the note's rule is added beside the old one. When
+   * the old rule came from this same note it is marked settled for this version
+   * too, so the note check does not flag it again.
+   */
+  const bothApply = async (id: string): Promise<boolean> => {
+    const offer = await offerById(id)
+    const noteHash = await noteHashOf(offer)
+    const old = offer?.updates ? await ruleWithQuery(offer.updates) : undefined
+    const saved = await save(id, { keep: true, ...(noteHash === undefined ? {} : { noteHash }) })
+    if (saved && old !== undefined && noteHash !== undefined && offer?.note && old.sourceRef === offer.note) {
+      await deps.store.updateRule(queryOf(old), old.id, { noteHash })
+    }
+    return saved
+  }
+
+  /** Note clash, Use the note: the note's rule replaces the old one. */
+  const useNote = async (id: string): Promise<boolean> => {
+    const noteHash = await noteHashOf(await offerById(id))
+    return save(id, noteHash === undefined ? {} : { noteHash })
+  }
+
+  /** Note clash, Merge: one rule with the person's text replaces the old one; the note stays. */
+  const merge = async (id: string, text: string): Promise<boolean> => {
     if (text.trim() === '') {
       await toast(EMPTY_TEXT_TOAST)
       return false
     }
-    const found = await clashRule(id)
-    if (found === undefined) return false
-    await deps.store.updateRule(queryOf(found.rule), found.rule.id, { text: text.trim() })
-    await deps.store.removeOffer(id)
-    await forget(id)
-    await settle({ type: 'offer_accepted', offerId: id, ruleId: found.rule.id })
-    return true
+    const noteHash = await noteHashOf(await offerById(id))
+    return save(id, { text, ...(noteHash === undefined ? {} : { noteHash }) })
   }
 
-  /** Note clash, Retire the rule: the rule is retired; the note is left as it is. */
-  const retireClashRule = async (id: string): Promise<boolean> => {
+  /** What Keep the rule says when the rule already stands for another note. */
+  const LINKED_ELSEWHERE = 'This rule is already linked to another note; the note stays as it is.'
+
+  /**
+   * Note clash, Keep the rule: the rule stays as it is and the note is linked
+   * to it, so the note check reads the note as migrated into this rule. A rule
+   * linked to another note keeps that link; the offer goes.
+   */
+  const keepRule = async (id: string): Promise<boolean> => {
     const found = await clashRule(id)
     if (found === undefined) return false
-    if (await noteIsRemoved(found.rule)) {
-      await toast('Its note was removed. Restore the note first, then retire the rule.')
+    const note = found.offer.note
+    if (!note) {
+      await dismiss(id, 'offer_dismissed')
+      return true
+    }
+    if (found.rule.sourceRef && found.rule.sourceRef !== note) {
+      await toast(LINKED_ELSEWHERE)
+      await dismiss(id, 'offer_dismissed')
+      return true
+    }
+    const noteHash = await noteHashOf(found.offer)
+    const updated = await deps.store.updateRule(queryOf(found.rule), found.rule.id, {
+      source: 'auto-memory',
+      sourceRef: note,
+      ...(noteHash === undefined ? {} : { noteHash }),
+    })
+    if (updated === undefined) {
+      await toast('The rule this offer names is gone.')
       return false
     }
-    await deps.store.retireRule(queryOf(found.rule), found.rule.id)
     await deps.store.removeOffer(id)
     await forget(id)
     await settle({ type: 'offer_accepted', offerId: id, ruleId: found.rule.id })
@@ -1268,15 +1427,17 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onReplace: id => guarded($, () => oneAtATime(id, () => save(id))),
     onKeepBoth: id => guarded($, () => oneAtATime(id, () => keepBoth(id))),
     onKeepOld: id => guarded($, () => oneAtATime(id, () => dismiss(id, 'offer_dismissed'))),
-    onEditRule: (id, text) => guarded($, () => oneAtATime(id, () => editClashRule(id, text))),
-    onRetireRule: id => guarded($, () => oneAtATime(id, () => retireClashRule(id))),
+    onBothApply: id => guarded($, () => oneAtATime(id, () => bothApply(id))),
+    onUseNote: id => guarded($, () => oneAtATime(id, () => useNote(id))),
+    onMerge: (id, text) => guarded($, () => oneAtATime(id, () => merge(id, text))),
+    onKeepRule: id => guarded($, () => oneAtATime(id, () => keepRule(id))),
     onRuleEdit: (id, text) => guarded($, () => updateRule(id, { text })),
     onRuleSetHard: (id, hard) =>
       guarded($, async () => {
         const rule = await ruleWithQuery(id)
         if (rule === undefined) return
         if (hard && !hasToolCondition(rule.when)) {
-          await toast('This rule has no tool condition, so it cannot be made hard.')
+          await toast('This rule has no tool condition, so it cannot block a tool call.')
           return
         }
         const updated = await deps.store.updateRule(queryOf(rule), id, { hard })
@@ -1305,6 +1466,10 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       guarded($, async () => {
         await update($, toolNotice, () => null)
         await redraw()
+      }),
+    onTryAgain: () =>
+      guarded($, async () => {
+        if (deps.tryAgain !== undefined) await deps.tryAgain()
       }),
   }
 }

@@ -2,7 +2,7 @@ import type { Atom } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { PANE_ROWS, renderPaneView } from '../src/pane'
-import type { PaneHandlers, PaneModel, PaneOffer, PaneRule, PaneViewStore } from '../src/pane'
+import type { PaneActivity, PaneHandlers, PaneModel, PaneOffer, PaneRule, PaneViewStore } from '../src/pane'
 
 const VIEW = 'cmem-view'
 /**
@@ -43,8 +43,10 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onReplace',
     'onKeepBoth',
     'onKeepOld',
-    'onEditRule',
-    'onRetireRule',
+    'onBothApply',
+    'onUseNote',
+    'onMerge',
+    'onKeepRule',
     'onRuleEdit',
     'onRuleSetHard',
     'onRuleRetire',
@@ -58,6 +60,7 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onCmemOnlyOn',
     'onCmemOnlyCancel',
     'onCmemOnlyKeep',
+    'onTryAgain',
   ]
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),
@@ -117,7 +120,7 @@ const CLASH_OFFER: PaneOffer = {
   text: 'Run tests on CI, not locally',
   scope: 'project',
   canBeHard: false,
-  old: { text: 'Run tests on CI, not locally', source: 'hard · this project · fired 4' },
+  old: { text: 'Run tests on CI, not locally', source: 'this project · fired 4' },
   note: { path: 'my-app · memory/testing.md', text: 'Run the unit tests locally before each commit' },
 }
 
@@ -130,6 +133,45 @@ const RULES: PaneRule[] = [
   rule('r-2', 'user', 'Answer in British English', { fired: 12 }),
   rule('r-3', 'project', 'Run tests on CI, not locally', { hard: true, fired: 4 }),
   rule('r-4', 'project', 'Use pnpm, not npm, in this repo', { fired: 9 }),
+]
+
+/** Activity rows, newest first, each with its key and the lines its Details show. */
+const ACTIVITY: PaneActivity[] = [
+  {
+    key: 'a-1',
+    time: '21:22',
+    verb: 'refused',
+    text: 'Run tests on CI, not locally',
+    details: ['2026-12-05 21:22:04', 'Rule: Run tests on CI, not locally', 'Scope: project my-app', 'Kind: blocks a tool call that breaks it', 'Fired 4'],
+  },
+  {
+    key: 'a-2',
+    time: '21:22',
+    verb: 'added',
+    text: '2 rules to your prompt',
+    details: ['2026-12-05 21:22:01', '2 rules: Answer in British English; Run tests on CI, not locally'],
+  },
+  {
+    key: 'a-3',
+    time: '21:20',
+    verb: 'offered',
+    text: 'Answer in British English',
+    details: ['2026-12-05 21:20:40', 'Offer: Answer in British English'],
+  },
+  {
+    key: 'a-4',
+    time: '21:18',
+    verb: 'saved',
+    text: 'Use pnpm, not npm, in this repo',
+    details: ['2026-12-05 21:18:12', 'Offer: Use pnpm, not npm, in this repo', 'Became rule r-4'],
+  },
+  {
+    key: 'a-5',
+    time: '21:05',
+    verb: 'missed',
+    text: 'The classifier timed out.',
+    details: ['2026-12-05 21:05:33', 'Reason: timeout'],
+  },
 ]
 
 /** Text from a drawn element: strings joined, Buttons as `[ label ]` unless plain. */
@@ -256,7 +298,7 @@ test('new offer: heading, quoted rule, scope, when, buttons and the other offers
     'Scope: this project (my-app) · change',
     'When: Bash commands that mention npm',
     ' ',
-    '[ Save ][ Edit ][ Make hard ][ Dismiss ]',
+    '[ Save ][ Edit ][ Block if broken ][ Dismiss ]',
     ' ',
     'Up next: 1 offer',
   ])
@@ -287,7 +329,7 @@ test('dismiss question replaces the buttons and answers with a reason', async ($
   await ui.unmount()
 })
 
-test('Make hard preview: the count, the calls and Save as hard', async ($, on) => {
+test('Block if broken preview: the count, the calls and Save as blocking', async ($, on) => {
   const offer: PaneOffer = {
     ...NEW_OFFER,
     hardPreview: { total: 14, count: 1, calls: ['Bash: npm install left-pad'] },
@@ -295,36 +337,74 @@ test('Make hard preview: the count, the calls and Save as hard', async ($, on) =
   const { ui } = await mountView($, on, { ...baseModel(), offers: [offer] })
   const drawn = await lines(ui)
   show('make hard preview', drawn)
-  expect(drawn).toContain('This rule would refuse 1 of the last 14 tool calls.')
+  expect(drawn).toContain('If saved as blocking, this rule would have blocked 1 of the last 14 tool calls.')
   expect(drawn).toContain('Bash: npm install left-pad')
-  expect(drawn).toContain('[ Save as hard ]')
+  expect(drawn).toContain('[ Save as blocking ]')
   expect(await ui.find({ key: 'hard-o-1' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('update offer: old and new with Replace, Keep both and Keep old', async ($, on) => {
+test('update offer: old and new with Use new, Keep both and Keep old, and the hint', async ($, on) => {
   const { ui } = await mountView($, on, { ...baseModel(), offers: [UPDATE_OFFER] })
   const drawn = await lines(ui)
   show('update', drawn)
   expect(drawn).toContain('Update to a rule you have')
-  expect(drawn).toContain('Old: Write commit messages in the past tense')
-  expect(drawn).toContain('yours · fired 31')
-  expect(drawn).toContain('New: Write commit messages in the present tense')
-  expect(drawn).toContain('heard just now')
-  expect(drawn).toContain('[ Replace ][ Keep both ][ Keep old ]')
+  expect(drawn).toContain('Old · yours · fired 31')
+  expect(drawn).toContain('Write commit messages in the past tense')
+  expect(drawn).toContain('New · heard just now')
+  expect(drawn).toContain('Write commit messages in the present tense')
+  expect(drawn).toContain('[ Use new ][ Keep both ][ Keep old ]')
+  expect((await ui.find({ key: 'update-actions-o-3' }))?.props.columnGap).toBe(2)
+  expect(drawn).toContain(
+    'Use new replaces the old rule · Keep both saves the new one as well · Keep old drops this offer',
+  )
+  expect((await ui.find({ type: 'Text', text: /^Use new replaces the old rule/ }))?.props.dimColor).toBe(true)
   await ui.unmount()
 })
 
-test('note clash: the note, the rule and their three buttons', async ($, on) => {
+test('note clash: the note, the rule, their four buttons, the hint and the Merge field', async ($, on) => {
   const { ui } = await mountView($, on, { ...baseModel(), offers: [CLASH_OFFER] })
   const drawn = await lines(ui)
   show('note clash', drawn)
   expect(drawn).toContain('Clash: a memory note and a rule disagree')
-  expect(drawn).toContain('Note: Run the unit tests locally before each commit')
-  expect(drawn).toContain('my-app · memory/testing.md')
-  expect(drawn).toContain('Rule: Run tests on CI, not locally')
-  expect(drawn).toContain('hard · this project · fired 4')
-  expect(drawn).toContain('[ Edit the rule ][ Keep both ][ Retire the rule ]')
+  // Each side is its own block: label and source, then the text, a blank row between them.
+  const at = drawn.indexOf('Memory note · my-app · memory/testing.md')
+  expect(drawn.slice(at, at + 5)).toEqual([
+    'Memory note · my-app · memory/testing.md',
+    'Run the unit tests locally before each commit',
+    ' ',
+    'Rule · this project · fired 4',
+    'Run tests on CI, not locally',
+  ])
+  expect(drawn).toContain('[ Both apply ][ Use the note ][ Merge ][ Keep the rule ]')
+  expect((await ui.find({ key: 'clash-actions-o-4' }))?.props.columnGap).toBe(2)
+  expect((await ui.find({ key: 'both-o-4' }))?.props.variant).toBe('primary')
+  expect(drawn).toContain(
+    'Both apply keeps both · Use the note replaces the rule · Merge edits one rule from both · Keep the rule links the note to it',
+  )
+  expect((await ui.find({ type: 'Text', text: /^Both apply keeps both/ }))?.props.dimColor).toBe(true)
+  // Merge opens a field prefilled with the rule, says what is replaced, and turns into Cancel merge.
+  await ui.press({ plugin: OWNER, key: 'merge-o-4' })
+  const merging = await lines(ui)
+  show('note clash merging', merging)
+  expect(merging).toContain('Merged rule (replaces the rule; the memory note stays as it is):')
+  expect((await ui.find({ key: 'merge-field-o-4' }))?.props.value).toBe('Run tests on CI, not locally')
+  expect(merging).toContain('[ Both apply ][ Use the note ][ Cancel merge ][ Keep the rule ]')
+  await ui.press({ plugin: OWNER, key: 'merge-o-4' })
+  expect(await ui.find({ key: 'merge-field-o-4' })).toBeUndefined()
+  expect(await lines(ui)).toContain('[ Both apply ][ Use the note ][ Merge ][ Keep the rule ]')
+  await ui.unmount()
+})
+
+test('note clash between two notes with no rule: only Keep both', async ($, on) => {
+  const offer: PaneOffer = { ...CLASH_OFFER, noRule: true }
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [offer] })
+  const drawn = await lines(ui)
+  expect(drawn).toContain('[ Keep both ]')
+  expect(await ui.find({ key: 'both-o-4' })).toBeUndefined()
+  expect(await ui.find({ key: 'merge-o-4' })).toBeUndefined()
+  await ui.press({ plugin: OWNER, key: 'keep-both-o-4' })
+  expect(calls).toEqual([['onKeepBoth', 'o-4']])
   await ui.unmount()
 })
 
@@ -341,12 +421,12 @@ test('rules: filter, two groups, marks, the action row and the note tags', async
   expect(drawn).toContain('Filter: ▏type to filter')
   expect(drawn).toContain('Yours (4)')
   expect(drawn).toContain('This project · my-app (2)')
-  expect(drawn).toContain('● hard  Run tests on CI, not locally   fired 4')
+  expect(drawn).toContain('● blocks  Run tests on CI, not locally   fired 4')
   expect(drawn).toContain('○  Write commit messages in the past tense   fired 31')
   expect(drawn).toContain('○  Keep answers short   fired 0  [proven]')
   expect(drawn).toContain('○  Use tabs in Go files   note removed 20 Dec · [ Restore ]')
   expect(drawn).toContain('[ Remove all proven (1) ]')
-  expect(drawn).toContain('Selected: [ Edit ][ Make hard ][ Retire ]')
+  expect(drawn).toContain('Selected: [ Edit ][ Block if broken ][ Retire ]')
   await ui.unmount()
 })
 
@@ -457,10 +537,10 @@ test('rules from notes: migrated, differs and clash tags', async ($, on) => {
   show('rules from notes', drawn)
   expect(drawn).toContain('○  Use pnpm, not npm, in this repo   fired 0  [migrated]')
   expect(drawn).toContain('○  Run the linter before commits   fired 0  [differs]')
-  expect(drawn).toContain('● hard  Run tests on CI, not locally   fired 4  [clash]')
-  // The selected rule is hard here, so the row offers Make soft.
+  expect(drawn).toContain('● blocks  Run tests on CI, not locally   fired 4  [clash]')
+  // The selected rule blocks here, so the row offers Stop blocking.
   await ui.press({ plugin: OWNER, key: 'rule-r-9' })
-  expect(await lines(ui)).toContain('Selected: [ Edit ][ Make soft ][ Retire ]')
+  expect(await lines(ui)).toContain('Selected: [ Edit ][ Stop blocking ][ Retire ]')
   await ui.unmount()
 })
 
@@ -468,23 +548,18 @@ test('activity: newest first, refused in the accent, missed dim', async ($, on) 
   const model: PaneModel = {
     ...baseModel(),
     rules: RULES,
-    activity: [
-      { time: '21:22', verb: 'refused', text: 'Run tests on CI, not locally' },
-      { time: '21:22', verb: 'added', text: '2 rules to your prompt' },
-      { time: '21:20', verb: 'offered', text: 'Answer in British English' },
-      { time: '21:18', verb: 'saved', text: 'Use pnpm, not npm, in this repo' },
-      { time: '21:05', verb: 'missed', text: 'The classifier timed out after 1.5 s.' },
-    ],
+    activity: ACTIVITY,
   }
   const { ui, values } = await mountView($, on, model)
   await ui.press({ plugin: OWNER, key: 'tab-activity' })
   expect(values.get('paneTab')).toBe('activity')
   const drawn = await lines(ui)
   show('activity', drawn)
-  expect(below(drawn)[1]).toBe('21:22  refused  Run tests on CI, not locally')
-  expect(below(drawn)[2]).toBe('21:22  added    2 rules to your prompt')
+  expect(below(drawn)[1]).toBe('  21:22  refused  Run tests on CI, not locally')
+  expect(below(drawn)[2]).toBe('  21:22  added    2 rules to your prompt')
+  expect(drawn.includes('Details')).toBe(false)
   // At 60 columns the reason is cut, never the words that say nothing was blocked.
-  const missedLine = drawn.find(line => line.startsWith('21:05  missed   The classifier'))
+  const missedLine = drawn.find(line => line.startsWith('  21:05  missed   The classifier'))
   expect(missedLine?.endsWith(' Nothing was blocked.')).toBe(true)
   expect((missedLine ?? '').length).toBeLessThanOrEqual(COLS)
   const refused = await ui.find({ type: 'Text', text: /^refused/ })
@@ -492,6 +567,40 @@ test('activity: newest first, refused in the accent, missed dim', async ($, on) 
   const missed = await ui.find({ type: 'Text', text: /^missed/ })
   expect(missed?.props.dimColor).toBe(true)
   expect(missed?.props.color).toBeUndefined()
+  await ui.unmount()
+})
+
+test('activity details: a press shows the row details, a second press hides them', async ($, on) => {
+  const model: PaneModel = { ...baseModel(), rules: RULES, activity: ACTIVITY }
+  const { ui, values } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'tab-activity' })
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-1' })
+  expect(values.get('selectedActivity')).toBe('a-1')
+  const drawn = await lines(ui)
+  show('activity details', drawn)
+  expect(below(drawn)[1]).toBe('› 21:22  refused  Run tests on CI, not locally')
+  expect(below(drawn)[2]).toBe('  21:22  added    2 rules to your prompt')
+  const at = drawn.indexOf('Details')
+  expect(at).toBeGreaterThan(0)
+  expect(drawn.slice(at + 1, at + 4)).toEqual([
+    '2026-12-05 21:22:04',
+    'Rule: Run tests on CI, not locally',
+    'Scope: project my-app',
+  ])
+  expect((await ui.find({ type: 'Text', text: /^Details$/ }))?.props.bold).toBe(true)
+  expect((await ui.find({ key: 'activity-detail-0' }))?.props.paddingLeft).toBe(2)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  // Another row moves the selection; the selected row again clears it.
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-2' })
+  const moved = await lines(ui)
+  expect(below(moved)[2]).toBe('› 21:22  added    2 rules to your prompt')
+  // A detail line wider than the pane is cut, not wrapped.
+  expect(moved.some(line => line.startsWith('2 rules: Answer in British English; Run tests on CI'))).toBe(true)
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-2' })
+  expect(values.get('selectedActivity')).toBe(null)
+  const closed = await lines(ui)
+  expect(closed.includes('Details')).toBe(false)
+  expect(below(closed)[2]).toBe('  21:22  added    2 rules to your prompt')
   await ui.unmount()
 })
 
@@ -552,6 +661,70 @@ test('error: the status line and the notice', async ($, on) => {
   expect(drawn).toContain('The classifier could not be reached at 21:05: openrouter.ai did not answer.')
   expect(drawn).toContain('Nothing was blocked. Your saved rules still apply.')
   expect(drawn).toContain('CMem tries again with your next prompt.')
+  await ui.unmount()
+})
+
+/** A model with a classifier error whose Activity row carries the guidance. */
+function errorModel(): PaneModel {
+  const model = baseModel()
+  model.status = {
+    ...model.status,
+    classifier: 'error',
+    lastError: { text: 'both models were slow to answer', time: '21:05', key: 'a-5' },
+  }
+  model.rules = RULES
+  model.activity = ACTIVITY.map(row =>
+    row.key === 'a-5'
+      ? {
+          ...row,
+          help: [
+            'What happened: waited 15.0 s; tried 2 models; request 1.2 kB',
+            'Cause: both models were slow to answer.',
+            'What to do: nothing to fix on your side; use Try again.',
+          ],
+        }
+      : row,
+  )
+  return model
+}
+
+test('error: a press on the header error opens Activity with its row and the guidance', async ($, on) => {
+  const { ui, values } = await mountView($, on, errorModel())
+  await ui.press({ plugin: OWNER, key: 'status-error' })
+  expect(values.get('paneTab')).toBe('activity')
+  expect(values.get('selectedActivity')).toBe('a-5')
+  const drawn = await lines(ui)
+  show('error opened', drawn)
+  expect(drawn).toContain('Details')
+  expect(drawn).toContain('Cause: both models were slow to answer.')
+  expect(drawn).toContain('What to do: nothing to fix on your side; use Try again.')
+  // No prompt is held, so there is nothing to try again.
+  expect(await ui.find({ key: 'try-again' })).toBeUndefined()
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  // The notice's first line opens the same row.
+  values.set('selectedActivity', null)
+  values.set('paneTab', 'rules')
+  await ui.redraw()
+  await ui.press({ plugin: OWNER, key: 'notice-error' })
+  expect(values.get('paneTab')).toBe('activity')
+  expect(values.get('selectedActivity')).toBe('a-5')
+  await ui.unmount()
+})
+
+test('error: Try again shows for the missed prompt and calls its handler', async ($, on) => {
+  const { ui, values, calls } = await mountView($, on, errorModel())
+  values.set('missedPrompt', 'always use pnpm here')
+  await ui.redraw()
+  await ui.press({ plugin: OWNER, key: 'status-error' })
+  const drawn = await lines(ui)
+  show('error try again', drawn)
+  expect(drawn).toContain('[ Try again ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'try-again' })
+  expect(calls).toEqual([['onTryAgain']])
+  // Another row has no Try again.
+  await ui.press({ plugin: OWNER, key: 'activity-row-a-1' })
+  expect(await ui.find({ key: 'try-again' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -675,7 +848,7 @@ test('a key-like text is masked in every place it is drawn', async ($, on) => {
     ...baseModel(),
     offers: [{ ...NEW_OFFER, text: `Use the key ${key} for calls` }],
     rules: [rule('r-k', 'user', `Never print ${key}`)],
-    activity: [{ time: '21:00', verb: 'saved', text: `Key ${key}` }],
+    activity: [{ key: 'a-k', time: '21:00', verb: 'saved', text: `Key ${key}`, details: [`Offer: Key ${key}`] }],
   }
   const { ui } = await mountView($, on, model)
   for (const tab of ['tab-offers', 'tab-rules', 'tab-activity']) {
@@ -717,7 +890,7 @@ test('offer handlers: save, edit, scope, make hard, save as hard and paging', as
   await ui.unmount()
 })
 
-test('an offer against CLAUDE.md asks Save anyway for Save, Save as hard and an edit', async ($, on) => {
+test('an offer against CLAUDE.md asks Save anyway for Save, Save as blocking and an edit', async ($, on) => {
   const offer: PaneOffer = { ...NEW_OFFER, contradicts: true }
   const model = { ...baseModel(), offers: [offer] }
   const { ui, calls, box } = await mountView($, on, model)
@@ -743,7 +916,7 @@ test('an offer against CLAUDE.md asks Save anyway for Save, Save as hard and an 
   await ui.press({ plugin: OWNER, key: 'save-anyway-o-1' })
   expect(calls[1]).toEqual(['onEdit', 'o-1', 'Use npm here'])
 
-  // Save as hard: the question first, then onSaveAsHard.
+  // Save as blocking: the question first, then onSaveAsHard.
   box.model = { ...model, offers: [{ ...offer, hardPreview: { total: 0, count: 0, calls: [] } }] }
   await ui.redraw()
   await ui.press({ plugin: OWNER, key: 'hard-save-o-1' })
@@ -757,25 +930,29 @@ test('an offer against CLAUDE.md asks Save anyway for Save, Save as hard and an 
   await ui.unmount()
 })
 
-test('update and clash handlers: replace, keep both, keep old, edit and retire the rule', async ($, on) => {
+test('update and clash handlers: use new, keep both, keep old, both apply, use the note, keep the rule, merge', async ($, on) => {
   const model = { ...baseModel(), offers: [UPDATE_OFFER, CLASH_OFFER] }
   const { ui, calls } = await mountView($, on, model)
   await ui.press({ plugin: OWNER, key: 'replace-o-3' })
   await ui.press({ plugin: OWNER, key: 'keep-both-o-3' })
   await ui.press({ plugin: OWNER, key: 'keep-old-o-3' })
   await ui.press({ plugin: OWNER, key: 'offer-next' })
-  await ui.press({ plugin: OWNER, key: 'keep-both-o-4' })
-  await ui.press({ plugin: OWNER, key: 'retire-rule-o-4' })
-  await ui.press({ plugin: OWNER, key: 'edit-rule-o-4' })
-  await ui.input({ plugin: OWNER, key: 'edit-rule-field-o-4', text: 'Run unit tests locally', kind: 'submit' })
+  await ui.press({ plugin: OWNER, key: 'both-o-4' })
+  await ui.press({ plugin: OWNER, key: 'use-note-o-4' })
+  await ui.press({ plugin: OWNER, key: 'keep-rule-o-4' })
+  await ui.press({ plugin: OWNER, key: 'merge-o-4' })
+  await ui.input({ plugin: OWNER, key: 'merge-field-o-4', text: 'Run unit tests locally', kind: 'submit' })
   expect(calls).toEqual([
     ['onReplace', 'o-3'],
     ['onKeepBoth', 'o-3'],
     ['onKeepOld', 'o-3'],
-    ['onKeepBoth', 'o-4'],
-    ['onRetireRule', 'o-4'],
-    ['onEditRule', 'o-4', 'Run unit tests locally'],
+    ['onBothApply', 'o-4'],
+    ['onUseNote', 'o-4'],
+    ['onKeepRule', 'o-4'],
+    ['onMerge', 'o-4', 'Run unit tests locally'],
   ])
+  // A merge that saves closes the field.
+  expect(await ui.find({ key: 'merge-field-o-4' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -815,15 +992,18 @@ test('first-run handlers: review and not now', async ($, on) => {
   await ui.unmount()
 })
 
-test('note clash in shadow mode: Keep both is drawn dim and does nothing', async ($, on) => {
+test('note clash in shadow mode: its buttons are drawn dim and do nothing', async ($, on) => {
   const model = baseModel()
   model.status = { ...model.status, shadow: true }
   model.offers = [CLASH_OFFER]
   const { ui, calls } = await mountView($, on, model)
-  const keepBoth = await ui.find({ key: `keep-both-${CLASH_OFFER.id}` })
-  expect(keepBoth?.props.dimColor).toBe(true)
-  await ui.press({ plugin: OWNER, key: `keep-both-${CLASH_OFFER.id}` })
+  for (const name of ['both', 'use-note', 'merge', 'keep-rule']) {
+    const key = `${name}-${CLASH_OFFER.id}`
+    expect((await ui.find({ key }))?.props.dimColor).toBe(true)
+    await ui.press({ plugin: OWNER, key })
+  }
   expect(calls).toEqual([])
+  expect(await ui.find({ key: `merge-field-${CLASH_OFFER.id}` })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -832,11 +1012,13 @@ test('a missed line from the model keeps "Nothing was blocked." when cut', async
     ...baseModel(),
     rules: RULES,
     // The model's text, which leaves the tail to the view.
-    activity: [{ time: '21:26', verb: 'missed', text: 'OpenRouter sent an answer that could not be read.' }],
+    activity: [
+      { key: 'a-m', time: '21:26', verb: 'missed', text: 'OpenRouter sent an answer that could not be read.', details: [] },
+    ],
   }
   const { ui } = await mountView($, on, model)
   await ui.press({ plugin: OWNER, key: 'tab-activity' })
-  const line = (await lines(ui)).find(item => item.startsWith('21:26  missed'))
+  const line = (await lines(ui)).find(item => item.startsWith('  21:26  missed'))
   expect(line?.endsWith(' Nothing was blocked.')).toBe(true)
   expect((line ?? '').length).toBeLessThanOrEqual(COLS)
   await ui.unmount()

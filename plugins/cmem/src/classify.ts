@@ -1,7 +1,7 @@
 /**
- * The live classifier client: one OpenRouter call per candidate prompt, raced
- * against an 8 s timeout, never retried, failing open. Network, clock and log
- * are injected, so the hook passes `$.http.fetch` and `$.clock.sleep` and the
+ * The live classifier client: one OpenRouter call per candidate prompt, and a
+ * second one on the fallback model when the first is slow (a hedged request),
+ * capped at 15 s, failing open. Network, clock and log are injected, so the hook passes `$.http.fetch` and `$.clock.sleep` and the
  * tests pass fakes. The body always comes from `buildClassifyRequest`.
  */
 
@@ -13,11 +13,17 @@ import { ABOUT_VALUES, CLASSIFY_SCHEMA, COVERED_VALUES, buildClassifyRequest } f
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 
 /**
- * How long the classifier may take, in milliseconds. Live capture runs after the
- * prompt has entered, so this wait never holds the user up; step 6.2 measured
- * the primary model's worst call at about 3 s.
+ * How long the classifier may take in all, in milliseconds. Live capture runs
+ * after the prompt has entered, so this wait never holds the user up.
  */
-export const CLASSIFY_TIMEOUT_MS = 8000
+export const CLASSIFY_TIMEOUT_MS = 15000
+
+/**
+ * How long the primary model gets before the fallback is sent too. Step 6.2
+ * measured the primary's worst call at about 3 s; a provider that stalls goes
+ * past that, and OpenRouter's own fallback only acts on errors, not on slowness.
+ */
+export const HEDGE_AFTER_MS = 4000
 
 /** The parts of a fetch answer the client reads. */
 export type ClassifyResponse = { status: number; text(): Promise<string> }
@@ -60,9 +66,11 @@ export type ClassifyInput = {
   log: (event: ClassifyErrorEvent) => void
   /** The user's CLAUDE.md text (step 8.5), for `covered`; '' or absent when none. */
   instructions?: string
+  /** The clock for the "waited" part of an error's detail; `Date.now` when absent. */
+  now?: () => number
 }
 
-const DETAIL_MAX = 200
+const DETAIL_MAX = 300
 
 const TIMEOUT = Symbol('timeout')
 
@@ -114,52 +122,50 @@ function isNoEndpoints(status: number, text: string): boolean {
   return /no (?:allowed )?(?:providers?|endpoints?)/.test(t) || /data policy/.test(t)
 }
 
-/**
- * Classifies one prompt. Returns the answer and the model that gave it, or
- * `undefined` after logging exactly one `classify_error` event.
- */
-export async function classify({ prompt, rules, key, fetch, sleep, log, instructions }: ClassifyInput): Promise<ClassifyResult | undefined> {
-  const { primary, fallback } = MODELS_CONFIG.picked
-  const body = buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback], instructions })
+/** One request's outcome: an answer, or why it failed (never thrown). */
+type Attempt =
+  | { ok: true; result: ClassifyResult }
+  | { ok: false; reason: ClassifyErrorReason; detail?: string }
 
-  const fail = (reason: ClassifyErrorReason, detail?: string): undefined => {
-    const event: ClassifyErrorEvent = { type: 'classify_error', reason }
-    if (detail) event.detail = maskKeys(detail).slice(0, DETAIL_MAX)
-    log(event)
-    return undefined
-  }
+/** Which request it was: the primary model, or the second one sent after the hedge wait. */
+type Who = 'primary' | 'hedge'
 
-  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
-  const call = (async () => {
-    const res = await fetch(OPENROUTER_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      ...(controller ? { signal: controller.signal } : {}),
-    })
-    return { status: res.status, text: await res.text() }
-  })()
-  // A late failure after the race is decided must not be an unhandled rejection.
-  call.catch(() => {})
+/** How much a failure tells the user; the most useful one is reported when both fail. */
+function rank(reason: ClassifyErrorReason): number {
+  if (reason === 'no_endpoints' || reason.startsWith('http_')) return 3
+  if (reason === 'bad_json') return 2
+  if (reason === 'network') return 1
+  return 0
+}
 
-  let outcome: { status: number; text: string } | typeof TIMEOUT
-  try {
-    outcome = await Promise.race([call, sleep(CLASSIFY_TIMEOUT_MS).then(() => TIMEOUT)])
-  } catch {
-    controller?.abort()
-    return fail('network')
-  }
-  if (outcome === TIMEOUT) {
-    controller?.abort()
-    return fail('timeout')
-  }
+/** A refused key or an empty account fails the same way on any model, so no second request. */
+function isFinal(reason: ClassifyErrorReason): boolean {
+  return reason === 'http_401' || reason === 'http_402' || reason === 'http_403'
+}
 
-  const { status, text } = outcome
+/** "2.1 s" under ten seconds, "15 s" above. */
+function seconds(ms: number): string {
+  const s = Math.max(0, ms) / 1000
+  return s < 10 ? `${(Math.round(s * 10) / 10).toFixed(1)} s` : `${Math.round(s)} s`
+}
+
+/** "14 k chars", or the exact count under a thousand. */
+function chars(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)} k chars` : `${n} chars`
+}
+
+/** "a", "a and b". */
+function both(names: readonly string[]): string {
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? '')
+}
+
+/** Reads one OpenRouter answer into an attempt. */
+function readAnswer(status: number, text: string, primary: string): Attempt {
+  const fail = (reason: ClassifyErrorReason, detail?: string): Attempt => ({ ok: false, reason, detail })
   if (status < 200 || status >= 300) {
     if (isNoEndpoints(status, text)) return fail('no_endpoints', sizeOf(text, status))
     return fail(`http_${status}`, sizeOf(text, status))
   }
-
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -182,7 +188,110 @@ export async function classify({ prompt, rules, key, fetch, sleep, log, instruct
     return fail('bad_json', sizeOf(content, status))
   }
   if (!isClassifyAnswer(answer)) return fail('bad_json', sizeOf(content, status))
-
   const model = typeof envelope.model === 'string' && envelope.model ? envelope.model : primary
-  return { answer, model }
+  return { ok: true, result: { answer, model } }
+}
+
+/**
+ * Classifies one prompt. Sends the primary model; when it has not answered
+ * after `HEDGE_AFTER_MS` (or fails in a way another model may not), also sends
+ * the fallback, takes the first good answer and aborts the other. Returns the
+ * answer and the model that gave it, or `undefined` after logging exactly one
+ * `classify_error` event, whose detail says how long it waited, which models
+ * were tried and how big the request was: never prompt text, never the key.
+ */
+export async function classify({ prompt, rules, key, fetch, sleep, log, instructions, now = Date.now }: ClassifyInput): Promise<ClassifyResult | undefined> {
+  const { primary, fallback } = MODELS_CONFIG.picked
+  const started = now()
+  const bodies: Record<Who, Record<string, unknown>> = {
+    primary: buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback], instructions }),
+    hedge: buildClassifyRequest({ model: fallback, prompt, rules, models: [fallback, primary], instructions }),
+  }
+  const modelOf: Record<Who, string> = { primary, hedge: fallback }
+  const size = JSON.stringify(bodies.primary).length
+
+  const controllers: Partial<Record<Who, { abort(): void }>> = {}
+  const pending = new Map<Who, Promise<{ who: Who; attempt: Attempt }>>()
+  const tried: Who[] = []
+  const send = (who: Who): void => {
+    tried.push(who)
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+    if (controller) controllers[who] = controller
+    const call = (async (): Promise<{ who: Who; attempt: Attempt }> => {
+      try {
+        const res = await fetch(OPENROUTER_URL, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodies[who]),
+          ...(controller ? { signal: controller.signal } : {}),
+        })
+        return { who, attempt: readAnswer(res.status, await res.text(), modelOf[who]) }
+      } catch {
+        return { who, attempt: { ok: false, reason: 'network' } }
+      }
+    })()
+    pending.set(who, call)
+  }
+  const abortAll = (): void => {
+    for (const who of pending.keys()) controllers[who]?.abort()
+    pending.clear()
+  }
+
+  const HEDGE = Symbol('hedge')
+  const hedgeAt = sleep(HEDGE_AFTER_MS).then(() => HEDGE)
+  const cap = sleep(CLASSIFY_TIMEOUT_MS).then(() => TIMEOUT)
+  const failures: { who: Who; reason: ClassifyErrorReason; detail?: string }[] = []
+  let timedOut = false
+
+  send('primary')
+  for (;;) {
+    // The hedge wait comes first, so a clock that fires everything at once still sends both.
+    const racers: Promise<{ who: Who; attempt: Attempt } | typeof HEDGE | typeof TIMEOUT>[] = []
+    if (!tried.includes('hedge')) racers.push(hedgeAt)
+    racers.push(cap, ...pending.values())
+    const next = await Promise.race(racers)
+    if (next === TIMEOUT) {
+      timedOut = true
+      abortAll()
+      break
+    }
+    if (next === HEDGE) {
+      send('hedge')
+      continue
+    }
+    pending.delete(next.who)
+    if (next.attempt.ok) {
+      abortAll()
+      return next.attempt.result
+    }
+    failures.push({ who: next.who, reason: next.attempt.reason, detail: next.attempt.detail })
+    if (next.who === 'primary' && !tried.includes('hedge') && !isFinal(next.attempt.reason)) send('hedge')
+    if (pending.size === 0) break
+  }
+
+  // Exactly one event: the most useful reason; on a tie, the primary's.
+  failures.sort((a, b) => rank(b.reason) - rank(a.reason) || (a.who === 'primary' ? -1 : 1))
+  const worst = failures[0]
+  const names = tried.map((who) => modelOf[who])
+  const waited = seconds(timedOut ? CLASSIFY_TIMEOUT_MS : now() - started)
+  let detail: string
+  if (!worst || worst.reason === 'timeout') {
+    detail = `waited ${waited}; ${both(names)} gave no answer; request ${chars(size)}`
+  } else {
+    const silent = timedOut ? tried.filter((who) => !failures.some((f) => f.who === who)).map((who) => modelOf[who]) : []
+    detail = [
+      worst.detail,
+      `waited ${waited}`,
+      `tried ${both(names)}`,
+      silent.length ? `${both(silent)} gave no answer` : '',
+      `request ${chars(size)}`,
+    ].filter(Boolean).join('; ')
+  }
+  const event: ClassifyErrorEvent = {
+    type: 'classify_error',
+    reason: worst ? worst.reason : 'timeout',
+    detail: maskKeys(detail).slice(0, DETAIL_MAX),
+  }
+  log(event)
+  return undefined
 }

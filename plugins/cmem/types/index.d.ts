@@ -42,6 +42,8 @@ export type Rule = {
   source: RuleSource
   /** The auto-memory file a rule came from, on an auto-memory rule only. */
   sourceRef?: string
+  /** The note's hash when the user settled a clash for that note version; note-check treats a match as migrated. */
+  noteHash?: string
   /** The id of the rule this one replaces, or null. */
   supersedes?: string | null
   status: RuleStatus
@@ -98,6 +100,8 @@ declare module 'claude-code' {
       offerIndex: number
       /** The rule the action row acts on, by id, or null for the first one shown. */
       selectedRule: string | null
+      /** The Activity row whose details are shown, by its key, or null. */
+      selectedActivity: string | null
       /** The Rules tab's filter text, as typed. */
       ruleFilter: string
       /** The offer whose "Why dismiss?" question is open, by id, or null. */
@@ -118,6 +122,8 @@ declare module 'claude-code' {
       saveAsk: string | null
       /** A remark about the user's own tool (step 8.5): its text, shown until Dismiss, or null. */
       toolNotice: { text: string } | null
+      /** The last prompt the classifier missed, for Try again; in memory only, never written. */
+      missedPrompt: string | null
     }
   }
 }

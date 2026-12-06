@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { CaptureClassifyInput, CaptureDeps, CaptureEvent, CMemSettings } from '../src/capture'
-import { DEFAULT_SETTINGS, capturePrompt, hearsSession } from '../src/capture'
+import { CHECKING_STATUS, DEFAULT_SETTINGS, HEARD_TOAST, capturePrompt, hearsSession, missedToast } from '../src/capture'
 import type { ClassifyAnswer, ClassifyErrorEvent } from '../src/classify'
 import type { KeyState } from '../src/key'
 import type { AddOfferInput } from '../src/store'
@@ -246,6 +246,59 @@ test('another classifier error logs one classify_error event', async () => {
 
   expect(run.events).toEqual([{ type: 'classify_error', reason: 'bad_json', detail: undefined }])
   expect(run.offers).toHaveLength(0)
+})
+
+/** A harness that also records the missed prompt and each clean check. */
+function watched(options: HarnessOptions = {}) {
+  const run = harness(options)
+  const missed: string[] = []
+  let checked = 0
+  run.deps.onMissed = text => {
+    missed.push(text)
+  }
+  run.deps.onChecked = () => {
+    checked++
+  }
+  return { ...run, missed, checked: () => checked }
+}
+
+test('the status reads checking while the classifier is asked; an offer toasts that CMem heard a rule', async () => {
+  const run = watched()
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.toasts).toEqual([HEARD_TOAST])
+  expect(HEARD_TOAST).toBe('CMem heard a rule. Save it in the CMem pane.')
+  expect(run.checked()).toBe(1)
+  expect(run.missed).toEqual([])
+})
+
+test('not a rule clears the status with no toast; a prompt the prefilter drops shows neither', async () => {
+  const run = watched({ reply: answer({ is_memory: false }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.toasts).toEqual([])
+  expect(run.checked()).toBe(1)
+
+  const dropped = watched()
+  await capturePrompt({ text: 'the cats are on the windowsill' }, dropped.deps)
+  expect(dropped.statuses).toEqual([])
+  expect(dropped.toasts).toEqual([])
+})
+
+test('an error clears the status, toasts the short reason and holds the prompt for Try again', async () => {
+  const detail = 'waited 15 s; a and b gave no answer; request 3 k chars'
+  const run = watched({ error: { type: 'classify_error', reason: 'timeout', detail } })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.events).toEqual([{ type: 'classify_timeout', detail }])
+  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.toasts).toEqual([missedToast('timeout')])
+  expect(run.toasts[0]).toBe(
+    'CMem could not check this prompt: both models were slow to answer. Open the CMem pane and click the error for details.',
+  )
+  expect(run.missed).toEqual([PROMPT])
+  expect(run.checked()).toBe(0)
 })
 
 test('the prompt enters before the classifier runs and passes through unchanged', async ($, on) => {

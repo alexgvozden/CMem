@@ -2,11 +2,13 @@
 
 CMem is a Claude Code plugin that remembers your rules.
 
-When you correct Claude, or say "always" or "never", CMem offers to save what you said as a rule. You see the offer in CMem's own pane. A rule you save is given to Claude again on later requests where it applies, so you do not have to repeat it. A hard rule goes further: it refuses a tool call that breaks it and tells Claude what to do instead.
+When you correct Claude, or say "always" or "never", CMem offers to save what you said as a rule. You see the offer in CMem's own pane. A rule you save is given to Claude again on later requests where it applies, so you do not have to repeat it. A blocking rule goes further: it refuses a tool call that breaks it and tells Claude what to do instead.
 
 CMem can also read your existing Claude Code auto-memory notes and offer rules from them.
 
 CMem uses a small model on OpenRouter to decide whether a prompt states a rule. For that you need your own OpenRouter API key.
+
+![The CMem pane showing an offer to save "Use pnpm, not npm, in this repo" as a project rule, with Save, Edit, Block if broken and Dismiss buttons](docs/images/pane-offer.png)
 
 ## Install
 
@@ -29,18 +31,18 @@ It prints `CMem loaded.`, the folder where your rules are kept, and whether your
 
 Set the key in your own terminal. Never paste it into the chat with Claude.
 
-The key script is in the installed plugin, in a folder named after the plugin's version (`0.1.0` below). If your version differs, change that part of the path.
+The key script is in the installed plugin, in a folder named after the plugin's version (`0.2.0` below). If your version differs, change that part of the path.
 
 Windows (PowerShell):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\plugins\cache\cmem\cmem\0.1.0\scripts\cmem-key.ps1" set
+powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\plugins\cache\cmem\cmem\0.2.0\scripts\cmem-key.ps1" set
 ```
 
 macOS and Linux (PowerShell 7, `pwsh`):
 
 ```sh
-pwsh -File ~/.claude/plugins/cache/cmem/cmem/0.1.0/scripts/cmem-key.ps1 set
+pwsh -File ~/.claude/plugins/cache/cmem/cmem/0.2.0/scripts/cmem-key.ps1 set
 ```
 
 The script asks for the key and hides what you type. The script has two more verbs:
@@ -80,7 +82,7 @@ The report is one HTML file, saved as `~/.claude/cmem/reports/stats-<date>.html`
 - rules given to Claude, and tool calls refused;
 - classifier timeouts and errors.
 
-## Soft and hard rules
+## Soft and blocking rules
 
 Each rule has a text, a scope and a `when`.
 
@@ -96,9 +98,9 @@ A soft rule is a reminder. When your prompt contains one of the rule's words, or
 - <rule text> Do instead: <instead>
 ```
 
-### Hard rules
+### Blocking rules
 
-A hard rule refuses a tool call. It matches on the tool name and the call's command or file path. When a call matches, CMem refuses it and tells Claude:
+A blocking rule refuses a tool call. It matches on the tool name and the call's command or file path. When a call matches, CMem refuses it and tells Claude:
 
 ```
 CMem rule <id>: <rule text>. Do instead: <instead>
@@ -106,7 +108,9 @@ CMem rule <id>: <rule text>. Do instead: <instead>
 
 You also see a short notice, and the refusal is listed in the pane.
 
-A rule can be made hard only when it names a tool or a pattern. Before you save a hard rule, CMem shows how many of your recent tool calls it would have refused. If CMem cannot check a call, it lets the call through.
+A rule can block only when it names a tool or a pattern. Press **Block if broken** on an offer, and before anything is saved CMem shows how many of your recent tool calls the rule would have blocked. Then press **Save as blocking**, or another button to save it as a soft rule. If CMem cannot check a call, it lets the call through.
+
+![Block if broken: the pane says the rule would have blocked 1 of the last 14 tool calls, names the call, and offers Save as blocking](docs/images/pane-make-hard.png)
 
 ## The pane
 
@@ -121,23 +125,35 @@ Each offer shows the rule text, its scope, and when it applies. You can:
 - **Save** it as a rule;
 - **Edit** the text first;
 - **change** the scope between user and project;
-- **Make hard**, when the rule names a tool or a pattern;
+- **Block if broken**, when the rule names a tool or a pattern;
 - **Dismiss** it. CMem asks why: "Not a rule" or "Not now".
 
 Some offers are about a rule you already have:
 
-- **An update.** Your prompt changes a saved rule. The offer shows the old and new text. You can choose **Replace**, **Keep both** or **Keep old**.
-- **A clash.** A new rule disagrees with a rule you have. The offer shows both.
+- **An update.** Your prompt changes a saved rule. The offer shows the old and new text. You can choose **Use new** (the new rule replaces the old one), **Keep both** (both rules apply) or **Keep old** (the offer goes away).
+- **A clash.** A new rule disagrees with a rule you have. The offer shows both. For a memory note that disagrees with a rule, see [Clash offers](#clash-offers).
+
+![An update offer: the old rule "Write commit messages in the past tense" and the new one in the present tense, with Use new, Keep both and Keep old](docs/images/pane-update.png)
 
 If you only repeat a rule you already saved, CMem makes no offer. It counts the repeat for `/cmem-stats`.
 
 ### Rules
 
-All your saved rules, grouped as "Yours" (user rules) and "This project". Type in the filter box to find one. For a rule you pick, you can **Edit** it, **Make hard** or **Make soft**, or **Retire** it. A retired rule no longer applies.
+All your saved rules, grouped as "Yours" (user rules) and "This project". Type in the filter box to find one. For a rule you pick, you can **Edit** it, turn blocking on or off with **Block if broken** or **Stop blocking**, or **Retire** it. A retired rule no longer applies.
+
+![The Rules tab: a filter box, user rules and project rules with how often each fired, one blocking rule, and a removed note with a Restore button](docs/images/pane-rules.png)
 
 ### Activity
 
-A list of what CMem did: rules given to Claude, tool calls refused, and classifier timeouts or errors.
+A list of what CMem did: rules given to Claude, tool calls refused, and classifier timeouts or errors. Pick a row to see its details: the full time, the whole rule with its scope and when it applies, the note an offer came from, or the reason for an error.
+
+![The Activity tab: a refused tool call, rules added to a prompt, an offer, a saved rule and a classifier timeout, each with its time](docs/images/pane-activity.png)
+
+![A picked Activity row: the full time, the rule's text, its scope, that it blocks a tool call that breaks it, and how often it fired](docs/images/pane-activity-details.png)
+
+When the classifier fails, the pane's header shows the error. Click it to open the error on the Activity tab: what happened, the cause in plain words and what to do. **Try again** checks the prompt it missed once more.
+
+![A classifier error opened from the header: what happened, the cause, what to do, and a Try again button](docs/images/pane-error-details.png)
 
 ## Your auto-memory notes
 
@@ -148,6 +164,8 @@ Claude Code keeps auto-memory notes in `~/.claude/projects/<project>/memory/`. C
 ### The first review
 
 When a session starts and you have notes not yet reviewed, the pane asks whether to review them and shows how many there are. Choose **Review** or **Not now**. After **Not now**, it stops asking. Each note goes to OpenRouter and comes back as an offer in the pane. A progress line shows the review as it runs.
+
+![The first-run question: review 37 memory notes from 5 projects, with Review and Not now](docs/images/pane-first-run.png)
 
 ### `/cmem-review` stages
 
@@ -180,11 +198,18 @@ To pick up where a review stopped, run the same stage again. Each review run sto
 
 ### Clash offers
 
-A clash offer shows a note and a rule that disagree, with the note's path. You can:
+A clash offer shows a note and a rule that disagree, with the note's path. Each choice ends with the note linked to a CMem rule, so you can later remove the note from the Rules tab:
 
-- **Edit the rule**;
-- **Keep both**;
-- **Retire the rule**.
+- **Both apply**: the note is saved as a rule of its own, and the rule you have stays.
+- **Use the note**: the note is saved as the rule, and the old rule is retired.
+- **Merge**: you write one rule from both. It replaces the old rule.
+- **Keep the rule**: the rule stays as it is, and the note is linked to it.
+
+The note itself is never changed.
+
+![A clash offer: a memory note and a saved rule side by side, with Both apply, Use the note, Merge and Keep the rule](docs/images/clash.png)
+
+![Merging a clash: a field holding the rule's text to edit into one rule, which replaces the rule and leaves the note as it is, with Cancel merge](docs/images/clash-merging.png)
 
 When two notes disagree and no rule is involved, the only choice is **Keep both**. You can then edit the notes yourself.
 
@@ -201,7 +226,7 @@ A note is proven when all of these hold:
 - the [CMem-only trial](#the-one-week-trial) ended with **Keep**;
 - you did not have to say the rule again during the trial.
 
-A note in a clash is never proven. If a trial ended with **Restore**, no note is proven until a later trial is kept.
+A note in a clash is never proven. If a trial ended with `/cmem-only off`, no note is proven until a later trial is kept.
 
 To remove a note, pick its rule and press **Remove note**. If the note is not proven, CMem asks again and says so. Choose **Remove anyway** or **Cancel**. **Remove all proven (N)** removes every proven note and skips the rest. A note that differs from its rule, or is in a clash, cannot be removed.
 
@@ -232,6 +257,8 @@ The pane's status line shows `CMem-only: on since <date>, day N of 7`. On day 7 
 2. Run `/cmem-only keep` to keep it on, or `/cmem-only off` to go back to auto memory. The pane's **Keep** button does the same as `keep`; the pane has no button for `off`.
 
 `/cmem-only status` shows where things stand.
+
+![CMem-only on day 7: the status line shows the trial day, the notice says the trial ends today, and a Keep button sits above the rules](docs/images/pane-cmem-only.png)
 
 ### The backup and how to restore
 
@@ -270,7 +297,7 @@ Headless sessions (`claude -p`, SDK runs) are not listened to, though your rules
 
 CMem sends text to OpenRouter only in these cases:
 
-- **When you type a prompt.** Slash commands are skipped. A prompt is sent only when it looks like a correction or a rule, checked on your computer first. CMem sends the prompt (up to 2,000 characters) and your saved rules that apply here (their id, scope and text), so the model can tell an update or a clash from a new rule. If no answer comes within 8 seconds, CMem does nothing; this check runs after your prompt is sent, so it never slows you down.
+- **When you type a prompt.** Slash commands are skipped. A prompt is sent only when it looks like a correction or a rule, checked on your computer first. CMem sends the prompt (up to 2,000 characters) and your saved rules that apply here (their id, scope and text), so the model can tell an update or a clash from a new rule. If the first model has not answered after 4 seconds, CMem also asks the second one and takes the first answer. If no answer comes within 15 seconds, CMem does nothing; this check runs after your prompt is sent, so it never slows you down.
 - **When you review notes.** Each note is sent with your saved rules that apply to it.
 - **When you run the clash check.** Your saved rules and notes are sent, each cut to 1,200 characters.
 
@@ -326,3 +353,7 @@ Everything CMem keeps is in `~/.claude/cmem/`:
 | `proof.json` | Which migrated rules passed the replay check. |
 | `removed/` | Copies of the notes you removed and their index lines, one folder per project. A copy leaves when you restore its note. |
 | `secrets/` | The key file, on Windows and on Linux without `secret-tool`. |
+
+## Changes
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).

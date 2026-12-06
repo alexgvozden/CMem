@@ -23,7 +23,9 @@ export type RuleQuery = {
 }
 
 /** A patch for an existing rule; its id, scope, project and created time stay. */
-export type RulePatch = Partial<Pick<Rule, 'text' | 'when' | 'hard' | 'instead' | 'status' | 'stats' | 'supersedes'>>
+export type RulePatch = Partial<
+  Pick<Rule, 'text' | 'when' | 'hard' | 'instead' | 'status' | 'stats' | 'supersedes' | 'source' | 'sourceRef' | 'noteHash'>
+>
 
 export type AddRuleInput = {
   scope: RuleScope
@@ -34,6 +36,8 @@ export type AddRuleInput = {
   instead?: string
   source?: RuleSource
   sourceRef?: string
+  /** The note's hash when a clash with that note was settled. */
+  noteHash?: string
   supersedes?: string | null
   /**
    * The project the superseded rule may live in, when it differs from the new
@@ -259,6 +263,7 @@ export function openStore(options: StoreOptions): Store {
         if (input.when) rule.when = input.when
         if (input.instead !== undefined) rule.instead = maskKeys(input.instead)
         if (input.sourceRef !== undefined) rule.sourceRef = input.sourceRef
+        if (input.noteHash !== undefined) rule.noteHash = input.noteHash
 
         const list = await readList<Rule>(path)
         list.push(rule)
