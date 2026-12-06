@@ -795,6 +795,35 @@ The user asked that a rule they state about their own plugin, skills or commands
 - Size: M
 - Status: todo
 
+### 8.6 Headless sessions are not heard (Q13 B)
+
+The user answered Q13 B: prompts from non-interactive sessions (`claude -p`, SDK runs, builders started by a goal run) are not classified. Each one was a paid call, and its offer was never the user's own rule.
+
+- Files: `plugins/cmem/src/capture.ts`, or the `prompt.submit` hook that starts capture, and `test/capture.test.ts`
+- Acceptance:
+  - In a session the engine reports as headless or non-interactive, capture makes no classifier call and no offer, and logs no event. To find the signal, grep the engine's types for `headless`, the session's surface, or its entry point. If there is no reliable signal, use `CLAUDE_CODE_ENTRYPOINT` from `$.env`, and name the values it treats as headless in a comment.
+  - Hard and soft rules still apply in headless sessions. Only listening stops.
+  - With `CMEM_HEAR_HEADLESS=1` set in the session's environment, headless sessions are heard as before, so the real-engine tests of 8.3 and 8.5 still work. This is the only switch, and the README mentions it in one line.
+  - Tests: a headless session makes no call; an interactive one does; a headless one with the switch set does.
+- Size: S
+- Status: todo
+
+### 8.7 Rule edits and retirements are logged (Q14 B)
+
+The user answered Q14 B. The Rules tab's Edit, Make hard or soft, and Retire each log an event, so the stats report and the activity list show them.
+
+- Files: `plugins/cmem/src/pane-actions.ts`, the event types (grep `rule_injected` for where event types are declared), `test/pane-actions.test.ts`
+- Acceptance:
+  - Two new event types:
+    - `rule_edited` carries the rule id and `change: "text" | "hard" | "soft"`;
+    - `rule_retired` carries the rule id.
+  - Neither event holds the rule's text. Each is logged once per change that succeeds, and never when the change fails.
+  - The High-level design's event list names both types.
+  - The activity list shows "edited" and "retired" lines in the style it already uses for "saved".
+  - Tests: each of the three buttons logs its event once, and a failed save logs nothing.
+- Size: S
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -868,24 +897,31 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - **Q13.** Should CMem listen to prompts in headless `claude -p` sessions? Found at the 2.4 landing: a builder's brief, sent through `claude -p` with CMem installed, was classified and became an offer. Each such prompt is a paid classifier call, and the offer is not the user's rule. Default: A.
   - A. Yes, as built: every session is heard and stray offers are dismissed in the pane (the plan as written)
   - B. No: skip prompts from non-interactive sessions, as a `fix` step (recommended)
+  - **Answer 2026-12-06:** B (No: skip prompts from non-interactive sessions, as a fix ste)
 - **Q14.** Should the Rules tab's Edit, Make hard or soft, and Retire log an event? The plan's event list has no type for them (found at the 4.2-fn landing). Default: A.
   - A. No event, as built: the rule file shows the change (the plan as written)
   - B. Add `rule_edited` and `rule_retired` events, as a `fix` step
+  - **Answer 2026-12-06:** B (Add rule_edited and rule_retired events, as a fix step)
 - **Q15.** Batch 0's bar of at most 2 reference or user rules (step 5.1) assumes those notes record facts, but on real data such notes often state instructions in their own words ("use X", "write a script first"); in batch 0, 5 of the 9 did, and 2 more were facts the classifier turned into rules. Meeting the bar would drop real rules (found at the 5.1 landing). Default: A.
   - A. Keep the offers as built: each waits for the user's Save, nothing is saved on its own, and the user dismisses the fact-derived ones in the pane (the default taken overnight)
   - B. Drop reference and user notes from the review unless their description is a direct instruction, as a `fix` step
+  - **Answer 2026-12-06:** A (Keep the offers as built: each waits for the user's Save, no)
 - **Q16.** Step 6.2 runs over "the 100 paraphrased messages" and "the about 7 failed-rule cases kept in `data/`", but neither set was in `data/` when the step started (found 2026-12-06). Default: A.
   - A. Build both sets locally on Claude from the user's own chats, paraphrased, in the gitignored `data/` folder (step 6.2a), then run the experiments over them (step 6.2b); third-party builders never read `data/` (the default taken overnight)
   - B. The user supplies the sets; 6.2b waits for them
+  - **Answer 2026-12-06:** A (Build both sets locally on Claude from the user's own chats,); can you confirm what you want, I already reviewed 20-30 items in the CMem pane of one project
 - **Q17.** In step 6.2's model check the primary, qwen/qwen4-35b-a3b, met the target (2 false offers per 100, 0 missed) but gave no valid answer for 2 of 100 messages, so `score` marks it not qualified and would pick deepseek/deepseek-v4.1-flash (3 false offers per 100, scope right 0.80, worst latency 1343 ms against 3046 ms). Default: A.
   - A. Keep qwen as primary; a message with no valid answer goes to the deepseek fallback, as it does now (recommended)
   - B. Swap them: deepseek primary, qwen fallback
+  - **Answer 2026-12-06:** A (Keep qwen as primary; a message with no valid answer goes to)
 - **Q18.** The pane's **Restore** runs `off` in one click, with no confirm (the Phase 7 review). Step 7.1 allows one click; **Turn on CMem-only** asks once first. Default: A.
   - A. No confirm, as step 7.1 says (recommended)
   - B. Ask once before Restore, as Turn on does (fix step)
+  - **Answer 2026-12-06:** not sure what is restore
 - **Q19.** The Phase 6 reports are plain tables with a footnote per column, and the model check report's own pick (deepseek, since qwen's p90 of 1654 ms misses the 1500 ms bar) differs from the models CMem uses (qwen first, Q17 A). The user asked whether they are clear enough (morning review item 10). Default: A.
   - A. Leave them as built (recommended)
   - B. Add a two-line summary at the top of each report: what the week or run shows in words, and, in the model check, why the plugin's pick differs (fix step)
+  - **Answer 2026-12-06:** A (Leave them as built)
 
 ## Later
 
@@ -961,6 +997,8 @@ The whole suite passes (239 tests), validate passes and the key scan finds nothi
 2026-12-06: 8.3 done (8-fix3). The user asked for CMem to fully work and be tested for real, not in shadow mode. A test in real headless Claude sessions (temp home and store, the plugin loaded with `--plugin-dir`, the real classifier) found that a hard rule saved from a live offer refused every Bash call, because the classifier gave `tools: ["Bash"]` with a blank pattern. Fixed: a blank pattern is no pattern, a Bash draft gets a pattern from its words, Make hard needs a pattern or a non-core tool, classifier prompt v3 asks for a narrow pattern, and a draft with a pattern and words is never `always`. Rerun in real sessions: `rm -rf build` refused (`rule_denied`, folder kept) and `ls build` allowed; `git push --force` refused and `--force-with-lease` pushed; a soft commit rule injected and followed. 244 tests pass, validate passes. Left as is: a draft with no pattern and `always: true` stays always (turning it off could lose a real every-request rule; the cost is only context). The run stays paused for the trial.
 
 2026-12-06: added steps 8.4 and 8.5. About half of the 61 pending offers were not real rules: some were about the user's own tooling, some were one-run orders, some were duplicates, and two contradicted the global CLAUDE.md. 8.4 changes the review (prompt r4, a check against the instructions, duplicates merged) and reruns it over the raw notes. 8.5 changes live capture: a rule about a tool points at the tool, and a clash with CLAUDE.md gets a warning. Both are built on Claude at Opus medium, because they touch personal data. Until 8.4 is re-run, dismiss the two "every project" offers about review pages with `-NoOpen` and about phone-size screenshots. The run stays paused for the trial.
+
+Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (headless sessions not heard); Q14 B added step 8.7 (`rule_edited` and `rule_retired` events); Q15, Q16, Q17 and Q19 kept their defaults; Q18 stays open (the user asked what Restore does; default A). 8.6 and 8.7 run after 8.4 and 8.5, because they share `capture.ts` and `pane-actions.ts`. All four are built on Opus medium.
 
 ## Feedback
 
