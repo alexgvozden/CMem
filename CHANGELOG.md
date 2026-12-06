@@ -12,7 +12,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ### Changed
 
-- While editing, the rule's text shows once, in the field, under "Edit the rule, then Save:". A long rule gets a field two or three rows tall, so its end no longer goes out of sight.
+- While editing, the rule's text shows once, in a field at least three rows tall (up to five for a long rule), under "Edit the rule, then Save:". "Ask Claude to change it:" has its own line and a three-row field that keeps what was asked. Blank lines separate the parts, and the buttons are only Save and Cancel edit (Cancel merge when merging); the others come back after. While a clash result's rule is being edited, the offers are hidden until Save or Cancel edit.
 
 ## [0.2.0] - 2026-12-06
 

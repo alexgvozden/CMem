@@ -113,6 +113,8 @@ declare module 'claude-code' {
         kind: 'offer' | 'clash' | 'rule'
         id: string
         draft?: string
+        /** What was typed into Ask Claude to change it. */
+        ask?: string
         phase?: 'asking' | 'proposed' | 'failed'
         reason?: string
         version: number

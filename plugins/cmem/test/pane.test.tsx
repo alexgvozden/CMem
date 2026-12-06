@@ -216,6 +216,12 @@ function linesOf(node: unknown): string[] {
   const el = node as { type?: unknown; props?: Record<string, unknown>; children?: unknown }
   const props = el.props ?? {}
   if (el.type === 'Box' && props.flexDirection !== 'row') return linesOf(el.children ?? props.children)
+  // A field of several rows takes them all, its text in the first ones.
+  if (el.type === 'Input' && typeof props.rows === 'number' && props.rows > 1) {
+    const line = textOf(node)
+    const filled = Math.max(1, Math.ceil(line.length / COLS))
+    return [line, ...Array.from({ length: Math.max(0, props.rows - filled) }, () => '▏')]
+  }
   return [textOf(node)]
 }
 
@@ -407,7 +413,10 @@ test('note clash: the note, the rule, their four buttons, the hint and the Merge
   expect((await ui.find({ key: 'merge-field-o-4' }))?.props.value).toBe('Run tests on CI, not locally')
   expect(merging.filter(line => line.includes('Run tests on CI, not locally'))).toHaveLength(1)
   expect(await ui.find({ key: 'merge-field-o-4-ask' })).toBeDefined()
-  expect(merging).toContain('[ Both apply ][ Use the note ][ Cancel merge ][ Keep the rule ]')
+  // While merging only Save and Cancel merge show; the other choices come back after.
+  expect(merging).toContain('[ Save ][ Cancel merge ]')
+  expect(await ui.find({ key: 'both-o-4' })).toBeUndefined()
+  expect(rowsOf(merging)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.press({ plugin: OWNER, key: 'merge-o-4' })
   expect(await ui.find({ key: 'merge-field-o-4' })).toBeUndefined()
   expect(await lines(ui)).toContain('[ Both apply ][ Use the note ][ Merge ][ Keep the rule ]')
@@ -468,7 +477,9 @@ test('clash result editing: Edit opens the rule field, Save edits that rule and 
   const drawn = await lines(ui)
   show('clash result editing', drawn)
   expect((await ui.find({ key: 'clash-result-edit-field' }))?.props.value).toBe(CLASH_RESULT_TEXT)
-  expect(drawn).toContain('[ Cancel edit ][ Done ]')
+  // While editing only Save and Cancel edit show; Done comes back after.
+  expect(drawn).toContain('[ Save ][ Cancel edit ]')
+  expect(await ui.find({ key: 'clash-result-done' })).toBeUndefined()
   // The field holds the text; it is not drawn a second time above it.
   expect(drawn.filter(line => line === CLASH_RESULT_TEXT)).toEqual([])
   expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
@@ -1212,10 +1223,27 @@ test('offer edit: the text shows once, in the field, with Ask Claude to change i
   expect(drawn).toContain('Edit the rule, then Save:')
   expect(drawn.filter(line => line.includes(LINT))).toHaveLength(1)
   expect((await ui.find({ key: 'edit-field-o-9' }))?.props.value).toBe(LINT)
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.rows).toBe(3)
+  // Each part on its own lines: the label, the three-row field, a blank line, Ask's
+  // own label, its three-row field with the hint in it once, a blank line, then Scope.
   const ask = await ui.find({ key: 'edit-field-o-9-ask' })
-  expect(ask?.props.label).toBe('Ask Claude to change it:')
+  expect(ask?.props.label).toBeUndefined()
   expect(ask?.props.submitLabel).toBe('Ask')
-  expect(drawn).toContain('[ Save ][ Cancel edit ][ Block if broken ][ Dismiss ]')
+  expect(ask?.props.rows).toBe(3)
+  expect(ask?.props.placeholder).toMatch(/make it shorter/)
+  const at = drawn.indexOf('Edit the rule, then Save:')
+  const asked = drawn.indexOf('Ask Claude to change it:')
+  expect(drawn.slice(at + 1, at + 5)).toEqual([`▏${LINT}`, '▏', '▏', ' '])
+  expect(asked).toBe(at + 5)
+  expect(drawn[asked + 1]).toBe(`▏${ask?.props.placeholder}`)
+  expect(drawn.filter(line => line.includes('make it shorter'))).toHaveLength(1)
+  const scope = drawn.findIndex(line => line.startsWith('Scope:'))
+  expect(drawn[scope - 1]).toBe(' ')
+  expect(rowsOf(drawn.slice(asked + 1, scope - 1))).toBe(3)
+  // While editing only Save and Cancel edit show, after a blank line.
+  expect(drawn.slice(scope + 1)).toEqual([' ', '[ Save ][ Cancel edit ]'])
+  expect(await ui.find({ key: 'hard-o-9' })).toBeUndefined()
+  expect(await ui.find({ key: 'dismiss-o-9' })).toBeUndefined()
   expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.unmount()
 })
@@ -1246,6 +1274,13 @@ test('Ask: waiting, then Claude\'s version fills the field; nothing is saved unt
   expect((await ui.find({ key: 'edit-field-o-9-v1' }))?.props.value).toBe(LINT_SHORT)
   expect(proposed).toContain(`Was: ${LINT}`)
   expect(proposed).toContain("Claude's version, not saved yet: Save, change it, or ask again.")
+  // The request stays in Ask's field, so it can be changed and asked again.
+  expect((await ui.find({ key: 'edit-field-o-9-ask' }))?.props.value).toBe('make it shorter')
+  expect(proposed).toContain('▏make it shorter')
+  // A blank line before the state lines and one between them and Scope.
+  const state = proposed.indexOf("Claude's version, not saved yet: Save, change it, or ask again.")
+  expect(proposed[state - 1]).toBe(' ')
+  expect(proposed.slice(state + 1, state + 4)).toEqual([`Was: ${LINT}`, ' ', 'Scope: this project (my-app) · change'])
   expect(rowsOf(proposed)).toBeLessThanOrEqual(PANE_ROWS)
   // Asking saved nothing; Save saves the field's text.
   expect(calls.filter(call => call[0] !== 'onImprove')).toEqual([])
@@ -1360,7 +1395,7 @@ test('merge: the same edit block, the rule once', async ($, on) => {
   await ui.unmount()
 })
 
-test('a long rule gets a field two or three rows tall, so its end stays in sight', async ($, on) => {
+test('a long rule gets a field three rows tall, so its end stays in sight', async ($, on) => {
   const long = `${LINT}, and run the unit tests and the type check before every push to the main branch`
   const { ui } = await mountView($, on, { ...baseModel(), offers: [{ ...LINT_OFFER, text: long }] })
   await ui.press({ plugin: OWNER, key: 'edit-o-9' })
@@ -1369,9 +1404,68 @@ test('a long rule gets a field two or three rows tall, so its end stays in sight
   await ui.unmount()
 })
 
-test('a rule that fits one row keeps a one-row field', async ($, on) => {
+test('a much longer rule gets up to five rows, only as far as the pane has room', async ($, on) => {
+  const long = `${LINT}, ${'and run the unit tests, the type check and the lint before every push to the main branch, '.repeat(3)}`
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [{ ...LINT_OFFER, text: long }] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  const rows = (await ui.find({ key: 'edit-field-o-9' }))?.props.rows
+  expect(rows).toBeGreaterThan(3)
+  expect(rows).toBeLessThanOrEqual(5)
+  const drawn = await lines(ui)
+  expect(drawn[drawn.length - 1]).toBe('[ Save ][ Cancel edit ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('a short rule still gets a three-row field, so there is room to type', async ($, on) => {
   const { ui } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] })
   await ui.press({ plugin: OWNER, key: 'edit-o-9' })
-  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.rows).toBeUndefined()
+  expect((await ui.find({ key: 'edit-field-o-9' }))?.props.rows).toBe(3)
+  await ui.unmount()
+})
+
+test("the row's Save on an offer saves what the field holds", async ($, on) => {
+  const { ui, calls, values } = await mountView($, on, { ...baseModel(), offers: [LINT_OFFER] })
+  await ui.press({ plugin: OWNER, key: 'edit-o-9' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-9', text: LINT_SHORT, kind: 'change' })
+  await ui.press({ plugin: OWNER, key: 'save-o-9' })
+  expect(calls).toEqual([['onEdit', 'o-9', LINT_SHORT]])
+  expect(values.get('paneEdit')).toBe(null)
+  await ui.unmount()
+})
+
+test("the row's Save on a rule saves what the field holds", async ($, on) => {
+  const rules = [rule('r-7', 'project', LINT, { fired: 3 }), ...RULES]
+  const { ui, calls } = await mountView($, on, { ...baseModel(), rules })
+  await ui.press({ plugin: OWNER, key: 'rule-r-7' })
+  await ui.press({ plugin: OWNER, key: 'rule-edit' })
+  expect(await ui.find({ key: 'rule-retire' })).toBeUndefined()
+  await ui.input({ plugin: OWNER, key: 'rule-edit-field', text: LINT_SHORT, kind: 'change' })
+  await ui.press({ plugin: OWNER, key: 'rule-save' })
+  expect(calls).toEqual([['onRuleEdit', 'r-7', LINT_SHORT]])
+  await ui.unmount()
+})
+
+test("the row's Save while merging saves what the field holds", async ($, on) => {
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [CLASH_OFFER] })
+  await ui.press({ plugin: OWNER, key: 'merge-o-4' })
+  await ui.input({ plugin: OWNER, key: 'merge-field-o-4', text: 'Run tests locally and on CI', kind: 'change' })
+  await ui.press({ plugin: OWNER, key: 'merge-save-o-4' })
+  expect(calls).toEqual([['onMerge', 'o-4', 'Run tests locally and on CI']])
+  await ui.unmount()
+})
+
+test('clash result editing has the pane to itself; the offer comes back after', async ($, on) => {
+  const clashResult: PaneClashResult = { choice: 'both', ruleId: 'r-o-4', text: CLASH_RESULT_TEXT }
+  const { ui } = await mountView($, on, { ...baseModel(), clashResult, offers: [LINT_OFFER, CLASH_OFFER] })
+  const card = (drawn: string[]) => drawn.some(line => line.startsWith('Offer 1 of 2'))
+  expect(card(await lines(ui))).toBe(true)
+  await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
+  const drawn = await lines(ui)
+  expect(card(drawn)).toBe(false)
+  expect(drawn[drawn.length - 1]).toBe('[ Save ][ Cancel edit ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
+  expect(card(await lines(ui))).toBe(true)
   await ui.unmount()
 })

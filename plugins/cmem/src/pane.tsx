@@ -287,6 +287,7 @@ type SaveAsk = { id: string; how: 'save' | 'hard' | 'edit'; text?: string }
  */
 type EditDraft = PaneEdit & {
   draft?: string
+  ask?: string
   phase?: 'asking' | 'proposed' | 'failed'
   reason?: string
   version: number
@@ -361,6 +362,11 @@ const ACCENT = 'warning'
 
 const EMPTY_HINT = 'When you correct Claude, or say "always" or "never", CMem offers to save it here.'
 const PROPOSED_WORDS = "Claude's version, not saved yet: Save, change it, or ask again."
+/** The edit block's fields: the rule's field is 3 to 5 rows tall, Ask's is 3. */
+const EDIT_FIELD_ROWS = 3
+const EDIT_FIELD_MAX_ROWS = 5
+const ASK_FIELD_ROWS = 3
+const ASK_HINT = 'Say what to change, e.g. make it shorter, or make it apply after any finished task'
 const KEY_COMMAND ='pwsh -File <plugin>/scripts/cmem-key.ps1 set'
 
 function cut(text: string, max: number): string {
@@ -611,27 +617,37 @@ export async function renderPaneView(
 
   // The shared edit block (step 8.15): the rule's text once, in its field, then
   // Ask Claude to change it. Claude's answer only fills the field; Save saves.
+  // Each part sits on its own lines with a blank line between them, and both
+  // fields are at least three rows tall, so there is room to read and type.
   const draftFor = (target: PaneEdit): EditDraft | null =>
     draftRead && draftRead.kind === target.kind && draftRead.id === target.id ? draftRead : null
   const fieldTextOf = (target: PaneEdit, original: string) => draftFor(target)?.draft ?? maskKeys(original)
-  // A one-row field scrolls sideways, so a long rule's end goes out of sight:
-  // longer than a row, the field is drawn two or three rows tall and wraps.
+  // A one-row field scrolls sideways, so a long rule's end would go out of sight:
+  // the field is three rows tall and wraps, and a longer rule gets up to five.
   const fieldRows = (text: string) => {
     const width = Math.max(10, cols - 8)
-    return text.length <= width ? 1 : Math.min(3, Math.ceil(text.length / width))
+    return Math.max(EDIT_FIELD_ROWS, Math.min(EDIT_FIELD_MAX_ROWS, Math.ceil(text.length / width)))
   }
   const failedWords = (reason: string) => `Claude could not answer (${reason}). The rule is unchanged.`
-  const statusRowsOf = (d: EditDraft | null): number =>
-    d?.phase === 'asking'
-      ? 1
-      : d?.phase === 'proposed'
-        ? 1 + rowsOf(PROPOSED_WORDS)
-        : d?.phase === 'failed'
-          ? rowsOf(failedWords(d.reason ?? 'no answer'))
-          : 0
-  /** The rows the block takes: its label, the field, Ask, and Ask's state. */
+  /** Ask's state lines, and the blank line under them when there are any. */
+  const statusRowsOf = (d: EditDraft | null): number => {
+    const rows =
+      d?.phase === 'asking'
+        ? 1
+        : d?.phase === 'proposed'
+          ? 1 + rowsOf(PROPOSED_WORDS)
+          : d?.phase === 'failed'
+            ? rowsOf(failedWords(d.reason ?? 'no answer'))
+            : 0
+    return rows > 0 ? rows + 1 : 0
+  }
+  /**
+   * The rows the block takes: its label, the field, a blank line, Ask's label and
+   * field, a blank line, then Ask's state and a blank line when there is one.
+   */
+  const blockRowsWith = (field: number, d: EditDraft | null) => 1 + field + 1 + 1 + ASK_FIELD_ROWS + 1 + statusRowsOf(d)
   const editBlockRows = (target: PaneEdit, original: string) =>
-    1 + fieldRows(fieldTextOf(target, original)) + 1 + statusRowsOf(draftFor(target))
+    blockRowsWith(fieldRows(fieldTextOf(target, original)), draftFor(target))
 
   function drawEditBlock(block: {
     target: PaneEdit
@@ -640,11 +656,16 @@ export async function renderPaneView(
     /** The saved text, before any change; the "Was:" line shows it. */
     original: string
     onSave: (value: string) => Promise<void>
-  }): void {
+    /** Rows still to come under the block; a long rule's field grows only into the room left. */
+    below?: number
+  }): () => Promise<void> {
     const { target, fieldKey, original } = block
     const d = draftFor(target)
     const text = fieldTextOf(target, original)
-    const rows = fieldRows(text)
+    const rows =
+      block.below === undefined
+        ? fieldRows(text)
+        : Math.max(EDIT_FIELD_ROWS, Math.min(fieldRows(text), PANE_ROWS - used - block.below - blockRowsWith(0, d)))
     const version = d?.version ?? 0
     const same = (v: EditDraft | null): v is EditDraft => v !== null && v.kind === target.kind && v.id === target.id
     const fresh = (v: EditDraft | null): EditDraft => (same(v) ? v : { kind: target.kind, id: target.id, version: 0 })
@@ -653,7 +674,8 @@ export async function renderPaneView(
       if (!request.trim() || d?.phase === 'asking') return
       const before = await view.read(editDraftAtom)
       const current = (same(before) ? before.draft : undefined) ?? maskKeys(original)
-      await view.update(editDraftAtom, v => ({ ...fresh(v), phase: 'asking', reason: undefined }))
+      // The request stays in its field, so it can be changed and asked again.
+      await view.update(editDraftAtom, v => ({ ...fresh(v), ask: request, phase: 'asking', reason: undefined }))
       let result: Awaited<ReturnType<PaneHandlers['onImprove']>>
       try {
         result = await handlers.onImprove(current, request)
@@ -677,19 +699,40 @@ export async function renderPaneView(
         key={version > 0 ? `${fieldKey}-v${version}` : fieldKey}
         value={text}
         submitLabel="Save"
-        {...(rows > 1 ? { rows } : {})}
+        rows={rows}
         onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), draft: value }))}
         onSubmit={block.onSave}
       />,
     )
-    used += 1 + rows
-    if (d?.phase === 'proposed') {
+    body.push(gap(`${fieldKey}-gap`))
+    body.push(
+      <Text key={`${fieldKey}-ask-label`}>Ask Claude to change it:</Text>,
+      <Input
+        key={`${fieldKey}-ask`}
+        value={d?.ask ?? ''}
+        placeholder={ASK_HINT}
+        submitLabel="Ask"
+        rows={ASK_FIELD_ROWS}
+        onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), ask: value }))}
+        onSubmit={ask}
+      />,
+    )
+    used += 1 + rows + 1 + ASK_FIELD_ROWS
+    body.push(gap(`${fieldKey}-ask-gap`))
+    // Ask's state, between blank lines: waiting, Claude's version, or why it failed.
+    if (d?.phase === 'asking') {
       body.push(
-        <Text key={`${fieldKey}-was`} dimColor wrap="truncate-end">
-          {`Was: ${cut(shown(original), Math.max(1, cols - 5))}`}
+        <Text key={`${fieldKey}-asking`} dimColor>
+          Asking Claude…
         </Text>,
+      )
+    } else if (d?.phase === 'proposed') {
+      body.push(
         <Text key={`${fieldKey}-proposed`} color={ACCENT}>
           {PROPOSED_WORDS}
+        </Text>,
+        <Text key={`${fieldKey}-was`} dimColor wrap="truncate-end">
+          {`Was: ${cut(shown(original), Math.max(1, cols - 5))}`}
         </Text>,
       )
     } else if (d?.phase === 'failed') {
@@ -699,23 +742,18 @@ export async function renderPaneView(
         </Text>,
       )
     }
-    body.push(
-      <Input
-        key={`${fieldKey}-ask`}
-        label="Ask Claude to change it:"
-        placeholder="e.g. make it shorter"
-        submitLabel="Ask"
-        onSubmit={ask}
-      />,
-    )
-    if (d?.phase === 'asking') {
-      body.push(
-        <Text key={`${fieldKey}-asking`} dimColor>
-          Asking Claude…
-        </Text>,
-      )
+    const stateRows = statusRowsOf(d)
+    if (stateRows > 0) {
+      // The state's lines; gap() counts the blank line under them.
+      used += stateRows - 1
+      body.push(gap(`${fieldKey}-state-gap`))
     }
-    used += 1 + statusRowsOf(d)
+
+    // The button row's Save saves what the field holds, the same as the field's Save.
+    return async () => {
+      const now = await view.read(editDraftAtom)
+      await block.onSave((same(now) ? now.draft : undefined) ?? maskKeys(original))
+    }
   }
 
   // The status line, wrapped between its parts when the pane is narrow.
@@ -836,7 +874,12 @@ export async function renderPaneView(
       if (offers.length > 0 || firstRun || status.review || clashResult) body.push(gap('gap-tool-notice'))
     }
 
-    if (clashResult && !status.shadow) drawClashResult(clashResult)
+    if (clashResult && !status.shadow) {
+      drawClashResult(clashResult)
+      // While its rule is being edited the result has the pane to itself; the
+      // offers come back on Save or Cancel edit.
+      if (edit?.kind === 'rule' && edit.id === clashResult.ruleId) return
+    }
 
     if (firstRun) {
       const heading = `Review ${plural(firstRun.notes, 'memory note')} from ${plural(firstRun.projects, 'project')}?`
@@ -958,36 +1001,39 @@ export async function renderPaneView(
       )
       used += Math.max(1, Math.ceil(line.length / Math.max(1, cols - 2)))
     }
-    if (editing) {
-      drawEditBlock({
-        target: { kind: 'rule', id: ruleId },
-        fieldKey: 'clash-result-edit-field',
-        original: result.text,
-        onSave: async (value: string) => {
-          if ((await handlers.onRuleEdit(ruleId, value)) === false) return
-          await closeEdit()
-          await handlers.onClashResultDone()
-        },
-      })
-    }
+    const save = editing
+      ? drawEditBlock({
+          target: { kind: 'rule', id: ruleId },
+          fieldKey: 'clash-result-edit-field',
+          original: result.text,
+          below: 1,
+          onSave: async (value: string) => {
+            if ((await handlers.onRuleEdit(ruleId, value)) === false) return
+            await closeEdit()
+            await handlers.onClashResultDone()
+          },
+        })
+      : undefined
+    // While editing only Save and Cancel edit show; Done comes back after.
     body.push(
       <Box key="clash-result-actions" flexDirection="row" columnGap={2}>
+        {save && (
+          <Button key="clash-result-save" variant="primary" onPress={save}>
+            Save
+          </Button>
+        )}
         <Button key="clash-result-edit" onPress={() => toggleEdit({ kind: 'rule', id: ruleId })}>
           {editing ? 'Cancel edit' : 'Edit'}
         </Button>
-        <Button
-          key="clash-result-done"
-          onPress={async () => {
-            if (editing) await closeEdit()
-            await handlers.onClashResultDone()
-          }}
-        >
-          Done
-        </Button>
+        {!editing && (
+          <Button key="clash-result-done" onPress={() => handlers.onClashResultDone()}>
+            Done
+          </Button>
+        )}
       </Box>,
     )
     used += 1
-    if (offers.length > 0 || firstRun || status.review) body.push(gap('gap-clash-result'))
+    if (!editing && (offers.length > 0 || firstRun || status.review)) body.push(gap('gap-clash-result'))
   }
 
   /** Moving to another offer: the clash result goes, then the index moves. */
@@ -1030,11 +1076,13 @@ export async function renderPaneView(
 
     const editingOffer = !shadow && edit?.kind === 'offer' && edit.id === id
     // While the field is open it holds the text, so the quote is not drawn twice.
+    let saveEdit: (() => Promise<void>) | undefined
     if (editingOffer) {
-      drawEditBlock({
+      saveEdit = drawEditBlock({
         target: { kind: 'offer', id },
         fieldKey: `edit-field-${id}`,
         original: offer.text,
+        below: 1 + (offer.contradicts ? 1 : 0) + 2,
         onSave: async (value: string) => {
           if (offer.contradicts) {
             // Goes against CLAUDE.md: ask "Save anyway" before the edit is saved.
@@ -1066,7 +1114,12 @@ export async function renderPaneView(
     )
     used += 1
 
-    if (offer.when) {
+    // While editing, When and From memory note show only if they fit with the
+    // warning, the blank line and the buttons below them; the edit comes first.
+    const rest = (offer.contradicts ? 1 : 0) + 2
+    const fits = () => !editingOffer || used + 1 + rest <= PANE_ROWS
+
+    if (offer.when && fits()) {
       body.push(
         <Text key={`offer-when-${id}`} dimColor wrap="truncate-end">
           When: {cut(shown(offer.when), cols - 6)}
@@ -1075,7 +1128,7 @@ export async function renderPaneView(
       used += 1
     }
 
-    if (offer.fromNote !== undefined) {
+    if (offer.fromNote !== undefined && fits()) {
       body.push(
         <Text key={`offer-from-${id}`} dimColor wrap="truncate-end">
           From memory note: {cut(shown(offer.fromNote), cols - 18)}
@@ -1095,8 +1148,9 @@ export async function renderPaneView(
 
     body.push(gap(`gap-actions-${id}`))
 
+    // While editing, the blocking preview waits; it comes back on Cancel edit.
     const preview = offer.hardPreview
-    if (offer.canBeHard && preview && !shadow) {
+    if (offer.canBeHard && preview && !shadow && !editingOffer) {
       const head =
         preview.total === 0
           ? 'No tool calls yet in this session.'
@@ -1187,7 +1241,8 @@ export async function renderPaneView(
       return
     }
 
-    // In shadow mode only Dismiss is live; the rest are drawn dim.
+    // In shadow mode only Dismiss is live; the rest are drawn dim. While editing
+    // only Save (what the field holds) and Cancel edit show.
     body.push(
       <Box key={`offer-actions-${id}`} flexDirection="row">
         <Button
@@ -1197,9 +1252,11 @@ export async function renderPaneView(
           onPress={
             shadow
               ? noop
-              : offer.contradicts
-                ? () => view.update(saveAskAtom, () => ({ id, how: 'save' }))
-                : () => handlers.onSave(id)
+              : saveEdit
+                ? saveEdit
+                : offer.contradicts
+                  ? () => view.update(saveAskAtom, () => ({ id, how: 'save' }))
+                  : () => handlers.onSave(id)
           }
         >
           Save
@@ -1211,14 +1268,16 @@ export async function renderPaneView(
         >
           {editingOffer ? 'Cancel edit' : 'Edit'}
         </Button>
-        {offer.canBeHard && !preview && (
+        {!editingOffer && offer.canBeHard && !preview && (
           <Button key={`hard-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onMakeHard(id)}>
             Block if broken
           </Button>
         )}
-        <Button key={`dismiss-${id}`} onPress={() => view.update(dismissAtom, () => id)}>
-          Dismiss
-        </Button>
+        {!editingOffer && (
+          <Button key={`dismiss-${id}`} onPress={() => view.update(dismissAtom, () => id)}>
+            Dismiss
+          </Button>
+        )}
       </Box>,
     )
     used += 1
@@ -1240,8 +1299,8 @@ export async function renderPaneView(
 
     // Each side is a block of its own: a bold label with its source, then its text indented
     // below, and a blank row between the two sides, so it is clear which text is which.
-    const pair = (key: string, label: string, text: string, source: string, bright: boolean) => {
-      const line = cut(shown(text), (cols - 2) * 2)
+    const pair = (key: string, label: string, text: string, source: string, bright: boolean, maxRows = 2) => {
+      const line = cut(shown(text), (cols - 2) * maxRows)
       body.push(
         <Box key={`${key}-label`} flexDirection="row">
           <Text bold>{label}</Text>
@@ -1260,8 +1319,12 @@ export async function renderPaneView(
     // Two notes with no rule: only Keep both, since there is no rule to merge, keep or replace.
     const ruleButtons = noteClash && offer.noRule !== true
     const merging = ruleButtons && !shadow && edit?.kind === 'clash' && edit.id === id
+    let saveMerge: (() => Promise<void>) | undefined
     if (noteClash) {
-      pair(`note-${id}`, 'Memory note', offer.note!.text, offer.note!.path, false)
+      // While merging, the note's text gets one row if two would push the buttons off the pane.
+      const afterNote = 1 + 1 + blockRowsWith(EDIT_FIELD_ROWS, draftFor({ kind: 'clash', id })) + 1
+      const noteRows = merging && PANE_ROWS - used - 1 - afterNote < 2 ? 1 : 2
+      pair(`note-${id}`, 'Memory note', offer.note!.text, offer.note!.path, false, noteRows)
       body.push(gap(`gap-pair-${id}`))
       if (merging) {
         // The rule's text shows once, in the merge field, under what saving it does.
@@ -1274,10 +1337,11 @@ export async function renderPaneView(
           </Box>,
         )
         used += 1
-        drawEditBlock({
+        saveMerge = drawEditBlock({
           target: { kind: 'clash', id },
           fieldKey: `merge-field-${id}`,
           original: old.text,
+          below: 1,
           onSave: async (value: string) => {
             if ((await handlers.onMerge(id, value)) !== false) await closeEdit()
           },
@@ -1290,7 +1354,8 @@ export async function renderPaneView(
       pair(`new-${id}`, 'New', offer.text, heard, true)
     }
 
-    body.push(gap(`gap-actions-${id}`))
+    // The edit block ends in a blank line of its own.
+    if (!saveMerge) body.push(gap(`gap-actions-${id}`))
 
     /** One dim line under the buttons that says what each one does. */
     const hint = (key: string, text: string) => {
@@ -1303,7 +1368,20 @@ export async function renderPaneView(
     }
 
     // In shadow mode the clash's buttons are all drawn dim and do nothing.
-    if (ruleButtons) {
+    // While merging only Save (what the field holds) and Cancel merge show.
+    if (saveMerge) {
+      body.push(
+        <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
+          <Button key={`merge-save-${id}`} variant="primary" onPress={saveMerge}>
+            Save
+          </Button>
+          <Button key={`merge-${id}`} onPress={() => toggleEdit({ kind: 'clash', id })}>
+            Cancel merge
+          </Button>
+        </Box>,
+      )
+      used += 1
+    } else if (ruleButtons) {
       body.push(
         <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
           <Button
@@ -1318,7 +1396,7 @@ export async function renderPaneView(
             Use the note
           </Button>
           <Button key={`merge-${id}`} dimColor={shadow} onPress={shadow ? noop : () => toggleEdit({ kind: 'clash', id })}>
-            {merging ? 'Cancel merge' : 'Merge'}
+            Merge
           </Button>
           <Button key={`keep-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepRule(id)}>
             Keep the rule
@@ -1472,7 +1550,8 @@ export async function renderPaneView(
       PANE_ROWS - used - fixed,
     )
     const visible = groups.flatMap((group, at) => group.rows.slice(0, fits[at]))
-    const selected = visible.find(rule => rule.id === selectedId) ?? visible[0]
+    // The rule being edited stays selected even when the list is cut above it.
+    const selected = editRule ?? visible.find(rule => rule.id === selectedId) ?? visible[0]
 
     groups.forEach((group, at) => {
       body.push(
@@ -1553,30 +1632,40 @@ export async function renderPaneView(
     const removable = selected.note?.state === 'migrated' || selected.note?.state === 'proven'
 
     const editingSelected = editing && edit?.id === selected.id
-    if (editingSelected) {
-      drawEditBlock({
-        target: { kind: 'rule', id: selected.id },
-        fieldKey: 'rule-edit-field',
-        original: selected.text,
-        onSave: async (value: string) => {
-          if ((await handlers.onRuleEdit(selected.id, value)) !== false) await closeEdit()
-        },
-      })
-    }
+    const save = editingSelected
+      ? drawEditBlock({
+          target: { kind: 'rule', id: selected.id },
+          fieldKey: 'rule-edit-field',
+          original: selected.text,
+          onSave: async (value: string) => {
+            if ((await handlers.onRuleEdit(selected.id, value)) !== false) await closeEdit()
+          },
+        })
+      : undefined
 
+    // While editing only Save (what the field holds) and Cancel edit show.
     body.push(
       <Box key="rule-actions" flexDirection="row">
         <Text>Selected: </Text>
+        {save && (
+          <Button key="rule-save" variant="primary" onPress={save}>
+            Save
+          </Button>
+        )}
         <Button key="rule-edit" onPress={() => toggleEdit({ kind: 'rule', id: selected.id })}>
           {editingSelected ? 'Cancel edit' : 'Edit'}
         </Button>
-        <Button key="rule-hard" onPress={() => handlers.onRuleSetHard(selected.id, !selected.hard)}>
-          {selected.hard ? 'Stop blocking' : 'Block if broken'}
-        </Button>
-        <Button key="rule-retire" onPress={() => handlers.onRuleRetire(selected.id)}>
-          Retire
-        </Button>
-        {removable && (
+        {!save && (
+          <Button key="rule-hard" onPress={() => handlers.onRuleSetHard(selected.id, !selected.hard)}>
+            {selected.hard ? 'Stop blocking' : 'Block if broken'}
+          </Button>
+        )}
+        {!save && (
+          <Button key="rule-retire" onPress={() => handlers.onRuleRetire(selected.id)}>
+            Retire
+          </Button>
+        )}
+        {!save && removable && (
           <Button key="rule-remove-note" onPress={() => handlers.onRemoveNote(selected.id)}>
             Remove note
           </Button>
