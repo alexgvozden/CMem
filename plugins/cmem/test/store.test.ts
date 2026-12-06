@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { modFileSystem } from '../src/mod-fs'
+import { modFileSystem, platformFrom } from '../src/mod-fs'
 import { projectKey, projectRulesPath, userRulesPath } from '../src/paths'
 import type { FileSystem } from '../src/store'
 import { openStore } from '../src/store'
@@ -277,6 +277,14 @@ test('the mod adapter renames through Move-Item on Windows and mv elsewhere', as
   const failing = { async run() { return { exitCode: 1, stdout: '', stderr: 'move failed' } } }
   const message = await thrown(modFileSystem(fs, failing, 'linux').rename('/a', '/b'))
   expect(message).toContain('move failed')
+})
+
+test('the platform comes from the mod environment, which has no process object', () => {
+  expect(platformFrom({ os: 'Windows_NT', home: 'C:\\Users\\a' })).toBe('win32')
+  expect(platformFrom({ home: 'C:/Users/a' })).toBe('win32')
+  expect(platformFrom({ home: '/Users/a' })).toBe('darwin')
+  expect(platformFrom({ home: '/home/a' })).toBe('linux')
+  expect(platformFrom({})).toBe('linux')
 })
 
 test('project keys are stable for the same repo opened from a subfolder', async () => {

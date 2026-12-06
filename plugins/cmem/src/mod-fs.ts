@@ -77,6 +77,18 @@ export function currentPlatform(): string {
   return 'linux'
 }
 
+/**
+ * The host platform from what the mod API's `$.env` reads, for the mod runtime,
+ * which has no `process` (a live Windows session read `linux` from
+ * `currentPlatform`). `OS` is `Windows_NT` on every Windows; failing that, a
+ * home folder with a drive letter is Windows and one under `/Users/` is macOS.
+ */
+export function platformFrom(env: { os?: string; home?: string }): string {
+  if (env.os === 'Windows_NT' || /^[A-Za-z]:[\\/]/.test(env.home ?? '')) return 'win32'
+  if ((env.home ?? '').startsWith('/Users/')) return 'darwin'
+  return 'linux'
+}
+
 /** The argv for a rename on `platform`: PowerShell's Move-Item with quoted literals, or `mv -f --`. */
 export function renameArgv(platform: string, from: string, to: string): string[] {
   if (platform === 'win32') {

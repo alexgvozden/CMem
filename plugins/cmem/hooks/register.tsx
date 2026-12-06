@@ -12,7 +12,7 @@ import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
-import { currentPlatform, modFileSystem } from '../src/mod-fs'
+import { currentPlatform, modFileSystem, platformFrom } from '../src/mod-fs'
 import { removeArgv } from '../src/note-remove'
 import type { RemoveFs } from '../src/note-remove'
 import { renderPaneView } from '../src/pane'
@@ -121,15 +121,27 @@ function status(): CMemStatus {
 /** The home folder, from the process or the mod API's environment. */
 let homePath: string | undefined
 
+/**
+ * The host platform for the rename, remove and open commands, read with the
+ * home folder; until then `currentPlatform()`, which the mod runtime cannot answer.
+ */
+let hostPlatform: string | undefined
+
+function platformNow(): string {
+  return hostPlatform ?? currentPlatform()
+}
+
 async function resolveHome($: EngineInterface): Promise<string | undefined> {
+  let home: string | undefined
+  try {
+    home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+    hostPlatform = platformFrom({ os: await $.env.get('OS'), home })
+  } catch {
+    // The process fallback below still answers the home folder.
+  }
   const fromProcess = homeDir()
   if (fromProcess) return fromProcess
-  try {
-    const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
-    return home ? home.replace(/\\/g, '/') : undefined
-  } catch {
-    return undefined
-  }
+  return home ? home.replace(/\\/g, '/') : undefined
 }
 
 /** The store root, or undefined when the host exposes no home folder. */
@@ -146,6 +158,7 @@ function fsOf($: EngineInterface): FileSystem {
       exists: path => $.fs.exists(path),
     },
     { run: (argv, init) => $.process.run(argv, init) },
+    platformNow(),
   )
 }
 
@@ -157,7 +170,7 @@ function removeFsOf($: EngineInterface, fs: FileSystem): RemoveFs {
   return {
     ...fs,
     remove: async path => {
-      const result = await $.process.run(removeArgv(currentPlatform(), path))
+      const result = await $.process.run(removeArgv(platformNow(), path))
       if (result.exitCode !== 0) throw new Error(`remove failed: exit ${result.exitCode}`)
     },
   }
@@ -719,7 +732,7 @@ export const register: Register = on => {
       const path = `${root}/reports/${reportName(now)}`
       await fsOf($).write(path, renderStatsHtml(stats))
       try {
-        await $.process.run(openArgv(currentPlatform(), path), { timeoutMs: 5000 })
+        await $.process.run(openArgv(platformNow(), path), { timeoutMs: 5000 })
       } catch {
         // The report is written even when the host cannot open it.
       }
