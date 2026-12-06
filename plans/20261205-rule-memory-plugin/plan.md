@@ -793,7 +793,7 @@ The user asked that a rule they state about their own plugin, skills or commands
   - Tests in `test/capture.test.ts` use a fake classifier and cover each of the four outcomes. One more test checks that, with no instructions files, capture behaves as before.
   - Live, in a real headless session (temp home, `--plugin-dir`): a remark about how a skill should behave gives the tool notice; a remark that contradicts a line in the temp `CLAUDE.md` gives the warning.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ### 8.6 Headless sessions are not heard (Q13 B)
 

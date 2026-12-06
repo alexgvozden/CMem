@@ -49,6 +49,7 @@ import type {
   PaneNoteNotice,
   PaneOffer,
   PaneRule,
+  PaneToolNotice,
 } from './pane'
 import { RuleNotFoundError } from './store'
 import type { AddRuleInput, FileSystem, Store } from './store'
@@ -92,6 +93,14 @@ const noteAsk = atom({ plugin: 'cmem', key: 'noteRemoveAsk' } as const, null as 
 
 /** Why the last Remove note or Restore did nothing, shown until Close or the next press. */
 const noteNotice = atom({ plugin: 'cmem', key: 'noteNotice' } as const, null as PaneNoteNotice)
+
+/** A remark about the user's own tool (step 8.5), shown until Dismiss. */
+const toolNotice = atom({ plugin: 'cmem', key: 'toolNotice' } as const, null as PaneToolNotice)
+
+/** Sets the tool notice the next render shows; `null` takes it away. */
+export async function setToolNotice($: EngineInterface, notice: PaneToolNotice): Promise<void> {
+  await update($, toolNotice, () => notice)
+}
 
 /** The trial's length in days (Q11: one week). */
 export const TRIAL_DAYS = 7
@@ -191,6 +200,7 @@ export async function readPaneState(
   cmemOnlyNotice: PaneCmemOnly['notice']
   noteAsk: PaneNoteAsk
   noteNotice: PaneNoteNotice
+  toolNotice: PaneToolNotice
 }> {
   return {
     scopeOverrides: (await read($, scopes)) ?? {},
@@ -200,6 +210,7 @@ export async function readPaneState(
     cmemOnlyNotice: (await read($, cmemOnlyNotice)) ?? null,
     noteAsk: (await read($, noteAsk)) ?? null,
     noteNotice: (await read($, noteNotice)) ?? null,
+    toolNotice: (await read($, toolNotice)) ?? null,
   }
 }
 
@@ -301,6 +312,8 @@ export type PaneModelDeps = {
   noteAsk?: PaneNoteAsk
   /** Remove note's or Restore's last notice, from `readPaneState`. */
   noteNotice?: PaneNoteNotice
+  /** The tool notice (step 8.5), from `readPaneState`. */
+  toolNotice?: PaneToolNotice
 }
 
 function pad2(n: number): string {
@@ -450,6 +463,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     if (preview !== undefined) item.hardPreview = preview
     // An offer made from an auto-memory note, told apart in the list from one heard in a prompt.
     if (offer.note) item.fromNote = shownNotePath(offer.note)
+    if (offer.contradicts === true) item.contradicts = true
     if ((offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null) {
       const old = await findNamed(offer.updates, captured)
       if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }
@@ -563,6 +577,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     model.cmemOnly = { confirm: deps.cmemOnlyAsk ?? null, notice: deps.cmemOnlyNotice ?? null }
   }
   if (deps.noteAsk || deps.noteNotice) model.notes = { confirm: deps.noteAsk ?? null, notice: deps.noteNotice ?? null }
+  if (deps.toolNotice) model.toolNotice = deps.toolNotice
   return model
 }
 
@@ -1276,5 +1291,17 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     onCmemOnlyCancel: () => guarded($, cancelCmemOnly),
     onCmemOnlyKeep: () => guarded($, keepCmemOnly),
     onCmemOnlyRestore: () => guarded($, restoreCmemOnly),
+    onToolNoticeCopy: surface =>
+      guarded($, async () => {
+        const notice = await read($, toolNotice)
+        if (!notice) return
+        const copied = await $.ui.copy({ text: notice.text, ...(surface === undefined ? {} : { surface }) })
+        await toast(copied.isCopied ? 'Copied.' : 'CMem could not copy the text.')
+      }),
+    onToolNoticeDismiss: () =>
+      guarded($, async () => {
+        await update($, toolNotice, () => null)
+        await redraw()
+      }),
   }
 }

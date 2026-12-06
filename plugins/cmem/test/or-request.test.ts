@@ -5,6 +5,7 @@ import {
   CLASSIFY_SCHEMA,
   MODEL_SETTINGS,
   PROMPT_MAX_CHARS,
+  SORTED_SCHEMA,
   buildClassifyRequest,
   classifySystemPrompt,
 } from '../src/or-request'
@@ -43,7 +44,8 @@ for (const model of CANDIDATE_IDS) {
     expect(format.type).toBe('json_schema')
     expect(format.json_schema.name).toBe('memory')
     expect(format.json_schema.strict).toBe(true)
-    expect(format.json_schema.schema).toEqual(CLASSIFY_SCHEMA)
+    // From prompt v4 (step 8.5) capture asks for `about` and `covered` too.
+    expect(format.json_schema.schema).toEqual(SORTED_SCHEMA)
 
     // The model's own settings may add reasoning, never widen the request.
     if (settings.reasoning !== undefined) {

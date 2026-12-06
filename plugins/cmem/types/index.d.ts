@@ -80,6 +80,8 @@ export type Offer = {
   project?: string
   /** Every auto-memory note a merged review offer stands for, `note` first (step 8.4). */
   sourceRefs?: string[]
+  /** A rule heard live that goes against the user's CLAUDE.md; Save asks first (step 8.5). */
+  contradicts?: true
 }
 
 /** The values the plugin keeps in the session's own state. */
@@ -112,6 +114,10 @@ declare module 'claude-code' {
       noteRemoveAsk: { ruleId: string; text: string } | null
       /** Why the last Remove note or Restore did nothing, with the note's new text when it changed. */
       noteNotice: { text: string; changed?: string } | null
+      /** The offer whose "Save anyway" question is open (it goes against CLAUDE.md), by id, or null. */
+      saveAsk: string | null
+      /** A remark about the user's own tool (step 8.5): its text, shown until Dismiss, or null. */
+      toolNotice: { text: string } | null
     }
   }
 }

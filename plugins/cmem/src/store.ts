@@ -55,6 +55,8 @@ export type AddOfferInput = {
   project?: string
   /** Every note a merged review offer stands for. */
   sourceRefs?: string[]
+  /** The rule goes against the user's CLAUDE.md (step 8.5). */
+  contradicts?: boolean
   /** Fixed id, for a test or an offer the review keeps. */
   id?: string
 }
@@ -322,6 +324,7 @@ export function openStore(options: StoreOptions): Store {
         }
         if (input.project) offer.project = input.project
         if (input.sourceRefs !== undefined && input.sourceRefs.length > 0) offer.sourceRefs = [...input.sourceRefs]
+        if (input.contradicts === true) offer.contradicts = true
 
         const path = offersPath(root)
         const list = await readList<Offer>(path)

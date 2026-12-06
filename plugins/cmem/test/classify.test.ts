@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { CLASSIFY_TIMEOUT_MS, OPENROUTER_URL, classify } from '../src/classify'
 import type { ClassifyErrorEvent, ClassifyFetch, ClassifyResponse } from '../src/classify'
-import { CLASSIFY_SCHEMA, MODELS_CONFIG, MODEL_SETTINGS } from '../src/or-request'
+import { MODELS_CONFIG, MODEL_SETTINGS, SORTED_SCHEMA } from '../src/or-request'
 
 const KEY = 'sk-or-test'
 const RULES = [{ id: 'r1', scope: 'project', text: 'Use pnpm, never npm.' }]
@@ -77,7 +77,7 @@ test('the body comes from the request builder with privacy, schema, limits and t
   const format = body.response_format as { type: string; json_schema: { strict: boolean; schema: unknown } }
   expect(format.type).toBe('json_schema')
   expect(format.json_schema.strict).toBe(true)
-  expect(format.json_schema.schema).toEqual(CLASSIFY_SCHEMA)
+  expect(format.json_schema.schema).toEqual(SORTED_SCHEMA)
   expect(body.max_tokens).toBe(300)
   const { primary, fallback } = MODELS_CONFIG.picked
   expect(body.model).toBe(primary)

@@ -10,7 +10,7 @@
  */
 
 import { atom, read, update } from 'claude-code'
-import type { Atom, EngineInterface, RenderInput } from 'claude-code'
+import type { Atom, EngineInterface, RenderInput, RenderSurface } from 'claude-code'
 
 import { maskKeys } from './key'
 import type { OfferKind, RuleScope } from '../types'
@@ -111,7 +111,18 @@ export type PaneOffer = {
   noRule?: boolean
   /** An offer made from an auto-memory note: the note's path as shown; absent for one heard in a prompt. */
   fromNote?: string
+  /** Heard live, it goes against the user's CLAUDE.md: a warning line, and Save asks first (step 8.5). */
+  contradicts?: boolean
 }
+
+/** A remark about the user's own tool (step 8.5): its text, with Copy text and Dismiss. */
+export type PaneToolNotice = { text: string } | null
+
+/** The tool notice's words. */
+export const TOOL_NOTICE = 'This is about how your own tool works. Change the tool instead of saving a rule.'
+
+/** The warning line on an offer that goes against CLAUDE.md. */
+export const CONTRADICTS_WARNING = 'This goes against your CLAUDE.md'
 
 /** Where a rule that came from an auto-memory note stands against that note. */
 export type NoteState = 'migrated' | 'differs' | 'clash' | 'proven' | 'removed'
@@ -155,6 +166,8 @@ export type PaneModel = {
   cmemOnly?: PaneCmemOnly
   /** Remove note's open question and its last notice (step 8.1). */
   notes?: { confirm: PaneNoteAsk; notice: PaneNoteNotice }
+  /** The tool notice on the Offers tab (step 8.5); absent or null, it is not drawn. */
+  toolNotice?: PaneToolNotice
 }
 
 export type DismissReason = 'not_rule' | 'not_now'
@@ -216,6 +229,10 @@ export type PaneHandlers = {
   onCmemOnlyKeep: () => Act
   /** CMem-only: Restore, which turns auto memory back on. */
   onCmemOnlyRestore: () => Act
+  /** Tool notice: Copy text, on the surface the press came from. */
+  onToolNoticeCopy: (surface?: RenderSurface) => Act
+  /** Tool notice: Dismiss. */
+  onToolNoticeDismiss: () => Act
 }
 
 export type PaneTab = 'offers' | 'rules' | 'activity'
@@ -227,6 +244,7 @@ const selectedRuleAtom = atom({ plugin: 'cmem', key: 'selectedRule' } as const, 
 const filterAtom = atom({ plugin: 'cmem', key: 'ruleFilter' } as const, '')
 const dismissAtom = atom({ plugin: 'cmem', key: 'dismissAsk' } as const, null as string | null)
 const editAtom = atom({ plugin: 'cmem', key: 'paneEdit' } as const, null as PaneEdit | null)
+const saveAskAtom = atom({ plugin: 'cmem', key: 'saveAsk' } as const, null as string | null)
 
 /** Where the view keeps its own state: reads and writes by atom. */
 export type PaneViewStore = {
@@ -246,6 +264,7 @@ function atomStore($: EngineInterface): PaneViewStore {
     if (item === filterAtom) return read($, filterAtom)
     if (item === dismissAtom) return read($, dismissAtom)
     if (item === editAtom) return read($, editAtom)
+    if (item === saveAskAtom) return read($, saveAskAtom)
     return undefined
   }
   const updateAny = async (item: Atom<unknown>, fn: Fn): Promise<void> => {
@@ -255,6 +274,7 @@ function atomStore($: EngineInterface): PaneViewStore {
     else if (item === filterAtom) await update($, filterAtom, fn as (v: string) => string)
     else if (item === dismissAtom) await update($, dismissAtom, fn as (v: string | null) => string | null)
     else if (item === editAtom) await update($, editAtom, fn as (v: PaneEdit | null) => PaneEdit | null)
+    else if (item === saveAskAtom) await update($, saveAskAtom, fn as (v: string | null) => string | null)
   }
   return {
     read: async <T,>(item: Atom<T>) => ((await readAny(item as Atom<unknown>)) ?? item.initial) as T,
@@ -472,9 +492,11 @@ export async function renderPaneView(
   const filter = (await view.read(filterAtom)) ?? ''
   const dismissAsk = await view.read(dismissAtom)
   const edit = await view.read(editAtom)
+  const saveAsk = await view.read(saveAskAtom)
 
   const { status, offers, rules, activity, firstRun } = model
-  const tab: PaneTab = picked ?? (offers.length > 0 || firstRun ? 'offers' : 'rules')
+  const toolNotice = model.toolNotice ?? null
+  const tab: PaneTab = picked ?? (offers.length > 0 || firstRun || toolNotice ? 'offers' : 'rules')
 
   const setTab = (to: PaneTab) => view.update(tabAtom, () => to)
   const closeEdit = () => view.update(editAtom, () => null)
@@ -570,6 +592,28 @@ export async function renderPaneView(
       body.push(gap('gap-shadow'))
     }
 
+    if (toolNotice) {
+      const remark = `"${cut(shown(toolNotice.text), cols * 2 - 2)}"`
+      body.push(
+        <Text key="tool-notice" bold>
+          {TOOL_NOTICE}
+        </Text>,
+        <Text key="tool-notice-text" dimColor>
+          {remark}
+        </Text>,
+        <Box key="tool-notice-actions" flexDirection="row">
+          <Button key="tool-copy" onPress={(press: { surface?: RenderSurface }) => handlers.onToolNoticeCopy(press?.surface)}>
+            Copy text
+          </Button>
+          <Button key="tool-dismiss" onPress={() => handlers.onToolNoticeDismiss()}>
+            Dismiss
+          </Button>
+        </Box>,
+      )
+      used += rowsOf(TOOL_NOTICE) + rowsOf(remark) + 1
+      if (offers.length > 0 || firstRun || status.review) body.push(gap('gap-tool-notice'))
+    }
+
     if (firstRun) {
       const heading = `Review ${plural(firstRun.notes, 'memory note')} from ${plural(firstRun.projects, 'project')}?`
       const sent = 'Each note goes to OpenRouter (no training, no retention) and comes back here as an offer.'
@@ -620,7 +664,7 @@ export async function renderPaneView(
     if ((status.review || skippedLine !== '') && offers.length > 0) body.push(gap('gap-review'))
 
     if (offers.length === 0) {
-      if (!firstRun && !status.review) {
+      if (!firstRun && !status.review && !toolNotice) {
         body.push(
           <Text key="offers-empty" dimColor>
             {EMPTY_HINT}
@@ -749,6 +793,15 @@ export async function renderPaneView(
       used += 1
     }
 
+    if (offer.contradicts) {
+      body.push(
+        <Text key={`offer-contradicts-${id}`} color={ACCENT}>
+          {CONTRADICTS_WARNING}
+        </Text>,
+      )
+      used += 1
+    }
+
     body.push(gap(`gap-actions-${id}`))
 
     const preview = offer.hardPreview
@@ -805,6 +858,28 @@ export async function renderPaneView(
       return
     }
 
+    if (!shadow && saveAsk === id) {
+      body.push(
+        <Box key={`save-ask-${id}`} flexDirection="row">
+          <Button
+            key={`save-anyway-${id}`}
+            variant="primary"
+            onPress={async () => {
+              await handlers.onSave(id)
+              await view.update(saveAskAtom, () => null)
+            }}
+          >
+            Save anyway
+          </Button>
+          <Button key={`save-cancel-${id}`} onPress={() => view.update(saveAskAtom, () => null)}>
+            Cancel
+          </Button>
+        </Box>,
+      )
+      used += 1
+      return
+    }
+
     // In shadow mode only Dismiss is live; the rest are drawn dim.
     body.push(
       <Box key={`offer-actions-${id}`} flexDirection="row">
@@ -812,7 +887,13 @@ export async function renderPaneView(
           key={`save-${id}`}
           variant={shadow ? undefined : 'primary'}
           dimColor={shadow}
-          onPress={shadow ? noop : () => handlers.onSave(id)}
+          onPress={
+            shadow
+              ? noop
+              : offer.contradicts
+                ? () => view.update(saveAskAtom, () => id)
+                : () => handlers.onSave(id)
+          }
         >
           Save
         </Button>

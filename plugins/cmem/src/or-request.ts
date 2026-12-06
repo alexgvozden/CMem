@@ -12,7 +12,7 @@ export type { ModelCandidate, ModelSettings, ModelsConfig } from './models.ts'
 export { MODELS_CONFIG } from './models.ts'
 
 /** Bump when the prompt or schema changes; the comparison caches on it. */
-export const PROMPT_VERSION = '3'
+export const PROMPT_VERSION = '4'
 
 /** The classifier prompt holds at most this many characters of the user's prompt. */
 export const PROMPT_MAX_CHARS = 2000
@@ -105,7 +105,7 @@ function formatRules(rulesInScope: readonly RuleInScope[]): string {
 }
 
 /** The classifier system prompt, with the saved rules passed in. */
-export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): string {
+export function classifySystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string): string {
   return [
     'You read one message a developer typed to a coding agent and decide if it states something to remember in future sessions.',
     '',
@@ -123,6 +123,11 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
     'instead: what the agent should do instead, in one short sentence, or null when there is nothing to do instead.',
     '',
     'text: the memory as one short imperative sentence, or "" when is_memory is false.',
+    '',
+    ...SORTING_LINES,
+    '',
+    INSTRUCTIONS_HEADING,
+    formatInstructions(instructions),
     '',
     'Reply with JSON only.',
   ].join('\n')
@@ -177,7 +182,7 @@ export type ClassifyRequestInput = {
   models?: readonly string[]
   /** Which system prompt: a typed prompt (default) or an auto-memory note. */
   system?: 'capture' | 'review'
-  /** The user's CLAUDE.md text, for the review's `covered` field. */
+  /** The user's CLAUDE.md text, for the `covered` field (review and, from v4, capture). */
   instructions?: string
 }
 
@@ -212,10 +217,10 @@ export function buildClassifyRequest({ model, prompt, rules, models, system, ins
   return buildBody({
     model,
     models,
-    system: system === 'review' ? reviewSystemPrompt(rules, instructions) : classifySystemPrompt(rules),
+    system: system === 'review' ? reviewSystemPrompt(rules, instructions) : classifySystemPrompt(rules, instructions),
     user: prompt.slice(0, PROMPT_MAX_CHARS),
     name: 'memory',
-    schema: system === 'review' ? SORTED_SCHEMA : CLASSIFY_SCHEMA,
+    schema: SORTED_SCHEMA,
     maxTokens: MAX_TOKENS,
   })
 }

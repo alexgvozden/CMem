@@ -7,7 +7,7 @@ import type { ClassifyFetch } from '../src/classify'
 import { maskEvent, readEvents } from '../src/events'
 import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
-import { readInstructions } from '../src/instructions'
+import { instructionRoots, readInstructions } from '../src/instructions'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
@@ -26,6 +26,7 @@ import {
   readPaneState,
   remainingNotes,
   setFirstRunOffer,
+  setToolNotice,
 } from '../src/pane-actions'
 import type { PaneEventLine } from '../src/pane-actions'
 import { claudeDir, join, projectKey, storeRoot } from '../src/paths'
@@ -359,6 +360,48 @@ function projectNameOf(cwd: string | undefined): string | undefined {
   return parts[parts.length - 1] || undefined
 }
 
+/** The session's instructions, kept with each file's stamp so a change is read again. */
+let instructionsCache: { dir: string | undefined; stamps: string[]; text: string } | undefined
+
+/** One file's `mtime:size` from its folder's listing, or '-' when it is not there. */
+async function stampOf($: EngineInterface, path: string): Promise<string> {
+  const at = path.lastIndexOf('/')
+  const folder = at > 0 ? path.slice(0, at) : path
+  const name = path.slice(at + 1)
+  try {
+    const entry = (await $.fs.list(folder)).find(item => item.name === name)
+    if (!entry) return '-'
+    const size = (entry as { size?: number }).size
+    return `${entry.mtimeMs ?? ''}:${size ?? ''}`
+  } catch {
+    return '-'
+  }
+}
+
+/**
+ * The user's instructions for capture (step 8.5): read once per session, then
+ * again when a file read before (or a root that was missing) changes its time
+ * or size. Any failure gives '' so capture goes on.
+ */
+async function sessionInstructions($: EngineInterface, home: string, projectDir: string | undefined): Promise<string> {
+  try {
+    const cached = instructionsCache
+    if (cached && cached.dir === projectDir) {
+      const paths = cached.stamps.map(stamp => stamp.slice(0, stamp.indexOf('|')))
+      const now = await Promise.all(paths.map(async path => `${path}|${await stampOf($, path)}`))
+      if (now.every((stamp, at) => stamp === cached.stamps[at])) return cached.text
+    }
+    const base = fsOf($)
+    const read = await readInstructions(base, { home, ...(projectDir ? { projectDir } : {}) })
+    const paths = new Set<string>([...instructionRoots(home, projectDir), ...read.files.map(file => file.path)])
+    const stamps = await Promise.all([...paths].map(async path => `${path}|${await stampOf($, path)}`))
+    instructionsCache = { dir: projectDir, stamps, text: read.text }
+    return read.text
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Listens to one entered prompt. Every dependency is wired here: the key, the
  * store, the classifier, the settings, the event log, the toast and status.
@@ -391,6 +434,7 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
           fetch,
           sleep: ms => $.clock.sleep(ms),
           log: input.log,
+          ...(input.instructions ? { instructions: input.instructions } : {}),
         })
         if (result !== undefined) lastClassifyOk = Date.now()
         return result
@@ -398,6 +442,11 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
       key: () => key((argv, init) => $.process.run(argv, init), $.plugin.root),
       project,
       settings,
+      instructions: () => (homePath ? sessionInstructions($, homePath, sessionCwd) : Promise.resolve('')),
+      toolNotice: async text => {
+        await setToolNotice($, { text })
+        redrawPane($)
+      },
       log: async event => {
         await appendEvent($, root, event)
         // A new offer shows in the pane at once.

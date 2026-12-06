@@ -74,6 +74,13 @@ export type CaptureEvent =
   | { type: 'inject_error'; reason: string }
   | { type: 'classify_timeout' }
   | { type: 'classify_error'; reason?: string; detail?: string }
+  /** A remark about the user's own tool (step 8.5): no offer, never the prompt's text. */
+  | { type: 'tool_note'; model?: string }
+  /** A rule heard but not offered (step 8.5): meant for one run, or CLAUDE.md already says it. */
+  | { type: 'not_offered'; reason: NotOfferedReason; model?: string }
+
+/** Why a heard rule made no offer. */
+export type NotOfferedReason = 'once' | 'covered'
 
 /** What the listener hands the classifier. */
 export type CaptureClassifyInput = {
@@ -81,6 +88,8 @@ export type CaptureClassifyInput = {
   rules: readonly RuleInScope[]
   key: string
   log: (event: ClassifyErrorEvent) => void
+  /** The user's CLAUDE.md text (step 8.5); '' when there is none. */
+  instructions?: string
 }
 
 export type CaptureDeps = {
@@ -93,6 +102,13 @@ export type CaptureDeps = {
   log: (event: CaptureEvent) => void | Promise<void>
   toast: (text: string) => void | Promise<void>
   status: (text: string) => void | Promise<void>
+  /**
+   * The user's global and project instructions (step 8.5), read through the
+   * session's cache. Absent, or a failure, gives '' and capture goes on.
+   */
+  instructions?: () => Promise<string>
+  /** Shows the pane's tool notice with the remark's text (step 8.5). */
+  toolNotice?: (text: string) => void | Promise<void>
 }
 
 /** Runs a call whose result nobody waits for, so a failure is never an unhandled rejection. */
@@ -168,6 +184,15 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
   }
 
   const rules = await rulesInScope(deps.store, deps.project)
+  // Fail-open: instructions that cannot be read are sent as none.
+  let instructions = ''
+  if (deps.instructions) {
+    try {
+      instructions = await deps.instructions()
+    } catch {
+      instructions = ''
+    }
+  }
   const result = await deps.classify({
     prompt: prompt.text,
     rules: rules.map(rule => ({ id: rule.id, scope: rule.scope, text: rule.text })),
@@ -176,11 +201,27 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
       if (event.reason === 'timeout') quietly(() => deps.log({ type: 'classify_timeout' }))
       else quietly(() => deps.log({ type: 'classify_error', reason: event.reason, detail: event.detail }))
     },
+    ...(instructions === '' ? {} : { instructions }),
   })
   if (!result || !result.answer.is_memory) return
 
   const answer = result.answer
   if (answer.text.trim() === '') return
+
+  // Step 8.5: a remark about the user's own tool points at the tool, not a rule.
+  if (answer.about === 'tool') {
+    await deps.log({ type: 'tool_note', model: result.model })
+    if (!deps.settings.shadow && deps.toolNotice) {
+      const notice = deps.toolNotice
+      quietly(() => notice(prompt.text.slice(0, 200)))
+    }
+    return
+  }
+  if (answer.about === 'once' || answer.covered === 'covered') {
+    const reason: NotOfferedReason = answer.about === 'once' ? 'once' : 'covered'
+    await deps.log({ type: 'not_offered', reason, model: result.model })
+    return
+  }
 
   const named = answer.updates ? rules.find(rule => rule.id === answer.updates) : undefined
   const same = named && isRuleRepeated(answer, named) ? named : rules.find(rule => normalise(rule.text) === normalise(answer.text))
@@ -200,6 +241,8 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
     model: result.model,
     project: deps.project,
   }
+  // Stated live it may be a deliberate change, so it is offered, with a warning.
+  if (answer.covered === 'contradicts') offer.contradicts = true
 
   if (deps.settings.shadow) {
     await deps.log({ type: 'offer_shown', model: result.model, shadow: true, kind, updates })

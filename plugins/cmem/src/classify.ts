@@ -58,6 +58,8 @@ export type ClassifyInput = {
   fetch: ClassifyFetch
   sleep: (ms: number) => Promise<unknown>
   log: (event: ClassifyErrorEvent) => void
+  /** The user's CLAUDE.md text (step 8.5), for `covered`; '' or absent when none. */
+  instructions?: string
 }
 
 const DETAIL_MAX = 200
@@ -116,9 +118,9 @@ function isNoEndpoints(status: number, text: string): boolean {
  * Classifies one prompt. Returns the answer and the model that gave it, or
  * `undefined` after logging exactly one `classify_error` event.
  */
-export async function classify({ prompt, rules, key, fetch, sleep, log }: ClassifyInput): Promise<ClassifyResult | undefined> {
+export async function classify({ prompt, rules, key, fetch, sleep, log, instructions }: ClassifyInput): Promise<ClassifyResult | undefined> {
   const { primary, fallback } = MODELS_CONFIG.picked
-  const body = buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback] })
+  const body = buildClassifyRequest({ model: primary, prompt, rules, models: [primary, fallback], instructions })
 
   const fail = (reason: ClassifyErrorReason, detail?: string): undefined => {
     const event: ClassifyErrorEvent = { type: 'classify_error', reason }

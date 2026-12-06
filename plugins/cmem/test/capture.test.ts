@@ -368,3 +368,78 @@ test('the pane redraws when a capture starts, adds an offer and ends', async ($,
   expect(toasted).toBe(true)
   expect(redraws).toBeGreaterThanOrEqual(3)
 })
+
+// Step 8.5: the sorting fields and the user's instructions.
+
+test('a remark about the own tool shows the notice, logs tool_note without the text, and makes no offer', async () => {
+  const run = harness({ reply: answer({ about: 'tool' }) })
+  const notices: string[] = []
+  run.deps.toolNotice = text => {
+    notices.push(text)
+  }
+  await capturePrompt({ text: PROMPT }, run.deps)
+  await Promise.resolve()
+  await Promise.resolve()
+
+  expect(run.offers).toHaveLength(0)
+  expect(run.events).toEqual([{ type: 'tool_note', model: 'test/model' }])
+  expect(JSON.stringify(run.events)).not.toContain('tests before')
+  expect(notices).toEqual([PROMPT])
+})
+
+test('a tool remark in shadow mode logs tool_note but shows no notice', async () => {
+  const run = harness({ reply: answer({ about: 'tool' }), settings: { shadow: true } })
+  const notices: string[] = []
+  run.deps.toolNotice = text => {
+    notices.push(text)
+  }
+  await capturePrompt({ text: PROMPT }, run.deps)
+  await Promise.resolve()
+
+  expect(run.events).toEqual([{ type: 'tool_note', model: 'test/model' }])
+  expect(notices).toEqual([])
+})
+
+test('a one-off instruction and one CLAUDE.md covers log not_offered with the reason and make no offer', async () => {
+  const once = harness({ reply: answer({ about: 'once' }) })
+  await capturePrompt({ text: PROMPT }, once.deps)
+  expect(once.offers).toHaveLength(0)
+  expect(once.events).toEqual([{ type: 'not_offered', reason: 'once', model: 'test/model' }])
+
+  const covered = harness({ reply: answer({ about: 'rule', covered: 'covered' }) })
+  await capturePrompt({ text: PROMPT }, covered.deps)
+  expect(covered.offers).toHaveLength(0)
+  expect(covered.events).toEqual([{ type: 'not_offered', reason: 'covered', model: 'test/model' }])
+})
+
+test('a rule that goes against CLAUDE.md is still offered, marked contradicts', async () => {
+  const run = harness({ reply: answer({ about: 'rule', covered: 'contradicts' }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.offers).toHaveLength(1)
+  expect(run.offers[0]?.contradicts).toBe(true)
+})
+
+test('instructions are passed to the classifier when there are some, and a failure to read them fails open', async () => {
+  const run = harness()
+  run.deps.instructions = async () => 'Always answer in English.'
+  await capturePrompt({ text: PROMPT }, run.deps)
+  expect(run.classifyCalls[0]?.instructions).toBe('Always answer in English.')
+
+  const broken = harness()
+  broken.deps.instructions = async () => {
+    throw new Error('unreadable')
+  }
+  await capturePrompt({ text: PROMPT }, broken.deps)
+  expect(broken.classifyCalls[0]).not.toHaveProperty('instructions')
+  expect(broken.offers).toHaveLength(1)
+})
+
+test('without instructions capture behaves as before: none sent, an offer made', async () => {
+  const run = harness({ reply: answer({ about: 'rule', covered: 'no' }) })
+  await capturePrompt({ text: PROMPT }, run.deps)
+
+  expect(run.classifyCalls[0]).not.toHaveProperty('instructions')
+  expect(run.offers).toHaveLength(1)
+  expect(run.offers[0]).not.toHaveProperty('contradicts')
+})
