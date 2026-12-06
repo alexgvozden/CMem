@@ -20,6 +20,8 @@ import type { KeyState } from './key'
 import type { RunResult } from './mod-fs'
 import { checkNotes, shownNotePath } from './note-check'
 import type { NoteCheckDeps, NoteCheckState } from './note-check'
+import { noteProofs, readProof, readRemoved, removeNote, restoreNote } from './note-remove'
+import type { ProofEvent, RemoveFs } from './note-remove'
 import {
   DEFAULT_FLAGS,
   REVIEW_BUSY,
@@ -43,6 +45,8 @@ import type {
   PaneHandlers,
   PaneHardPreview,
   PaneModel,
+  PaneNoteAsk,
+  PaneNoteNotice,
   PaneOffer,
   PaneRule,
 } from './pane'
@@ -62,6 +66,8 @@ export type PaneEvent =
   | { type: 'offer_accepted'; offerId: string; ruleId?: string }
   | { type: 'offer_dismissed'; offerId: string }
   | { type: 'offer_not_rule'; offerId: string }
+  | { type: 'note_removed'; ruleId: string; path: string }
+  | { type: 'note_restored'; ruleId: string; path: string }
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
 export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & { ts?: string }
@@ -81,6 +87,12 @@ const cmemOnlyAsk = atom({ plugin: 'cmem', key: 'cmemOnlyAsk' } as const, null a
 /** CMem-only's failure or restore command, shown until the next try. */
 const cmemOnlyNotice = atom({ plugin: 'cmem', key: 'cmemOnlyNotice' } as const, null as PaneCmemOnly['notice'])
 
+/** Remove note's second question, open until Remove anyway or Cancel. */
+const noteAsk = atom({ plugin: 'cmem', key: 'noteRemoveAsk' } as const, null as PaneNoteAsk)
+
+/** Why the last Remove note or Restore did nothing, shown until Close or the next press. */
+const noteNotice = atom({ plugin: 'cmem', key: 'noteNotice' } as const, null as PaneNoteNotice)
+
 /** The trial's length in days (Q11: one week). */
 export const TRIAL_DAYS = 7
 
@@ -89,6 +101,8 @@ export type CmemOnlyFile = {
   state: 'on' | 'off'
   backup?: string
   started?: string
+  /** When Restore ended the trial; null or absent while it runs or after Keep. */
+  ended?: string | null
   outcome?: 'kept' | 'restored' | 'restore-failed' | null
   /** With outcome `restore-failed`: how many files were not put back. */
   failed?: number
@@ -175,6 +189,8 @@ export async function readPaneState(
   firstRun: FirstRunOffer | null
   cmemOnlyAsk: PaneCmemOnly['confirm']
   cmemOnlyNotice: PaneCmemOnly['notice']
+  noteAsk: PaneNoteAsk
+  noteNotice: PaneNoteNotice
 }> {
   return {
     scopeOverrides: (await read($, scopes)) ?? {},
@@ -182,7 +198,59 @@ export async function readPaneState(
     firstRun: (await read($, firstRunOffer)) ?? null,
     cmemOnlyAsk: (await read($, cmemOnlyAsk)) ?? null,
     cmemOnlyNotice: (await read($, cmemOnlyNotice)) ?? null,
+    noteAsk: (await read($, noteAsk)) ?? null,
+    noteNotice: (await read($, noteNotice)) ?? null,
   }
+}
+
+/** One note rule's state as the pane shows it. */
+export type NoteStatus = {
+  state: NonNullable<PaneRule['note']>['state']
+  removed?: string
+  trialFired?: number
+  /** A clash offer names this rule or its note: never proven, never removed. */
+  clash?: boolean
+}
+
+/**
+ * Each note rule's state with proof (step 8.1): migrated or differs from the
+ * check, proven when `noteProofs` says so, clash while a clash offer names it,
+ * and removed when `removed/` holds its note. Reads only; removes nothing.
+ */
+export async function noteStatuses(
+  rules: readonly Rule[],
+  input: {
+    noteStates: ReadonlyMap<string, NoteCheckState>
+    offers: readonly Offer[]
+    fs: Pick<FileSystem, 'read' | 'exists'>
+    root: string
+    /** Where `cmem-only.json` is; without it there is no trial, so nothing is proven. */
+    onlyRoot?: string
+    events: readonly ProofEvent[]
+  },
+): Promise<Map<string, NoteStatus>> {
+  const trial = input.onlyRoot === undefined ? null : await readCmemOnly(input.fs, input.onlyRoot)
+  const proof = await readProof(input.fs, input.root)
+  const proofs = noteProofs(rules, { noteStates: input.noteStates, offers: input.offers, proof, trial, events: input.events })
+  const out = new Map<string, NoteStatus>()
+  for (const rule of rules) {
+    if (rule.source !== 'auto-memory' || !rule.sourceRef) continue
+    const checked = input.noteStates.get(rule.id)
+    const p = proofs.get(rule.id)
+    const fired = p?.trialFired === undefined ? {} : { trialFired: p.trialFired }
+    if (checked === undefined) {
+      const gone = await readRemoved(input.fs, input.root, rule.sourceRef)
+      if (gone !== null) out.set(rule.id, { state: 'removed', removed: shortDate(new Date(gone.removed)) })
+      continue
+    }
+    const clash = input.offers.some(
+      offer => offer.kind === 'clash' && (offer.updates === rule.id || (offer.note != null && offer.note === rule.sourceRef)),
+    )
+    // A clash keeps the check's state on show (as before), is never proven, and stops Remove note.
+    const state = !clash && p?.proven === true ? 'proven' : checked
+    out.set(rule.id, { state, ...fired, ...(clash ? { clash: true } : {}) })
+  }
+  return out
 }
 
 /** Sets the first-run offer the next render shows; `null` takes it away. */
@@ -226,6 +294,10 @@ export type PaneModelDeps = {
   cmemOnlyAsk?: PaneCmemOnly['confirm']
   /** CMem-only's failure or restore command, from `readPaneState`. */
   cmemOnlyNotice?: PaneCmemOnly['notice']
+  /** Remove note's open question, from `readPaneState`. */
+  noteAsk?: PaneNoteAsk
+  /** Remove note's or Restore's last notice, from `readPaneState`. */
+  noteNotice?: PaneNoteNotice
 }
 
 function pad2(n: number): string {
@@ -387,10 +459,31 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     paneOffers.push(item)
   }
 
+  // Proven, clash and removed on top of migrated or differs (step 8.1).
+  let statuses = new Map<string, NoteStatus>()
+  if (deps.notes !== undefined) {
+    try {
+      statuses = await noteStatuses([...activeUser, ...activeProject], {
+        noteStates,
+        offers,
+        fs: deps.notes.fs,
+        root: deps.notes.root,
+        ...(deps.cmemOnlyFile === undefined ? {} : { onlyRoot: deps.cmemOnlyFile.root }),
+        events: deps.events,
+      })
+    } catch {
+      // Without proof the rules still draw, as migrated or differs.
+    }
+  }
+
   const paneRules: PaneRule[] = [...activeUser, ...activeProject].map(rule => {
     const paneRule: PaneRule = { id: rule.id, group: rule.scope, hard: rule.hard, text: rule.text, fired: fired(rule) }
+    const status = statuses.get(rule.id)
     const state = noteStates.get(rule.id)
-    if (state !== undefined) paneRule.note = { state }
+    if (status !== undefined) {
+      const { clash: _clash, ...shown } = status
+      paneRule.note = shown
+    } else if (state !== undefined) paneRule.note = { state }
     return paneRule
   })
 
@@ -451,6 +544,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     model.status.cmemOnly = cmemOnlyStatus(file, deps.now)
     model.cmemOnly = { confirm: deps.cmemOnlyAsk ?? null, notice: deps.cmemOnlyNotice ?? null }
   }
+  if (deps.noteAsk || deps.noteNotice) model.notes = { confirm: deps.noteAsk ?? null, notice: deps.noteNotice ?? null }
   return model
 }
 
@@ -514,6 +608,23 @@ export type PaneActionDeps = {
   firstRun?: FirstRunDeps
   /** When set, the CMem-only line's buttons act; without it they do nothing. */
   cmemOnly?: CmemOnlyDeps
+  /** When set, Remove note, Remove all proven and Restore act; without it they do nothing. */
+  notes?: NoteRemoveDeps
+}
+
+/** What Remove note and Restore need: the check, the files and the trial. */
+export type NoteRemoveDeps = {
+  /** The same deps the pane's note check uses. */
+  check: NoteCheckDeps
+  /** The file system that may delete one note file. */
+  fs: RemoveFs
+  /** The store root, `<home>/.claude/cmem`. */
+  root: string
+  /** Where `cmem-only.json` is. */
+  onlyRoot: string
+  /** Every line of `events.jsonl`, read at press time. */
+  readEvents: () => Promise<ProofEvent[]>
+  now: () => Date
 }
 
 /** The CMem-only line's script runner, and where `cmem-only.json` is read from. */
@@ -945,6 +1056,112 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await redraw()
   }
 
+  /** This session's note rules with their state, worked out afresh at press time. */
+  const noteRules = async (dep: NoteRemoveDeps): Promise<{ rule: Rule; status: NoteStatus }[]> => {
+    const user = await deps.store.listRules({ scope: 'user' }, true)
+    const project =
+      deps.project === undefined ? [] : await deps.store.listRules({ scope: 'project', project: deps.project }, true)
+    const rules = [...user, ...project].filter(rule => rule.status !== 'retired')
+    const noteStates = await checkNotes(rules, dep.check)
+    const statuses = await noteStatuses(rules, {
+      noteStates,
+      offers: await deps.store.listOffers(),
+      fs: dep.fs,
+      root: dep.root,
+      onlyRoot: dep.onlyRoot,
+      events: await dep.readEvents(),
+    })
+    return rules.flatMap(rule => {
+      const status = statuses.get(rule.id)
+      return status === undefined ? [] : [{ rule, status }]
+    })
+  }
+
+  const setNotice = async (notice: PaneNoteNotice): Promise<void> => {
+    await update($, noteNotice, () => notice)
+  }
+
+  /** Removes one note; true when it went. Only a press reaches here. */
+  const removeOne = async (dep: NoteRemoveDeps, rule: Rule, proven: boolean, confirmed: boolean): Promise<boolean> => {
+    const result = await removeNote(rule, { fs: dep.fs, root: dep.root, now: dep.now }, { proven, confirmed })
+    if (result.result === 'removed') {
+      await settle({ type: 'note_removed', ruleId: rule.id, path: rule.sourceRef ?? '' })
+      return true
+    }
+    if (result.result === 'confirm') {
+      await update($, noteAsk, () => ({
+        ruleId: rule.id,
+        text: `This note is not proven yet. Remove ${shownNotePath(rule.sourceRef ?? '')} anyway?`,
+      }))
+    } else if (result.result === 'changed') {
+      await setNotice({
+        text: `${shownNotePath(rule.sourceRef ?? '')} changed since the review, so it was not removed. It now says:`,
+        changed: result.text,
+      })
+    } else if (result.result === 'copy_failed') {
+      await setNotice({ text: 'CMem could not keep a copy of the note, so nothing was removed.' })
+    } else {
+      await setNotice({ text: 'CMem could not find that note, so nothing was removed.' })
+    }
+    return false
+  }
+
+  /** Remove note: proven goes at once; not proven asks a second time first. */
+  const removeNoteAction = async (ruleId: string, confirmed: boolean): Promise<void> => {
+    const dep = deps.notes
+    if (dep === undefined) return
+    await update($, noteAsk, () => null)
+    await setNotice(null)
+    const found = (await noteRules(dep)).find(entry => entry.rule.id === ruleId)
+    if (found === undefined || found.status.state === 'removed') {
+      await setNotice({ text: 'CMem could not find that note, so nothing was removed.' })
+    } else if (found.status.clash === true || found.status.state === 'differs') {
+      await setNotice({ text: 'This note differs from its rule or is in a clash, so it was not removed.' })
+    } else {
+      await removeOne(dep, found.rule, found.status.state === 'proven', confirmed)
+    }
+    await redraw()
+  }
+
+  /** Remove all proven: each proven note, and none that is not. */
+  const removeAllProven = async (): Promise<void> => {
+    const dep = deps.notes
+    if (dep === undefined) return
+    await update($, noteAsk, () => null)
+    await setNotice(null)
+    const proven = (await noteRules(dep)).filter(entry => entry.status.state === 'proven')
+    for (const entry of proven) await removeOne(dep, entry.rule, true, false)
+    await redraw()
+  }
+
+  /** Restore: the note file and its index line back, then `note_restored`. */
+  const restoreAction = async (ruleId: string): Promise<void> => {
+    const dep = deps.notes
+    if (dep === undefined) return
+    await setNotice(null)
+    const rule = await ruleWithQuery(ruleId)
+    if (rule?.sourceRef === undefined) return
+    const result = await restoreNote(rule.sourceRef, { fs: dep.fs, root: dep.root, now: dep.now })
+    if (result.result === 'restored') {
+      await settle({ type: 'note_restored', ruleId, path: rule.sourceRef })
+      return
+    }
+    await setNotice({
+      text:
+        result.result === 'occupied'
+          ? `Another file is at ${shownNotePath(rule.sourceRef)} now, so nothing was restored.`
+          : 'CMem has no copy of that note, so nothing was restored.',
+    })
+    await redraw()
+  }
+
+  const closeNoteQuestion = async (): Promise<void> => {
+    if (deps.notes === undefined) return
+    await update($, noteAsk, () => null)
+    await setNotice(null)
+    await redraw()
+  }
+
   return {
     onSave: id => guarded($, () => oneAtATime(id, () => save(id))),
     onEdit: (id, text) => guarded($, () => oneAtATime(id, () => save(id, { text }))),
@@ -973,8 +1190,10 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
         await redraw()
       }),
     onRuleRetire: id => guarded($, () => retireRule(id)),
-    onRestore: () => guarded($, noop),
-    onRemoveAllProven: () => guarded($, noop),
+    onRestore: id => guarded($, () => restoreAction(id)),
+    onRemoveAllProven: () => guarded($, removeAllProven),
+    onRemoveNote: (id, confirmed) => guarded($, () => removeNoteAction(id, confirmed === true)),
+    onRemoveNoteCancel: () => guarded($, closeNoteQuestion),
     onReview: () => guarded($, reviewFirstRun),
     onNotNow: () => guarded($, declineFirstRun),
     onCmemOnlyAsk: () => guarded($, askCmemOnly),

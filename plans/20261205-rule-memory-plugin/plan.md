@@ -702,7 +702,7 @@ This was step 6.4. It comes after the Phase 7 gate, because "proven" rests on st
   - `test/note-remove.test.ts` uses a temp memory folder and covers delete, keep (declined, or not proven without the second confirmation), a changed note, and restore.
   - The README section says how Remove and Restore work, and that the CMem-only backup is a second copy.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 ## How this plan is run
 

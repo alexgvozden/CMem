@@ -106,9 +106,18 @@ export type PaneRule = {
   text: string
   /** How often the rule fired. */
   fired: number
-  /** A rule from a note: the note's state, and the date a removed note went. */
-  note?: { state: NoteState; removed?: string }
+  /**
+   * A rule from a note: the note's state, the date a removed note went, and how
+   * often the rule fired during the CMem-only trial (absent with no trial).
+   */
+  note?: { state: NoteState; removed?: string; trialFired?: number }
 }
+
+/** Remove note's second question, for a note not proven yet. */
+export type PaneNoteAsk = { ruleId: string; text: string } | null
+
+/** Why a note was not removed or restored; `changed` is the note's text now. */
+export type PaneNoteNotice = { text: string; changed?: string } | null
 
 export type ActivityVerb = 'refused' | 'added' | 'offered' | 'saved' | 'missed'
 
@@ -127,6 +136,8 @@ export type PaneModel = {
   firstRun: FirstRunOffer | null
   /** The CMem-only line on the Rules tab; absent, it is not drawn. */
   cmemOnly?: PaneCmemOnly
+  /** Remove note's open question and its last notice (step 8.1). */
+  notes?: { confirm: PaneNoteAsk; notice: PaneNoteNotice }
 }
 
 export type DismissReason = 'not_rule' | 'not_now'
@@ -170,6 +181,10 @@ export type PaneHandlers = {
   onRestore: (ruleId: string) => Act
   /** Rules: Remove all proven. */
   onRemoveAllProven: () => Act
+  /** Rules: Remove note; `confirmed` is the second question's Remove anyway. */
+  onRemoveNote: (ruleId: string, confirmed?: boolean) => Act
+  /** Rules: the second question's Cancel, or closing a note notice. */
+  onRemoveNoteCancel: () => Act
   /** First run: Review. */
   onReview: () => Act
   /** First run: Not now. */
@@ -346,7 +361,9 @@ function ruleLine(rule: PaneRule): string {
     return `${base}   note removed${rule.note.removed ? ` ${rule.note.removed}` : ''} ·`
   }
   const tag = rule.note ? `  [${rule.note.state}]` : ''
-  return `${base}   fired ${rule.fired}${tag}`
+  // How often the rule fired during the CMem-only trial, for a note's rule.
+  const trial = rule.note?.trialFired === undefined ? '' : ` · trial ${rule.note.trialFired}`
+  return `${base}   fired ${rule.fired}${trial}${tag}`
 }
 
 /**
@@ -903,8 +920,16 @@ export async function renderPaneView(
 
     const proven = rules.filter(rule => rule.note?.state === 'proven').length
     const editing = edit?.kind === 'rule'
-    // Rows kept for the group headings, the footer, the action row and the edit field.
-    const fixed = groups.length + (proven > 0 ? 1 : 0) + 1 + (editing ? 1 : 0)
+    const noteAsk = model.notes?.confirm ?? null
+    const noteNotice = model.notes?.notice ?? null
+    const askWords = noteAsk ? `${noteAsk.text} ` : ''
+    const noticeWords = noteNotice
+      ? `${noteNotice.text}${noteNotice.changed === undefined ? '' : ` ${shown(noteNotice.changed)}`} `
+      : ''
+    const noteRows = (noteAsk ? rowsOf(`${askWords}[ Remove anyway ] [ Cancel ]`) : 0) +
+      (noteNotice ? rowsOf(`${noticeWords}[ Close ]`) : 0)
+    // Rows kept for the group headings, the footer, the action row, the edit field and a note question.
+    const fixed = groups.length + (proven > 0 ? 1 : 0) + 1 + (editing ? 1 : 0) + noteRows
     const fits = fitGroups(
       groups.map(group => group.rows.length),
       PANE_ROWS - used - fixed,
@@ -959,7 +984,34 @@ export async function renderPaneView(
       used += 1
     }
 
+    if (noteAsk) {
+      body.push(
+        <Box key="note-ask" flexDirection="row">
+          <Text>{askWords}</Text>
+          <Button key="note-remove-anyway" onPress={() => handlers.onRemoveNote(noteAsk.ruleId, true)}>
+            Remove anyway
+          </Button>
+          <Button key="note-remove-cancel" onPress={() => handlers.onRemoveNoteCancel()}>
+            Cancel
+          </Button>
+        </Box>,
+      )
+      used += rowsOf(`${askWords}[ Remove anyway ] [ Cancel ]`)
+    }
+    if (noteNotice) {
+      body.push(
+        <Box key="note-notice" flexDirection="row">
+          <Text>{noticeWords}</Text>
+          <Button key="note-notice-close" onPress={() => handlers.onRemoveNoteCancel()}>
+            Close
+          </Button>
+        </Box>,
+      )
+      used += rowsOf(`${noticeWords}[ Close ]`)
+    }
+
     if (!selected) return
+    const removable = selected.note?.state === 'migrated' || selected.note?.state === 'proven'
 
     if (editing && edit?.id === selected.id) {
       body.push(
@@ -987,6 +1039,11 @@ export async function renderPaneView(
         <Button key="rule-retire" onPress={() => handlers.onRuleRetire(selected.id)}>
           Retire
         </Button>
+        {removable && (
+          <Button key="rule-remove-note" onPress={() => handlers.onRemoveNote(selected.id)}>
+            Remove note
+          </Button>
+        )}
       </Box>,
     )
     used += 1

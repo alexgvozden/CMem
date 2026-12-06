@@ -46,6 +46,8 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onRuleRetire',
     'onRestore',
     'onRemoveAllProven',
+    'onRemoveNote',
+    'onRemoveNoteCancel',
     'onReview',
     'onNotNow',
     'onCmemOnlyAsk',

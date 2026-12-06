@@ -31,8 +31,8 @@ export type CMemEvent =
   | { type: 'guard_error'; reason: string; ruleId?: string }
   | { type: 'inject_error'; reason: string }
   | { type: 'note_clash'; offerId: string; ruleId?: string }
-  | { type: 'note_removed'; offerId?: string; path?: string }
-  | { type: 'note_restored'; offerId?: string; path?: string }
+  | { type: 'note_removed'; offerId?: string; path?: string; ruleId?: string }
+  | { type: 'note_restored'; offerId?: string; path?: string; ruleId?: string }
   | { type: 'cmem_only_on' }
   | { type: 'cmem_only_off' }
   | { type: 'cmem_only_kept' }

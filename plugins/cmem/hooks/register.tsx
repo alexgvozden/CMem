@@ -13,6 +13,8 @@ import type { KeyState } from '../src/key'
 import { matchPrompt } from '../src/match'
 import type { MatchError, ToolCall } from '../src/match'
 import { currentPlatform, modFileSystem } from '../src/mod-fs'
+import { removeArgv } from '../src/note-remove'
+import type { RemoveFs } from '../src/note-remove'
 import { renderPaneView } from '../src/pane'
 import {
   PANE_ID,
@@ -36,7 +38,7 @@ import {
   runReview,
   withReviewLock,
 } from '../src/review'
-import type { ReviewDeps, ReviewFs } from '../src/review'
+import type { NoteClashEvent, ReviewDeps, ReviewFs } from '../src/review'
 import { openArgv, renderStatsHtml, reportName, weeklyStats } from '../src/stats'
 import { openStore } from '../src/store'
 import type { FileSystem, RuleQuery, Store } from '../src/store'
@@ -145,6 +147,20 @@ function fsOf($: EngineInterface): FileSystem {
     },
     { run: (argv, init) => $.process.run(argv, init) },
   )
+}
+
+/**
+ * The file system Remove note and Restore use: `fsOf`, plus deleting one file
+ * through the same process call as rename. Only the pane's note handlers get it.
+ */
+function removeFsOf($: EngineInterface, fs: FileSystem): RemoveFs {
+  return {
+    ...fs,
+    remove: async path => {
+      const result = await $.process.run(removeArgv(currentPlatform(), path))
+      if (result.exitCode !== 0) throw new Error(`remove failed: exit ${result.exitCode}`)
+    },
+  }
 }
 
 /** The working folder `session.start` named, for the project key. */
@@ -427,6 +443,14 @@ export const register: Register = on => {
     const store = await storeFor(root, fs)
     const onlyRoot = await cmemOnlyRoot($, root)
     const project = await projectFor($, sessionCwd)
+    // Migrated or differs: notes are only read; a differs gets one clash offer.
+    const noteCheck = {
+      fs,
+      root,
+      store,
+      now: () => new Date(),
+      log: (event: NoteClashEvent) => appendEvent($, root, event).catch(() => {}),
+    }
     const model = await buildPaneModel({
       store,
       settings: await readSettings(fs, root),
@@ -439,10 +463,19 @@ export const register: Register = on => {
       now: new Date(await $.clock.now()),
       ...(await readPaneState($)),
       // Migrated or differs: notes are only read; a differs gets one clash offer.
-      notes: { fs, root, store, now: () => new Date(), log: event => appendEvent($, root, event).catch(() => {}) },
+      notes: noteCheck,
       cmemOnlyFile: { fs, root: onlyRoot },
     })
     const handlers = paneHandlers($, {
+      // Remove note, Remove all proven and Restore: only these presses delete or write a note.
+      notes: {
+        check: noteCheck,
+        fs: removeFsOf($, fs),
+        root,
+        onlyRoot,
+        readEvents: () => readEvents(fs, root),
+        now: () => new Date(),
+      },
       store,
       log: event => appendEvent($, root, event),
       recentCalls: () => sessionCalls,

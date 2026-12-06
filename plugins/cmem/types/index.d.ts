@@ -106,6 +106,10 @@ declare module 'claude-code' {
       cmemOnlyAsk: { notes: number; projects: number; folder: string } | null
       /** The CMem-only notice: a failure, or the restore line with its command, or null. */
       cmemOnlyNotice: { text: string; command?: string } | null
+      /** Remove note's second question for a note not proven yet, or null when closed. */
+      noteRemoveAsk: { ruleId: string; text: string } | null
+      /** Why the last Remove note or Restore did nothing, with the note's new text when it changed. */
+      noteNotice: { text: string; changed?: string } | null
     }
   }
 }
