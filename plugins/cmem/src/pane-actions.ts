@@ -15,6 +15,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { CaptureEvent, CMemSettings } from './capture'
+import { improveRule } from './improve'
+import type { ImproveComplete } from './improve'
 import { maskKeys } from './key'
 import type { KeyState } from './key'
 import type { RunResult } from './mod-fs'
@@ -802,6 +804,8 @@ export type PaneActionDeps = {
   notes?: NoteRemoveDeps
   /** Try again: reruns capture on the prompt the classifier last missed; without it the button does nothing. */
   tryAgain?: () => void | Promise<void>
+  /** Ask Claude to change a rule while editing: `$.model.complete` in the hook; without it Ask fails with a reason. */
+  complete?: ImproveComplete
 }
 
 /** What Remove note and Restore need: the check, the files and the trial. */
@@ -1541,5 +1545,9 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       guarded($, async () => {
         if (deps.tryAgain !== undefined) await deps.tryAgain()
       }),
+    onImprove: (text, ask) =>
+      deps.complete === undefined
+        ? Promise.resolve({ ok: false as const, reason: 'no model' })
+        : improveRule({ text, ask, complete: deps.complete }),
   }
 }

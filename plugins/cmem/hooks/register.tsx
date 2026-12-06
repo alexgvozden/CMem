@@ -647,6 +647,8 @@ export const register: Register = on => {
         if (text === null || text === '' || capturesRunning > 0) return
         startCapture($, { text })
       },
+      // Ask Claude to change a rule while editing; the answer only fills the edit field.
+      complete: request => $.model.complete(request),
       // Remove note, Remove all proven and Restore: only these presses delete or write a note.
       notes: {
         check: noteCheck,
