@@ -4,8 +4,14 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ## [Unreleased]
 
+### Added
+
+- A clash offer shows the whole note and the whole rule, with the clashing words of each marked and a "Why:" line. Claude (Opus) suggests a rule that settles the clash, and **Accept suggestion** saves it in one press; **Edit** opens it in Merge first.
+
 ### Fixed
 
+- The edit block keeps its buttons in view, and long rules wrap onto the right number of rows.
+- Asking Claude for a clash suggestion no longer stops early; if it fails, the pane says why.
 - A rule saved from a memory note no longer gets a clash offer when only punctuation, letter case, its trigger words or its "instead" differ from the note's draft. Such offers already waiting are removed.
 
 ## [0.2.1] - 2026-12-06

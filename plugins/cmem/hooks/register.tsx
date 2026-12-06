@@ -26,6 +26,7 @@ import {
   paneHandlers,
   readPaneState,
   remainingNotes,
+  retryClashFixes,
   setFirstRunOffer,
   setToolNotice,
 } from '../src/pane-actions'
@@ -639,6 +640,17 @@ export const register: Register = on => {
       notes: noteCheck,
       cmemOnlyFile: { fs, root: onlyRoot },
       pluginRoot: $.plugin.root,
+      // A clash's suggested fix: asked once on a plugin timer, not in this draw, which a newer
+      // draw abandons (and with it the ask); the pane is drawn again when it comes back.
+      resolve: {
+        complete: request => $.model.complete(request),
+        onResolved: () => redrawPane($),
+        background: job => {
+          $.clock.after(0, () => {
+            void job()
+          })
+        },
+      },
     })
     const handlers = paneHandlers($, {
       // Try again: the prompt the classifier missed, held in memory only.
@@ -882,6 +894,8 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'cmem' }, async $ => {
+    // Clash suggestions that failed earlier in the session are asked again.
+    retryClashFixes()
     await $.ui.open({ id: PANE_ID, title: PANE_TITLE })
 
     return { text: 'CMem offers pane opened.' }

@@ -985,7 +985,7 @@ From the user's look at the clash offers: the rule is cut off, so the clashing p
   - "Suggested rule:" shows the proposal, and **Accept suggestion** is the first, primary button: it saves like Merge with that text. **Edit** opens Merge with it prefilled; the other choices stay.
   - Tests: no offer for punctuation or `when` differences, pending ones removed; the request holds masked texts; the answer is cleaned and cached; quotes not found are dropped; the pane marks the quotes, shows the suggestion and Accept saves it. The suite passes locally, validate passes, CHANGELOG lines under Unreleased.
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.16a No repeated differs offers
 
@@ -997,12 +997,52 @@ Main thread (Opus high): `sameAsDraft` compares only what the pane shows; a rule
 
 Opus medium (it sends rule and note text to a model, so it stays on Claude): `src/resolve.ts`, the cache, the handlers in `pane-actions.ts` and `register.tsx`, the tests.
 
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.16-ui The clash view
 
 Opus high: full texts, the marked quotes, "Why:", the suggested rule and Accept suggestion; real terminal screenshots at 60 and 100 columns on a review page.
 
+- Status: done 2026-12-06
+
+### 8.17 Activity that says which chat, which rule and why
+
+From the user's look at the Activity tab: it is unclear whether a rule matched, which chat a row came from, and what is going on; every open chat's events are mixed together.
+
+- Files: `plugins/cmem/src/events.ts`, `hooks/register.tsx`, `src/pane-actions.ts`, `src/pane.tsx`, `types/index.d.ts`, `test/events.test.ts`, `test/pane-actions.test.ts`, `test/pane.test.tsx`, CHANGELOG
+- Acceptance:
+  - Every event written from now on carries the chat's session id (`$.session.id()`, read once per session) and the project folder's name; older lines without them still parse.
+  - Each Activity row names its chat: the project folder and the time of that chat's first event, "this chat" for the current one, "earlier chat" for old lines without a session.
+  - A **This chat / All chats** switch on the Activity tab, This chat first; the choice is kept for the session.
+  - An "added" row shows the matched words on the row itself (`added 2 rules · matched: push, deploy`, or `· every prompt` for always rules); its details list each rule's whole text, wrapped, with the word that brought it in.
+  - A rule's "When:" line lists both its words and its tools (`Prompts that mention push, deploy; Bash commands that mention …`), and "Every prompt" for an always rule.
+  - Leftover `events.jsonl.tmp-*` files older than a minute are removed when a session starts.
+  - Tests: the session and project on new events; old lines parse; the chat label; the switch filters; the matched words on the row; `whenWords` with words and tools. The suite passes locally, validate passes, CHANGELOG lines under Unreleased; real terminal screenshots at 60 and 100 columns on a review page.
+- Size: M
+- Status: todo
+
+#### 8.17-fn The session on each event
+
+Opus medium: the session and project fields, the tmp cleanup, `whenWords`, the row and filter data in `buildPaneModel`, and their tests.
+
+- Status: todo
+
+#### 8.17-ui The Activity tab
+
+Opus high: the chat label, the switch, matched words on the row, the whole rule texts in the details; screenshots.
+
+- Status: todo
+
+### 8.18 The live classifier tells a bug report from a rule
+
+From the user's trial: CMem offered to save a rule from a prompt that reported a bug in CMem and asked for a fix. Waits for the user's ok.
+
+- Files: `plugins/cmem/src/or-request.ts`, `src/capture.ts`, `hooks/register.tsx`, `test/own-tools.test.ts`, `test/or-request.test.ts`, CHANGELOG
+- Acceptance:
+  - The live prompt gets the user's own tools list (as review prompt `r5` does) and the repo's name, and says that a bug report, a feature request or a request to fix something now is not a rule; a complaint that Claude broke a saved rule still is.
+  - `test/own-tools.test.ts` asserts the live prompt now holds the own-tools heading.
+  - A sample check of 20 prompts (10 bug reports or requests, 10 rules) on the live models, about $0.05, cap $0.20: no bug report offered, no rule lost.
+- Size: S
 - Status: todo
 
 ## How this plan is run
@@ -1197,6 +1237,8 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-06: the user approved the new layout, picked Opus for Ask Claude (was Sonnet in 8.15's acceptance; effort low, 30 s and 400 tokens stay), and approved the push and the v0.2.1 release now, before 8.13. Released v0.2.1 with 8.14, 8.15 and 8.15-fix; the README shows the edit block and the new merge view. 333 tests pass, validate passes. Next: 8.13, in the next release. The run stays paused for the trial.
 
 2026-12-06: step 8.16 added from the user's look at the clash offers (repeats, cut-off texts, no suggested fix). 8.16a done (main thread): differs offers count only the text, scope and hard mark, and pending repeats are removed. Next: 8.16-fn (Opus medium), then 8.16-ui (Opus high). The edit-block fix (8.15-fix2) waits on the user's screenshot. The run stays paused for the trial.
+
+2026-12-06: 8.16-fn and 8.16-ui done: the clash view with whole texts, marked quotes, "Why:", Claude's suggested rule and Accept suggestion, plus the edit-block and wrap fixes; 350 tests pass, validate passes. Not pushed. Steps 8.17 (Activity names the chat, the rule and why) and 8.18 (the live classifier tells a bug report from a rule; waits for the user's ok) added from the user's trial. Next: 8.17-fn (Opus medium), then 8.17-ui (Opus high).
 
 ## Feedback
 

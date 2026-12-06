@@ -116,7 +116,19 @@ export type PaneOffer = {
   fromNote?: string
   /** Heard live, it goes against the user's CLAUDE.md: a warning line, and Save asks first (step 8.5). */
   contradicts?: boolean
+  /**
+   * A clash's suggested fix from Claude (step 8.16): `loading` while it is asked, then the clashing
+   * words of each side (each an exact substring of `note.text` or `old.text`, or absent), the reason
+   * and the proposed rule; `failed` with its reason when no answer came. Absent when never asked.
+   */
+  resolution?: PaneResolution
 }
+
+/** A clash's suggested fix, as the pane draws it. */
+export type PaneResolution =
+  | { state: 'loading' }
+  | { state: 'failed'; reason: string }
+  | { state: 'ready'; noteQuote?: string; ruleQuote?: string; why: string; text: string }
 
 /** A remark about the user's own tool (step 8.5): its text, with Copy text and Dismiss. */
 export type PaneToolNotice = { text: string } | null
@@ -362,15 +374,69 @@ const ACCENT = 'warning'
 
 const EMPTY_HINT = 'When you correct Claude, or say "always" or "never", CMem offers to save it here.'
 const PROPOSED_WORDS = "Claude's version, not saved yet: Save, change it, or ask again."
+/** A clash while Claude reads it (step 8.16), and the rows its suggested rule may take. */
+const READING_WORDS = 'Claude is reading this clash to suggest one rule…'
+
+/** The dim line when Claude's suggestion did not come (step 8.16), with the reason in a few words. */
+export function noSuggestionWords(reason: string): string {
+  return `No suggestion from Claude (${reason}). /cmem asks again.`
+}
+const SUGGESTED_MAX_ROWS = 3
 /** The edit block's fields: the rule's field is 3 to 5 rows tall, Ask's is 3. */
 const EDIT_FIELD_ROWS = 3
 const EDIT_FIELD_MAX_ROWS = 5
 const ASK_FIELD_ROWS = 3
+/** The bar down a field's left side, in the theme's link blue. */
+const FIELD_BAR = 'suggestion'
+const FIELD_BAR_GLYPH = '▌'
 const ASK_HINT = 'Say what to change, e.g. make it shorter, or make it apply after any finished task'
 const KEY_COMMAND ='pwsh -File <plugin>/scripts/cmem-key.ps1 set'
 
 function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text
+}
+
+/** Where `quote` is in `text`: as written, else ignoring case; undefined when it is not there. */
+export function findQuote(text: string, quote: string | undefined): { at: number; length: number } | undefined {
+  const q = quote === undefined ? '' : shown(quote)
+  if (!q) return undefined
+  let at = text.indexOf(q)
+  if (at < 0) at = text.toLowerCase().indexOf(q.toLowerCase())
+  return at < 0 ? undefined : { at, length: q.length }
+}
+
+/**
+ * At most `max` characters of `text` with the quote in view: from the start when the
+ * quote fits there, else from a word a little before it, with "…" where text is left out.
+ */
+export function windowAround(text: string, quote: string | undefined, max: number): string {
+  if (text.length <= max) return text
+  const found = findQuote(text, quote)
+  if (!found || found.at + found.length <= max - 1) return cut(text, max)
+  // A fifth of the room before the quote, so it reads in its sentence.
+  let start = Math.max(0, Math.min(found.at - Math.floor(max / 5), text.length - (max - 1)))
+  const space = text.lastIndexOf(' ', start)
+  if (space > 0 && start - space < 20) start = space + 1
+  const rest = text.slice(start)
+  return `…${cut(rest, max - 1)}`
+}
+
+/** Rows a text takes when wrapped by words at a width, as the terminal wraps it. */
+export function wordRows(text: string, width: number): number {
+  let rows = 1
+  let at = 0
+  for (const word of text.split(' ')) {
+    if (word.length > width) {
+      rows += (at > 0 ? 1 : 0) + Math.ceil(word.length / width) - 1
+      at = word.length % width || width
+    } else if (at === 0) at = word.length
+    else if (at + 1 + word.length <= width) at += 1 + word.length
+    else {
+      rows += 1
+      at = word.length
+    }
+  }
+  return rows
 }
 
 function plural(n: number, one: string, many = `${one}s`): string {
@@ -693,29 +759,57 @@ export async function renderPaneView(
       })
     }
 
+    // The terminal draws an Input as bare text; a bar down its left side shows where the field is.
+    const framed = (key: string, height: number, input: unknown) => (
+      <Box key={`${key}-frame`} flexDirection="row" width={cols}>
+        <Box key={`${key}-bar`} flexDirection="column" width={2}>
+          {Array.from({ length: height }, (_, i) => (
+            <Text key={`${key}-bar-${i}`} color={FIELD_BAR}>
+              {FIELD_BAR_GLYPH}
+            </Text>
+          ))}
+        </Box>
+        <Box key={`${key}-input`} flexDirection="column" flexGrow={1} flexShrink={1}>
+          {input}
+        </Box>
+      </Box>
+    )
+
     body.push(
-      <Text key={`${fieldKey}-label`}>Edit the rule, then Save:</Text>,
-      <Input
-        key={version > 0 ? `${fieldKey}-v${version}` : fieldKey}
-        value={text}
-        submitLabel="Save"
-        rows={rows}
-        onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), draft: value }))}
-        onSubmit={block.onSave}
-      />,
+      <Text key={`${fieldKey}-label`} bold>
+        Edit the rule, then Save:
+      </Text>,
+      framed(
+        fieldKey,
+        rows,
+        <Input
+          key={version > 0 ? `${fieldKey}-v${version}` : fieldKey}
+          value={text}
+          submitLabel="Save"
+          rows={rows}
+          onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), draft: value }))}
+          onSubmit={block.onSave}
+        />,
+      ),
     )
     body.push(gap(`${fieldKey}-gap`))
     body.push(
-      <Text key={`${fieldKey}-ask-label`}>Ask Claude to change it:</Text>,
-      <Input
-        key={`${fieldKey}-ask`}
-        value={d?.ask ?? ''}
-        placeholder={ASK_HINT}
-        submitLabel="Ask"
-        rows={ASK_FIELD_ROWS}
-        onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), ask: value }))}
-        onSubmit={ask}
-      />,
+      <Text key={`${fieldKey}-ask-label`} bold>
+        Ask Claude to change it:
+      </Text>,
+      framed(
+        `${fieldKey}-ask`,
+        ASK_FIELD_ROWS,
+        <Input
+          key={`${fieldKey}-ask`}
+          value={d?.ask ?? ''}
+          placeholder={ASK_HINT}
+          submitLabel="Ask"
+          rows={ASK_FIELD_ROWS}
+          onInput={(value: string) => view.update(editDraftAtom, v => ({ ...fresh(v), ask: value }))}
+          onSubmit={ask}
+        />,
+      ),
     )
     used += 1 + rows + 1 + ASK_FIELD_ROWS
     body.push(gap(`${fieldKey}-ask-gap`))
@@ -1297,10 +1391,21 @@ export async function renderPaneView(
           : 'Clash: a new rule and a rule you have disagree'
     cardHeading(heading, offers.indexOf(offer))
 
+    const textWidth = Math.max(1, cols - 2)
+    // The terminal wraps by words, so rows are counted the same way.
+    const textRows = (text: string) => wordRows(text, textWidth)
     // Each side is a block of its own: a bold label with its source, then its text indented
     // below, and a blank row between the two sides, so it is clear which text is which.
-    const pair = (key: string, label: string, text: string, source: string, bright: boolean, maxRows = 2) => {
-      const line = cut(shown(text), (cols - 2) * maxRows)
+    // A clash's clashing words (step 8.16) are drawn bold in the accent.
+    const pair = (key: string, label: string, text: string, source: string, bright: boolean, maxRows = 2, quote?: string) => {
+      // A window of maxRows rows by characters; shrunk until it also fits them wrapped by words.
+      let room = textWidth * maxRows
+      let line = windowAround(shown(text), quote, room)
+      while (textRows(line) > maxRows && room > textWidth) {
+        room -= Math.max(4, Math.floor(textWidth / 4))
+        line = windowAround(shown(text), quote, room)
+      }
+      const found = findQuote(line, quote)
       body.push(
         <Box key={`${key}-label`} flexDirection="row">
           <Text bold>{label}</Text>
@@ -1309,22 +1414,59 @@ export async function renderPaneView(
           </Text>
         </Box>,
         <Box key={`${key}-text`} paddingLeft={2}>
-          <Text bold={bright}>{line}</Text>
+          {found ? (
+            <Text key={`${key}-marked`} bold={bright}>
+              {line.slice(0, found.at)}
+              <Text key={`${key}-quote`} bold color={ACCENT}>
+                {line.slice(found.at, found.at + found.length)}
+              </Text>
+              {line.slice(found.at + found.length)}
+            </Text>
+          ) : (
+            <Text bold={bright}>{line}</Text>
+          )}
         </Box>,
       )
-      used += 1 + Math.max(1, Math.ceil(line.length / Math.max(1, cols - 2)))
+      used += 1 + textRows(line)
     }
 
     const old = offer.old ?? { text: '', source: '' }
     // Two notes with no rule: only Keep both, since there is no rule to merge, keep or replace.
     const ruleButtons = noteClash && offer.noRule !== true
     const merging = ruleButtons && !shadow && edit?.kind === 'clash' && edit.id === id
+    // Claude's reading of the clash (step 8.16): the clashing words, why, and a rule to accept.
+    const resolution = ruleButtons ? offer.resolution : undefined
+    const suggestion = resolution?.state === 'ready' ? resolution : undefined
+    const loading = resolution?.state === 'loading'
+    const failedReason = resolution?.state === 'failed' ? resolution.reason : undefined
+    const RULE_MAX_ROWS = 6
+    const ruleLine = shown(old.text)
+    const ruleRows = Math.min(RULE_MAX_ROWS, textRows(ruleLine))
+    const whyLine = suggestion?.why ? `Why: ${shown(suggestion.why)}` : ''
+    const suggestedLine = suggestion ? shown(suggestion.text) : ''
+    const clashHint = suggestion
+      ? 'Accept and Edit replace the rule with the suggestion · Both apply keeps both · Use the note replaces the rule · Keep the rule links the note to it'
+      : 'Both apply keeps both · Use the note replaces the rule · Merge edits one rule from both · Keep the rule links the note to it'
     let saveMerge: (() => Promise<void>) | undefined
     if (noteClash) {
-      // While merging, the note's text gets one row if two would push the buttons off the pane.
-      const afterNote = 1 + 1 + blockRowsWith(EDIT_FIELD_ROWS, draftFor({ kind: 'clash', id })) + 1
-      const noteRows = merging && PANE_ROWS - used - 1 - afterNote < 2 ? 1 : 2
-      pair(`note-${id}`, 'Memory note', offer.note!.text, offer.note!.path, false, noteRows)
+      // The rule is shown whole; the note gets the rows left, two at least, with its clashing words in view.
+      // After the note: a blank line, the rule, Claude's part, a blank line, the buttons and the hint.
+      const claudeRows = suggestion
+        ? (whyLine ? 1 + rowsOf(whyLine) : 0) + 1 + 1 + Math.min(SUGGESTED_MAX_ROWS, textRows(suggestedLine))
+        : loading || failedReason !== undefined
+          ? 2
+          : 0
+      const afterNote = merging
+        ? 1 + 1 + blockRowsWith(EDIT_FIELD_ROWS, draftFor({ kind: 'clash', id })) + 1
+        : 1 +
+          1 +
+          ruleRows +
+          claudeRows +
+          1 +
+          (ruleButtons ? (suggestion ? 2 : 1) + rowsOf(clashHint) : 1)
+      const room = PANE_ROWS - used - 1 - afterNote
+      const noteRows = merging ? (room < 2 ? 1 : 2) : Math.max(2, Math.min(8, room))
+      pair(`note-${id}`, 'Memory note', offer.note!.text, offer.note!.path, false, noteRows, suggestion?.noteQuote)
       body.push(gap(`gap-pair-${id}`))
       if (merging) {
         // The rule's text shows once, in the merge field, under what saving it does.
@@ -1346,7 +1488,53 @@ export async function renderPaneView(
             if ((await handlers.onMerge(id, value)) !== false) await closeEdit()
           },
         })
-      } else pair(`rule-${id}`, 'Rule', old.text, old.source, false)
+      } else {
+        // The rule is shown whole (up to six rows), with its clashing words marked.
+        pair(`rule-${id}`, 'Rule', old.text, old.source, false, ruleRows, suggestion?.ruleQuote)
+        if (suggestion) {
+          if (whyLine) {
+            body.push(gap(`gap-why-${id}`))
+            body.push(
+              <Text key={`why-${id}`}>
+                <Text key={`why-label-${id}`} bold>
+                  Why:
+                </Text>
+                {` ${shown(suggestion.why)}`}
+              </Text>,
+            )
+            used += rowsOf(whyLine)
+          }
+          body.push(gap(`gap-suggested-${id}`))
+          let room = textWidth * SUGGESTED_MAX_ROWS
+          let line = cut(suggestedLine, room)
+          while (textRows(line) > SUGGESTED_MAX_ROWS && room > textWidth) {
+            room -= Math.max(4, Math.floor(textWidth / 4))
+            line = cut(suggestedLine, room)
+          }
+          body.push(
+            <Box key={`suggested-${id}-label`} flexDirection="row">
+              <Text bold color={ACCENT}>
+                Suggested rule
+              </Text>
+              <Text dimColor wrap="truncate-end">
+                {cut(' · Claude wrote it; it replaces the rule', Math.max(1, cols - 14))}
+              </Text>
+            </Box>,
+            <Box key={`suggested-${id}-text`} paddingLeft={2}>
+              <Text bold>{line}</Text>
+            </Box>,
+          )
+          used += 1 + textRows(line)
+        } else if (loading || failedReason !== undefined) {
+          body.push(gap(`gap-reading-${id}`))
+          body.push(
+            <Text key={`reading-${id}`} dimColor wrap="truncate-end">
+              {loading ? READING_WORDS : cut(noSuggestionWords(failedReason!), cols)}
+            </Text>,
+          )
+          used += 1
+        }
+      }
     } else {
       pair(`old-${id}`, 'Old', old.text, old.source, false)
       body.push(gap(`gap-pair-${id}`))
@@ -1381,6 +1569,40 @@ export async function renderPaneView(
         </Box>,
       )
       used += 1
+    } else if (ruleButtons && suggestion) {
+      // Claude's suggestion first, to take as it is or to change; the other choices on a row below.
+      const editSuggestion = async () => {
+        await view.update(editDraftAtom, () => ({ kind: 'clash', id, draft: maskKeys(suggestion.text), version: 0 }))
+        await view.update(editAtom, () => ({ kind: 'clash', id }))
+      }
+      body.push(
+        <Box key={`suggest-actions-${id}`} flexDirection="row" columnGap={2}>
+          <Button
+            key={`accept-${id}`}
+            variant={shadow ? undefined : 'primary'}
+            dimColor={shadow}
+            onPress={shadow ? noop : () => handlers.onMerge(id, suggestion.text)}
+          >
+            Accept suggestion
+          </Button>
+          <Button key={`edit-suggestion-${id}`} dimColor={shadow} onPress={shadow ? noop : editSuggestion}>
+            Edit
+          </Button>
+        </Box>,
+        <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
+          <Button key={`both-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onBothApply(id)}>
+            Both apply
+          </Button>
+          <Button key={`use-note-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onUseNote(id)}>
+            Use the note
+          </Button>
+          <Button key={`keep-rule-${id}`} dimColor={shadow} onPress={shadow ? noop : () => handlers.onKeepRule(id)}>
+            Keep the rule
+          </Button>
+        </Box>,
+      )
+      used += 2
+      hint(`clash-hint-${id}`, clashHint)
     } else if (ruleButtons) {
       body.push(
         <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>
@@ -1404,10 +1626,7 @@ export async function renderPaneView(
         </Box>,
       )
       used += 1
-      hint(
-        `clash-hint-${id}`,
-        'Both apply keeps both · Use the note replaces the rule · Merge edits one rule from both · Keep the rule links the note to it',
-      )
+      hint(`clash-hint-${id}`, clashHint)
     } else if (noteClash) {
       body.push(
         <Box key={`clash-actions-${id}`} flexDirection="row" columnGap={2}>

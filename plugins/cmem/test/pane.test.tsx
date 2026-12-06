@@ -1,7 +1,7 @@
 import type { Atom } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { PANE_ROWS, renderPaneView } from '../src/pane'
+import { PANE_ROWS, renderPaneView, windowAround, wordRows } from '../src/pane'
 import type {
   PaneActivity,
   PaneClashResult,
@@ -216,6 +216,12 @@ function linesOf(node: unknown): string[] {
   const el = node as { type?: unknown; props?: Record<string, unknown>; children?: unknown }
   const props = el.props ?? {}
   if (el.type === 'Box' && props.flexDirection !== 'row') return linesOf(el.children ?? props.children)
+  // A field's frame: the bar's column (only ▌) beside the field's rows. The bar is left out, so a field reads as before.
+  if (el.type === 'Box') {
+    const kids = [el.children ?? props.children].flat(Infinity)
+    const isBar = (kid: unknown) => (kid as { type?: unknown })?.type === 'Box' && /^▌+$/.test(textOf(kid))
+    if (kids.some(isBar)) return linesOf(kids.filter(kid => !isBar(kid)))
+  }
   // A field of several rows takes them all, its text in the first ones.
   if (el.type === 'Input' && typeof props.rows === 'number' && props.rows > 1) {
     const line = textOf(node)
@@ -433,6 +439,107 @@ test('note clash between two notes with no rule: only Keep both', async ($, on) 
   await ui.press({ plugin: OWNER, key: 'keep-both-o-4' })
   expect(calls).toEqual([['onKeepBoth', 'o-4']])
   await ui.unmount()
+})
+
+// Step 8.16: Claude's reading of a clash. Demo texts only.
+const LONG_NOTE =
+  'Testing notes for this repo. The full suite is slow on this laptop, so keep runs short. ' +
+  'Run the unit tests locally before each commit, then push. Integration tests need the database.'
+const NOTE_QUOTE = 'Run the unit tests locally before each commit'
+const SUGGESTED = 'Run the unit tests locally before each commit; run the integration tests on CI only.'
+const SUGGESTED_CLASH: PaneOffer = {
+  ...CLASH_OFFER,
+  note: { ...CLASH_OFFER.note!, text: LONG_NOTE },
+  resolution: {
+    state: 'ready',
+    noteQuote: NOTE_QUOTE,
+    ruleQuote: 'not locally',
+    why: 'The note runs unit tests on this machine; the rule keeps every test off it.',
+    text: SUGGESTED,
+  },
+}
+
+test('note clash with a suggestion: whole texts, clashing words marked, Accept saves it', async ($, on) => {
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [SUGGESTED_CLASH] })
+  const drawn = await lines(ui)
+  show('note clash suggested', drawn)
+  // The note's clashing sentence and the whole rule are in view.
+  expect(drawn.some(line => line.includes(NOTE_QUOTE))).toBe(true)
+  expect(drawn).toContain('Run tests on CI, not locally')
+  // The clashing words are their own Text, bold in the accent.
+  for (const words of [NOTE_QUOTE, 'not locally']) {
+    const marked = await ui.find({ type: 'Text', text: new RegExp(`^${words}$`) })
+    expect(marked?.props.bold).toBe(true)
+    expect(marked?.props.color).toBe('warning')
+  }
+  expect(drawn).toContain('Why: The note runs unit tests on this machine; the rule keeps every test off it.')
+  expect(drawn).toContain('Suggested rule · Claude wrote it; it replaces the rule')
+  expect(drawn).toContain(SUGGESTED)
+  expect(drawn).toContain('[ Accept suggestion ][ Edit ]')
+  expect(drawn).toContain('[ Both apply ][ Use the note ][ Keep the rule ]')
+  expect((await ui.find({ key: 'accept-o-4' }))?.props.variant).toBe('primary')
+  expect((await ui.find({ key: 'both-o-4' }))?.props.variant).toBeUndefined()
+  expect(await ui.find({ key: 'merge-o-4' })).toBeUndefined()
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'accept-o-4' })
+  expect(calls).toEqual([['onMerge', 'o-4', SUGGESTED]])
+  await ui.unmount()
+})
+
+test("note clash suggestion's Edit opens the merge field holding it", async ($, on) => {
+  const { ui, calls } = await mountView($, on, { ...baseModel(), offers: [SUGGESTED_CLASH] })
+  await ui.press({ plugin: OWNER, key: 'edit-suggestion-o-4' })
+  const merging = await lines(ui)
+  show('note clash suggestion edit', merging)
+  expect((await ui.find({ key: 'merge-field-o-4' }))?.props.value).toBe(SUGGESTED)
+  expect(merging).toContain('[ Save ][ Cancel merge ]')
+  expect(rowsOf(merging)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'merge-save-o-4' })
+  expect(calls).toEqual([['onMerge', 'o-4', SUGGESTED]])
+  await ui.unmount()
+})
+
+test('note clash while Claude reads it: one dim line, the four buttons as before', async ($, on) => {
+  const offer: PaneOffer = { ...CLASH_OFFER, resolution: { state: 'loading' } }
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [offer] })
+  const drawn = await lines(ui)
+  expect(drawn).toContain('Claude is reading this clash to suggest one rule…')
+  expect((await ui.find({ type: 'Text', text: /^Claude is reading this clash/ }))?.props.dimColor).toBe(true)
+  expect(drawn).toContain('[ Both apply ][ Use the note ][ Merge ][ Keep the rule ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('note clash whose suggestion failed: one dim line with the reason, the four buttons as before', async ($, on) => {
+  const offer: PaneOffer = { ...CLASH_OFFER, resolution: { state: 'failed', reason: 'timed out' } }
+  const { ui } = await mountView($, on, { ...baseModel(), offers: [offer] })
+  const drawn = await lines(ui)
+  expect(drawn).toContain('No suggestion from Claude (timed out). /cmem asks again.')
+  expect((await ui.find({ type: 'Text', text: /^No suggestion from Claude/ }))?.props.dimColor).toBe(true)
+  expect(drawn).toContain('[ Both apply ][ Use the note ][ Merge ][ Keep the rule ]')
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.unmount()
+})
+
+test('a long note is shown around its clashing words', async () => {
+  const shown = windowAround(LONG_NOTE, NOTE_QUOTE, 80)
+  expect(shown.length).toBeLessThanOrEqual(80)
+  expect(shown.startsWith('…')).toBe(true)
+  expect(shown).toContain(NOTE_QUOTE)
+  // Without the quote, or when it fits, the text starts at its beginning.
+  expect(windowAround(LONG_NOTE, undefined, 80).startsWith('Testing notes')).toBe(true)
+  expect(windowAround('Short note', NOTE_QUOTE, 80)).toBe('Short note')
+})
+
+test('rows are counted as the terminal wraps them, by words', async () => {
+  expect(wordRows('', 10)).toBe(1)
+  expect(wordRows('aaaa bbbb', 9)).toBe(1)
+  expect(wordRows('aaaa bbbb cccc dd', 10)).toBe(2)
+  // 20 characters: two rows by characters, but three by words.
+  expect(wordRows('aaaaaa bbbbbb cccccc', 10)).toBe(3)
+  // A word longer than the width is broken across rows.
+  expect(wordRows('aaaaaaaaaaaaaaa', 10)).toBe(2)
+  expect(wordRows('x aaaaaaaaaaaaaaa y', 10)).toBe(3)
 })
 
 const CLASH_RESULT_TEXT = 'Run the unit tests locally before each commit'

@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { buildPaneModel, errorHelp, paneHandlers, readPaneState, setFirstRunOffer } from '../src/pane-actions'
+import { buildPaneModel, errorHelp, paneHandlers, readPaneState, retryClashFixes, setFirstRunOffer } from '../src/pane-actions'
 import type { NoteRemoveDeps, PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { firstRunPath, manifestPath, readFirstRunDecline, sha256Hex } from '../src/review'
 import type { ReviewSummary } from '../src/review'
@@ -1248,3 +1248,217 @@ test('15: a failed on shows the file and reason until the next try', async () =>
   expect((await readPaneState(engine)).cmemOnlyNotice).toBeNull()
 })
 
+
+// 8.16: a clash's suggested fix, asked once in the background and cached.
+
+const CLASH_NOTE = '/home/user/.claude/projects/demo/memory/build.md'
+const CLASH_BODY = 'Build with the fast profile.\n\nIt saves a minute on each run.'
+
+/** A note clash with a rule, the note on disk, and the model deps; `id` keeps each test's session state apart. */
+function resolveSetup(id: string, ruleText = 'Build with the full profile') {
+  const files = new Map<string, string>()
+  files.set(norm(CLASH_NOTE), `---\nname: build\ntype: feedback\n---\n${CLASH_BODY}\n`)
+  const fs = memFs(files)
+  const offers = [offer({ id, kind: 'clash', updates: 'r-build', note: CLASH_NOTE, draft: { text: 'Build fast' } })]
+  const store = lists(offers, [rule({ id: 'r-build', text: ruleText })])
+  return { files, fs, store }
+}
+
+function fakeResolver(reply: () => Promise<{ isAnswered: true; text: string } | { isAnswered: false; reason: string }>) {
+  let calls = 0
+  let redraws = 0
+  let wake: () => void = () => {}
+  const redrawn = new Promise<void>(resolve => (wake = resolve))
+  const resolve = {
+    complete: async () => {
+      calls += 1
+      return reply()
+    },
+    onResolved: () => {
+      redraws += 1
+      wake()
+    },
+  }
+  return {
+    resolve,
+    calls: () => calls,
+    redraws: () => redraws,
+    redrawn: () => redrawn,
+  }
+}
+
+const RESOLVED_ANSWER = JSON.stringify({
+  note_quote: 'fast profile',
+  rule_quote: 'full profile',
+  why: 'The note and the rule pick different profiles.',
+  proposed_rule: 'Build with the fast profile locally and the full profile on CI',
+})
+
+async function clashModel(setup: ReturnType<typeof resolveSetup>, resolve?: ReturnType<typeof fakeResolver>['resolve']) {
+  const model = await buildPaneModel({
+    store: setup.store,
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    notes: { fs: setup.fs, root: ROOT, now: () => NOW },
+    ...(resolve === undefined ? {} : { resolve }),
+  })
+  return model.offers[0]!
+}
+
+test('8.16: a clash with a rule is loading, then ready once Claude answers; the answer is cached', async () => {
+  const setup = resolveSetup('o-res-1')
+  let answer: (text: string) => void = () => {}
+  const fake = fakeResolver(() => new Promise(resolve => (answer = text => resolve({ isAnswered: true, text }))))
+
+  const first = await clashModel(setup, fake.resolve)
+  expect(first.note?.text).toBe(CLASH_BODY)
+  expect(first.resolution).toEqual({ state: 'loading' })
+  // A redraw while it is asked does not ask again.
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'loading' })
+  expect(fake.calls()).toBe(1)
+
+  answer(RESOLVED_ANSWER)
+  await fake.redrawn()
+  expect(fake.redraws()).toBe(1)
+  const ready = {
+    state: 'ready',
+    noteQuote: 'fast profile',
+    ruleQuote: 'full profile',
+    why: 'The note and the rule pick different profiles.',
+    text: 'Build with the fast profile locally and the full profile on CI',
+  }
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual(ready)
+  const cached = readJson<{ noteHash: string; ruleText: string }>(setup.files, `${ROOT}/review/resolutions/o-res-1.json`)
+  expect(cached.noteHash).toBe(sha256Hex(CLASH_BODY))
+  expect(cached.ruleText).toBe('Build with the full profile')
+  expect(fake.calls()).toBe(1)
+})
+
+test('8.16: a cached answer is used without asking; a changed rule text asks again', async () => {
+  const setup = resolveSetup('o-res-2')
+  setup.files.set(
+    norm(`${ROOT}/review/resolutions/o-res-2.json`),
+    JSON.stringify({
+      noteHash: sha256Hex(CLASH_BODY),
+      ruleText: 'Build with the full profile',
+      answer: { why: 'Cached why.', text: 'Cached rule' },
+      created: '2026-12-06T10:00:00Z',
+    }),
+  )
+  const fake = fakeResolver(async () => ({ isAnswered: true, text: RESOLVED_ANSWER }))
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'ready', why: 'Cached why.', text: 'Cached rule' })
+  expect(fake.calls()).toBe(0)
+  // Without the model deps the cached answer still shows.
+  expect((await clashModel(setup)).resolution).toEqual({ state: 'ready', why: 'Cached why.', text: 'Cached rule' })
+
+  const changed = resolveSetup('o-res-2', 'Build with the full profile, always')
+  changed.files.set(norm(`${ROOT}/review/resolutions/o-res-2.json`), setup.files.get(norm(`${ROOT}/review/resolutions/o-res-2.json`))!)
+  expect((await clashModel(changed, fake.resolve)).resolution).toEqual({ state: 'loading' })
+  await fake.redrawn()
+  expect(fake.calls()).toBe(1)
+})
+
+test('8.16: a timed-out ask is tried once more, then shows failed with its reason and is not asked again', async () => {
+  const setup = resolveSetup('o-res-3')
+  const fake = fakeResolver(async () => ({ isAnswered: false, reason: 'aborted' }))
+  expect((await clashModel(setup)).resolution).toBe(undefined)
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'loading' })
+  await fake.redrawn()
+  expect(fake.redraws()).toBe(1)
+  expect(fake.calls()).toBe(2)
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'failed', reason: 'timed out' })
+  expect(fake.calls()).toBe(2)
+  expect(setup.files.has(norm(`${ROOT}/review/resolutions/o-res-3.json`))).toBe(false)
+})
+
+test('8.16: another failure is asked once; /cmem (retryClashFixes) asks it again', async () => {
+  const setup = resolveSetup('o-res-5')
+  let reply: { isAnswered: true; text: string } | { isAnswered: false; reason: string } = { isAnswered: false, reason: 'empty-reply' }
+  const fake = fakeResolver(async () => reply)
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'loading' })
+  await fake.redrawn()
+  expect(fake.calls()).toBe(1)
+  expect((await clashModel(setup, fake.resolve)).resolution).toEqual({ state: 'failed', reason: 'empty answer' })
+
+  retryClashFixes()
+  reply = { isAnswered: true, text: RESOLVED_ANSWER }
+  const again = fakeResolver(async () => reply)
+  expect((await clashModel(setup, again.resolve)).resolution).toEqual({ state: 'loading' })
+  await again.redrawn()
+  expect(again.calls()).toBe(1)
+  expect((await clashModel(setup, again.resolve)).resolution?.state).toBe('ready')
+})
+
+test('8.16: clash asks run through the background runner, one at a time', async () => {
+  const files = new Map<string, string>()
+  files.set(norm(CLASH_NOTE), `---\nname: build\ntype: feedback\n---\n${CLASH_BODY}\n`)
+  const fs = memFs(files)
+  const store = lists(
+    [
+      offer({ id: 'o-res-6', kind: 'clash', updates: 'r-a', note: CLASH_NOTE, draft: { text: 'Build fast' } }),
+      offer({ id: 'o-res-7', kind: 'clash', updates: 'r-b', note: CLASH_NOTE, draft: { text: 'Build fast' } }),
+    ],
+    [rule({ id: 'r-a', text: 'Build with the full profile' }), rule({ id: 'r-b', text: 'Build with the slow profile' })],
+  )
+  const runs: Array<() => Promise<void>> = []
+  let inFlight = 0
+  let most = 0
+  const answers: Array<() => void> = []
+  const resolve = {
+    complete: async () => {
+      inFlight += 1
+      most = Math.max(most, inFlight)
+      await new Promise<void>(r => answers.push(r))
+      inFlight -= 1
+      return { isAnswered: true as const, text: RESOLVED_ANSWER }
+    },
+    onResolved: () => {},
+    background: (job: () => Promise<void>) => {
+      runs.push(job)
+    },
+  }
+  const model = await buildPaneModel({
+    store,
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    notes: { fs, root: ROOT, now: () => NOW },
+    resolve,
+  })
+  expect(model.offers.map(o => o.resolution)).toEqual([{ state: 'loading' }, { state: 'loading' }])
+  // Nothing is asked inside the draw; one runner drains both asks.
+  expect(answers.length).toBe(0)
+  expect(runs.length).toBe(1)
+  const drained = runs[0]!()
+  for (let i = 0; i < 2; i++) {
+    for (let t = 0; t < 50 && answers.length <= i; t++) await Promise.resolve()
+    expect(answers.length).toBe(i + 1)
+    answers[i]!()
+  }
+  await drained
+  expect(most).toBe(1)
+})
+
+test('8.16: a two-note clash gets no fix; an unreadable note shows its excerpt', async () => {
+  const files = new Map<string, string>()
+  const fs = memFs(files)
+  const store = lists([offer({ id: 'o-res-4', kind: 'clash', note: CLASH_NOTE })], [])
+  const fake = fakeResolver(async () => ({ isAnswered: true, text: RESOLVED_ANSWER }))
+  const model = await buildPaneModel({
+    store,
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [],
+    now: NOW,
+    notes: { fs, root: ROOT, now: () => NOW },
+    resolve: fake.resolve,
+  })
+  const item = model.offers[0]!
+  expect(item.noRule).toBe(true)
+  expect(item.note?.text).toBe('excerpt for o-res-4')
+  expect(item.resolution).toBe(undefined)
+  expect(fake.calls()).toBe(0)
+})

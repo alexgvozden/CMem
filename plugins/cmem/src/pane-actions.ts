@@ -52,9 +52,12 @@ import type {
   PaneNoteAsk,
   PaneNoteNotice,
   PaneOffer,
+  PaneResolution,
   PaneRule,
   PaneToolNotice,
 } from './pane'
+import { readResolution, resolveClash, writeResolution } from './resolve'
+import type { ResolveAnswer, ResolveComplete } from './resolve'
 import { RuleNotFoundError } from './store'
 import type { AddRuleInput, FileSystem, Store } from './store'
 import type { Offer, Rule, RuleScope, RuleWhen } from '../types'
@@ -343,6 +346,130 @@ export type PaneModelDeps = {
   clashResult?: ClashResultState
   /** The plugin's folder, for the key command in an error's guidance. */
   pluginRoot?: string
+  /**
+   * Asks Claude for a clash's suggested fix (step 8.16): `$.model.complete` in the hook and the
+   * pane's redraw, called when an answer or a failure comes back. Without it no fix is asked;
+   * a cached one still shows. Needs `notes` for its files.
+   */
+  resolve?: PaneResolveDeps
+}
+
+/**
+ * Asks Claude for clash fixes (step 8.16). `background` runs the queue off the pane's draw
+ * (a plugin timer in the hook): an ask started inside the draw is cut when the draw is
+ * replaced. Without it the queue runs at once (tests).
+ */
+export type PaneResolveDeps = {
+  complete: ResolveComplete
+  onResolved: () => void
+  background?: (job: () => Promise<void>) => void
+}
+
+/** The longest note text a clash offer shows. */
+export const NOTE_TEXT_MAX = 2000
+
+/**
+ * This session's clash fixes, by offer id and both texts' hashes: the answers
+ * that came back, the asks still running and the ones that failed, so none is
+ * asked twice in a session and a failure is not asked again in a loop.
+ */
+const resolvedNow = new Map<string, ResolveAnswer>()
+const resolving = new Set<string>()
+const resolveFailed = new Map<string, string>()
+
+/** Asks waiting their turn: one runs at a time, so four clashes do not race each other. */
+const resolveQueue: Array<() => Promise<void>> = []
+let resolveDraining = false
+
+function queueResolve(job: () => Promise<void>, background: PaneResolveDeps['background']): void {
+  resolveQueue.push(job)
+  if (resolveDraining) return
+  resolveDraining = true
+  const drain = async (): Promise<void> => {
+    try {
+      for (let next = resolveQueue.shift(); next !== undefined; next = resolveQueue.shift()) await next()
+    } finally {
+      resolveDraining = false
+    }
+  }
+  if (background === undefined) {
+    void drain()
+    return
+  }
+  try {
+    background(drain)
+  } catch {
+    void drain()
+  }
+}
+
+/**
+ * Forgets this session's failed clash asks, so the next draw asks again; `/cmem` calls it.
+ * Answers already kept stay.
+ */
+export function retryClashFixes(): void {
+  resolveFailed.clear()
+}
+
+/** The whole body of a note, front matter left out, keys masked, capped. */
+function noteBody(text: string): string {
+  const body = text.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim() || text.trim()
+  return maskKeys(body).slice(0, NOTE_TEXT_MAX)
+}
+
+/**
+ * A clash offer's suggested fix: the session's or the cached answer when its texts match;
+ * else, with `resolve`, one ask started in the background and `loading`; else none.
+ */
+async function resolutionFor(
+  offerId: string,
+  note: string,
+  rule: string,
+  deps: PaneModelDeps,
+): Promise<PaneResolution | undefined> {
+  if (deps.notes === undefined) return undefined
+  const { fs, root } = deps.notes
+  const key = `${offerId}:${sha256Hex(note)}:${sha256Hex(rule)}`
+  const ready = (answer: ResolveAnswer): PaneResolution => ({ state: 'ready', ...answer })
+  const known = resolvedNow.get(key)
+  if (known !== undefined) return ready(known)
+  const cached = await readResolution(fs, root, offerId, note, rule)
+  if (cached !== undefined) return ready(cached)
+  if (resolving.has(key)) return { state: 'loading' }
+  const failed = resolveFailed.get(key)
+  if (failed !== undefined) return { state: 'failed', reason: failed }
+  if (deps.resolve === undefined) return undefined
+  const { complete, onResolved, background } = deps.resolve
+  const now = deps.now
+  resolving.add(key)
+  queueResolve(async () => {
+    try {
+      // A timed-out ask is tried once more before it counts as failed.
+      let result = await resolveClash({ note, rule, complete })
+      if (!result.ok && result.reason === 'timed out') result = await resolveClash({ note, rule, complete })
+      if (result.ok) {
+        const { ok: _ok, ...answer } = result
+        resolvedNow.set(key, answer)
+        try {
+          await writeResolution(fs, root, offerId, note, rule, answer, now)
+        } catch {
+          // The answer stays for this session; the next one asks again.
+        }
+      } else {
+        resolveFailed.set(key, result.reason)
+      }
+    } catch {
+      resolveFailed.set(key, 'an error')
+    } finally {
+      resolving.delete(key)
+      try {
+        onResolved()
+      } catch {
+        // A redraw that fails is ignored.
+      }
+    }
+  }, background)
+  return { state: 'loading' }
 }
 
 function pad2(n: number): string {
@@ -554,8 +681,23 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }
     }
     if (offer.kind === 'clash' && offer.note) {
-      item.note = { path: shownNotePath(offer.note), text: offer.excerpt }
-      if (offer.updates === null) item.noRule = true
+      // The whole note, so the clashing part can be seen; the excerpt when it cannot be read.
+      let noteText = offer.excerpt
+      if (deps.notes !== undefined) {
+        try {
+          noteText = noteBody(await deps.notes.fs.read(offer.note)) || offer.excerpt
+        } catch {
+          noteText = offer.excerpt
+        }
+      }
+      item.note = { path: shownNotePath(offer.note), text: noteText }
+      if (offer.updates === null) {
+        item.noRule = true
+      } else if (item.old !== undefined) {
+        // A clash with a rule: Claude's suggested fix (step 8.16), asked once.
+        const resolution = await resolutionFor(offer.id, noteText, item.old.text, deps)
+        if (resolution !== undefined) item.resolution = resolution
+      }
       // Two notes that clash, with no rule from the other: the other note sits in the rule's place.
       const other = clashRecords[offer.id]?.other
       if (item.old === undefined && other !== undefined) {
