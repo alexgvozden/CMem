@@ -1,6 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 
-import { INSTRUCTIONS_MAX_CHARS, importsOf, readInstructions } from '../src/instructions'
+import {
+  IMPORT_MAX_BYTES,
+  INSTRUCTIONS_MAX_CHARS,
+  MISSING_STAMP,
+  importsOf,
+  readInstructions,
+  stampFromListing,
+} from '../src/instructions'
 import type { InstructionsFs } from '../src/instructions'
 
 const HOME = '/home/user'
@@ -76,6 +83,67 @@ test('the text is capped at 40,000 characters, the project file kept first', asy
   const read = await readInstructions(fs, { home: HOME, projectDir: PROJECT })
   expect(read.text.length).toBe(INSTRUCTIONS_MAX_CHARS)
   expect(read.text.startsWith('PROJECT')).toBe(true)
+})
+
+test('an absolute .md import under the home folder is followed, as the global setup does', async () => {
+  const home = 'C:/Users/someone'
+  const fs = memFs({
+    [`${home}/.claude/CLAUDE.md`]: `@${home}/Code/Rules/rules/CLAUDE.global.md\n`,
+    [`${home}/Code/Rules/rules/CLAUDE.global.md`]: 'Global rule from the import.',
+  })
+  const read = await readInstructions(fs, { home })
+  expect(read.text).toContain('Global rule from the import.')
+  expect(read.files.length).toBe(2)
+})
+
+test('imports are limited: .md only, inside home or the project, at most 100 KB', async () => {
+  const sizes = new Map<string, number>([[`${HOME}/.claude/big.md`, IMPORT_MAX_BYTES + 1]])
+  const base = memFs({
+    [`${HOME}/.claude/CLAUDE.md`]: 'Top\n@notes.txt\n@/etc/outside.md\n@big.md\n@big2.md\n@ok.MD',
+    [`${HOME}/.claude/notes.txt`]: 'TXT',
+    ['/etc/outside.md']: 'OUTSIDE',
+    [`${HOME}/.claude/big.md`]: 'BIG',
+    [`${HOME}/.claude/big2.md`]: `BIG2 ${'x'.repeat(IMPORT_MAX_BYTES)}`,
+    [`${HOME}/.claude/ok.MD`]: 'OK',
+    [`${PROJECT}/CLAUDE.md`]: 'Project\n@../other/out.md\n@docs/in.md',
+    ['/work/other/out.md']: 'OTHER',
+    [`${PROJECT}/docs/in.md`]: 'IN',
+  })
+  const read: string[] = []
+  const fs: InstructionsFs = {
+    ...base,
+    read: async path => {
+      read.push(path)
+      return base.read(path)
+    },
+    size: async path => sizes.get(path),
+  }
+  const got = await readInstructions(fs, { home: HOME, projectDir: PROJECT })
+  for (const part of ['Top', 'OK', 'Project', 'IN']) expect(got.text).toContain(part)
+  for (const part of ['TXT', 'OUTSIDE', 'BIG', 'OTHER']) expect(got.text).not.toContain(part)
+  // The size is checked before the read: the big file is never read.
+  expect(read.includes(`${HOME}/.claude/big.md`)).toBe(false)
+})
+
+test('keys in the instructions are masked', async () => {
+  const fs = memFs({ [`${HOME}/.claude/CLAUDE.md`]: `Key: sk-or-v1-${'a'.repeat(40)}` })
+  const read = await readInstructions(fs, { home: HOME })
+  expect(read.text).toBe('Key: sk-or-****')
+  expect(read.files[0]?.text).toBe('Key: sk-or-****')
+})
+
+test('a missing import is listed so it can be watched', async () => {
+  const fs = memFs({ [`${HOME}/.claude/CLAUDE.md`]: 'Top\n@later.md' })
+  const read = await readInstructions(fs, { home: HOME })
+  expect(read.missing).toEqual([`${HOME}/.claude/later.md`])
+})
+
+test('stamps: a file not listed is missing, and names match without case on Windows', () => {
+  const entries = [{ name: 'CLAUDE.md', mtimeMs: 5, size: 9 }]
+  expect(stampFromListing(entries, 'later.md', 'linux')).toBe(MISSING_STAMP)
+  expect(stampFromListing(entries, 'claude.md', 'win32')).toBe('5:9')
+  expect(stampFromListing(entries, 'claude.md', 'linux')).toBe(MISSING_STAMP)
+  expect(stampFromListing(entries, 'CLAUDE.md', 'linux')).toBe('5:9')
 })
 
 test('no instructions files read as empty', async () => {

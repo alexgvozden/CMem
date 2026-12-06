@@ -412,6 +412,15 @@ test('a one-off instruction and one CLAUDE.md covers log not_offered with the re
   expect(covered.events).toEqual([{ type: 'not_offered', reason: 'covered', model: 'test/model' }])
 })
 
+test('a saved rule said again is counted as rule_repeated even when marked tool, once or covered', async () => {
+  for (const extra of [{ about: 'tool' }, { about: 'once' }, { about: 'rule', covered: 'covered' }] as const) {
+    const run = harness({ rules: [activeRule()], reply: answer({ ...extra, updates: 'r1', text: 'Use pnpm, never npm.' }) })
+    await capturePrompt({ text: PROMPT }, run.deps)
+    expect(run.events).toEqual([{ type: 'rule_repeated', ruleId: 'r1' }])
+    expect(run.offers).toHaveLength(0)
+  }
+})
+
 test('a rule that goes against CLAUDE.md is still offered, marked contradicts', async () => {
   const run = harness({ reply: answer({ about: 'rule', covered: 'contradicts' }) })
   await capturePrompt({ text: PROMPT }, run.deps)

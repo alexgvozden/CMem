@@ -722,6 +722,46 @@ test('offer handlers: save, edit, scope, make hard, save as hard and paging', as
   await ui.unmount()
 })
 
+test('an offer against CLAUDE.md asks Save anyway for Save, Save as hard and an edit', async ($, on) => {
+  const offer: PaneOffer = { ...NEW_OFFER, contradicts: true }
+  const model = { ...baseModel(), offers: [offer] }
+  const { ui, calls, box } = await mountView($, on, model)
+
+  // Plain Save: nothing is saved until Save anyway.
+  await ui.press({ plugin: OWNER, key: 'save-o-1' })
+  expect(calls).toEqual([])
+  expect(await ui.find({ key: 'save-anyway-o-1' })).toBeDefined()
+  await ui.press({ plugin: OWNER, key: 'save-cancel-o-1' })
+  expect(calls).toEqual([])
+  await ui.press({ plugin: OWNER, key: 'save-o-1' })
+  await ui.press({ plugin: OWNER, key: 'save-anyway-o-1' })
+  expect(calls).toEqual([['onSave', 'o-1']])
+
+  // An edit: the question first, then the edited text on Save anyway.
+  await ui.press({ plugin: OWNER, key: 'edit-o-1' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-1', text: 'Use npm here', kind: 'submit' })
+  expect(calls).toHaveLength(1)
+  await ui.press({ plugin: OWNER, key: 'save-cancel-o-1' })
+  expect(calls).toHaveLength(1)
+  await ui.press({ plugin: OWNER, key: 'edit-o-1' })
+  await ui.input({ plugin: OWNER, key: 'edit-field-o-1', text: 'Use npm here', kind: 'submit' })
+  await ui.press({ plugin: OWNER, key: 'save-anyway-o-1' })
+  expect(calls[1]).toEqual(['onEdit', 'o-1', 'Use npm here'])
+
+  // Save as hard: the question first, then onSaveAsHard.
+  box.model = { ...model, offers: [{ ...offer, hardPreview: { total: 0, count: 0, calls: [] } }] }
+  await ui.redraw()
+  await ui.press({ plugin: OWNER, key: 'hard-save-o-1' })
+  expect(calls).toHaveLength(2)
+  await ui.press({ plugin: OWNER, key: 'save-cancel-o-1' })
+  expect(calls).toHaveLength(2)
+  await ui.press({ plugin: OWNER, key: 'hard-save-o-1' })
+  await ui.press({ plugin: OWNER, key: 'save-anyway-o-1' })
+  expect(calls[2]).toEqual(['onSaveAsHard', 'o-1'])
+  expect(calls).toHaveLength(3)
+  await ui.unmount()
+})
+
 test('update and clash handlers: replace, keep both, keep old, edit and retire the rule', async ($, on) => {
   const model = { ...baseModel(), offers: [UPDATE_OFFER, CLASH_OFFER] }
   const { ui, calls } = await mountView($, on, model)

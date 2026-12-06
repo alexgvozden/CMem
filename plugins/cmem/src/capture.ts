@@ -220,6 +220,14 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
   const answer = result.answer
   if (answer.text.trim() === '') return
 
+  // A saved rule said again is counted first, whatever else the answer says.
+  const named = answer.updates ? rules.find(rule => rule.id === answer.updates) : undefined
+  const same = named && isRuleRepeated(answer, named) ? named : rules.find(rule => normalise(rule.text) === normalise(answer.text))
+  if (same) {
+    await deps.log({ type: 'rule_repeated', ruleId: same.id })
+    return
+  }
+
   // Step 8.5: a remark about the user's own tool points at the tool, not a rule.
   if (answer.about === 'tool') {
     await deps.log({ type: 'tool_note', model: result.model })
@@ -232,13 +240,6 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
   if (answer.about === 'once' || answer.covered === 'covered') {
     const reason: NotOfferedReason = answer.about === 'once' ? 'once' : 'covered'
     await deps.log({ type: 'not_offered', reason, model: result.model })
-    return
-  }
-
-  const named = answer.updates ? rules.find(rule => rule.id === answer.updates) : undefined
-  const same = named && isRuleRepeated(answer, named) ? named : rules.find(rule => normalise(rule.text) === normalise(answer.text))
-  if (same) {
-    await deps.log({ type: 'rule_repeated', ruleId: same.id })
     return
   }
 

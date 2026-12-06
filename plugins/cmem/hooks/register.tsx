@@ -7,7 +7,8 @@ import type { ClassifyFetch } from '../src/classify'
 import { maskEvent, readEvents } from '../src/events'
 import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
-import { instructionRoots, readInstructions } from '../src/instructions'
+import { instructionRoots, readInstructions, stampFromListing } from '../src/instructions'
+import type { InstructionsFs, StampEntry } from '../src/instructions'
 import { buildRuleBlock } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
@@ -29,7 +30,7 @@ import {
   setToolNotice,
 } from '../src/pane-actions'
 import type { PaneEventLine } from '../src/pane-actions'
-import { claudeDir, join, projectKey, storeRoot } from '../src/paths'
+import { claudeDir, join, projectKey, storeRoot, toPosix } from '../src/paths'
 import {
   DEFAULT_FLAGS,
   REVIEW_BUSY,
@@ -262,7 +263,7 @@ async function reviewDepsFor(
     logClash: event => appendEvent($, root, event).catch(() => {}),
     instructionsFor: async dir => {
       const projectDir = await decodeProjectDir(dir, exists)
-      const read = await readInstructions(base, { home: homePath, ...(projectDir ? { projectDir } : {}) })
+      const read = await readInstructions(instructionsFsOf($), { home: homePath, ...(projectDir ? { projectDir } : {}) })
       return read.text
     },
   }
@@ -366,18 +367,43 @@ function projectNameOf(cwd: string | undefined): string | undefined {
 /** The session's instructions, kept with each file's stamp so a change is read again. */
 let instructionsCache: { dir: string | undefined; stamps: string[]; text: string } | undefined
 
-/** One file's `mtime:size` from its folder's listing, or '-' when it is not there. */
-async function stampOf($: EngineInterface, path: string): Promise<string> {
+/** A path's folder and file name, split at the last `/`. */
+function splitPath(path: string): { folder: string; name: string } {
   const at = path.lastIndexOf('/')
-  const folder = at > 0 ? path.slice(0, at) : path
-  const name = path.slice(at + 1)
+  return { folder: at > 0 ? path.slice(0, at) : path, name: path.slice(at + 1) }
+}
+
+/** A folder's listing as stamp entries; a missing folder lists as empty. */
+async function listingOf($: EngineInterface, folder: string): Promise<StampEntry[]> {
   try {
-    const entry = (await $.fs.list(folder)).find(item => item.name === name)
-    if (!entry) return '-'
-    const size = (entry as { size?: number }).size
-    return `${entry.mtimeMs ?? ''}:${size ?? ''}`
+    return (await $.fs.list(folder)).map(item => ({
+      name: item.name,
+      ...(item.mtimeMs === undefined ? {} : { mtimeMs: item.mtimeMs }),
+      ...((item as { size?: number }).size === undefined ? {} : { size: (item as { size?: number }).size }),
+    }))
   } catch {
-    return '-'
+    return []
+  }
+}
+
+/**
+ * One file's `mtime:size` from its folder's listing, or MISSING_STAMP when it
+ * is not there, so a file that appears later changes its stamp.
+ */
+async function stampOf($: EngineInterface, path: string): Promise<string> {
+  const { folder, name } = splitPath(path)
+  return stampFromListing(await listingOf($, folder), name, platformNow())
+}
+
+/** The file system instructions are read through: `fsOf` plus a file's size from its listing. */
+function instructionsFsOf($: EngineInterface): InstructionsFs {
+  return {
+    ...fsOf($),
+    size: async path => {
+      const { folder, name } = splitPath(toPosix(path))
+      const fold = (s: string) => (platformNow() === 'win32' ? s.toLowerCase() : s)
+      return (await listingOf($, folder)).find(item => fold(item.name) === fold(name))?.size
+    },
   }
 }
 
@@ -394,9 +420,13 @@ async function sessionInstructions($: EngineInterface, home: string, projectDir:
       const now = await Promise.all(paths.map(async path => `${path}|${await stampOf($, path)}`))
       if (now.every((stamp, at) => stamp === cached.stamps[at])) return cached.text
     }
-    const base = fsOf($)
-    const read = await readInstructions(base, { home, ...(projectDir ? { projectDir } : {}) })
-    const paths = new Set<string>([...instructionRoots(home, projectDir), ...read.files.map(file => file.path)])
+    const read = await readInstructions(instructionsFsOf($), { home, ...(projectDir ? { projectDir } : {}) })
+    // Imports not there yet are stamped missing too, so creating one reads again.
+    const paths = new Set<string>([
+      ...instructionRoots(home, projectDir),
+      ...read.files.map(file => file.path),
+      ...read.missing,
+    ])
     const stamps = await Promise.all([...paths].map(async path => `${path}|${await stampOf($, path)}`))
     instructionsCache = { dir: projectDir, stamps, text: read.text }
     return read.text

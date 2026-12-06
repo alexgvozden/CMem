@@ -5,6 +5,7 @@
  * for the injected file system, so the tests use a temp home.
  */
 
+import { maskKeys } from './key'
 import { join, toPosix } from './paths'
 import type { FileSystem } from './store'
 
@@ -14,7 +15,16 @@ export const INSTRUCTIONS_MAX_CHARS = 40_000
 /** Imports are followed at most this many levels below a CLAUDE.md. */
 export const IMPORT_MAX_DEPTH = 3
 
-export type InstructionsFs = Pick<FileSystem, 'read' | 'exists'>
+/** An imported file larger than this many bytes is skipped. */
+export const IMPORT_MAX_BYTES = 100 * 1024
+
+/**
+ * `size` gives a file's size in bytes, or undefined when it cannot tell; an
+ * import is then read and its length checked after.
+ */
+export type InstructionsFs = Pick<FileSystem, 'read' | 'exists'> & {
+  size?: (path: string) => Promise<number | undefined>
+}
 
 /** One file read, in the order the text holds it. */
 export type InstructionsFile = { path: string; text: string }
@@ -24,6 +34,29 @@ export type Instructions = {
   text: string
   /** Every file read, project first, imports after the file that named them. */
   files: InstructionsFile[]
+  /**
+   * Imports that may be followed but were not read (not there yet, unreadable
+   * or too large), so a caller can watch them and read again once they change.
+   */
+  missing: string[]
+}
+
+/** A file's stamp when its folder's listing does not hold it. */
+export const MISSING_STAMP = '-'
+
+/** One entry of a folder's listing, as far as a stamp needs it. */
+export type StampEntry = { name: string; mtimeMs?: number; size?: number }
+
+/**
+ * A file's `mtime:size` stamp from its folder's listing, or MISSING_STAMP when
+ * it is not there. On Windows names are matched without regard to case.
+ */
+export function stampFromListing(entries: StampEntry[], name: string, platform: string): string {
+  const fold = (s: string) => (platform === 'win32' ? s.toLowerCase() : s)
+  const want = fold(name)
+  const entry = entries.find(item => fold(item.name) === want)
+  if (!entry) return MISSING_STAMP
+  return `${entry.mtimeMs ?? ''}:${entry.size ?? ''}`
 }
 
 /** Folds `.` and `..` segments, keeping a drive or a leading `/`. */
@@ -75,32 +108,76 @@ export function importsOf(text: string): string[] {
   return refs
 }
 
-async function readOne(fs: InstructionsFs, path: string): Promise<string | undefined> {
+/** Bytes in the text as UTF-8. */
+function bytesOf(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
+/**
+ * Reads one file; a missing or unreadable one gives undefined. With `limit`,
+ * a file over that many bytes is skipped, its size checked before the read.
+ */
+async function readOne(fs: InstructionsFs, path: string, limit?: number): Promise<string | undefined> {
   try {
     if (!(await fs.exists(path))) return undefined
-    return await fs.read(path)
+    if (limit !== undefined && fs.size) {
+      const size = await fs.size(path)
+      if (size !== undefined && size > limit) return undefined
+    }
+    const text = await fs.read(path)
+    if (limit !== undefined && bytesOf(text) > limit) return undefined
+    return text
   } catch {
     return undefined
   }
 }
 
-/** A CLAUDE.md and its imports, depth first; each file once, a missing one skipped. */
-async function collect(
-  fs: InstructionsFs,
-  home: string,
-  path: string,
-  depth: number,
-  seen: Set<string>,
-  out: InstructionsFile[],
-): Promise<void> {
+/** True when `path` is `root` or lies below it; case is ignored for a drive path. */
+function isInside(path: string, root: string): boolean {
+  const drive = /^[A-Za-z]:\//
+  const fold = (p: string) => (drive.test(p) ? p.toLowerCase() : p)
+  const p = fold(normalise(path))
+  const r = fold(normalise(root)).replace(/\/+$/, '')
+  if (r === '') return false
+  return p === r || p.startsWith(`${r}/`)
+}
+
+/**
+ * Whether an import may be followed: a `.md` file inside the home folder or
+ * the project's folder. Anything else is skipped without a word.
+ */
+function mayFollow(path: string, roots: string[]): boolean {
+  if (!/\.md$/i.test(path)) return false
+  return roots.some(root => isInside(path, root))
+}
+
+type Walk = {
+  fs: InstructionsFs
+  home: string
+  allowed: string[]
+  seen: Set<string>
+  out: InstructionsFile[]
+  missing: string[]
+}
+
+/**
+ * A CLAUDE.md and its imports, depth first; each file once, a missing one
+ * skipped. An import is followed only when `mayFollow` allows it and the file
+ * is at most 100 KB.
+ */
+async function collect(walk: Walk, path: string, depth: number): Promise<void> {
   const key = normalise(path).toLowerCase()
-  if (seen.has(key)) return
-  seen.add(key)
-  const text = await readOne(fs, path)
-  if (text === undefined) return
-  out.push({ path: normalise(path), text })
+  if (walk.seen.has(key)) return
+  if (depth > 0 && !mayFollow(path, walk.allowed)) return
+  walk.seen.add(key)
+  const text = await readOne(walk.fs, path, depth > 0 ? IMPORT_MAX_BYTES : undefined)
+  if (text === undefined) {
+    if (depth > 0) walk.missing.push(normalise(path))
+    return
+  }
+  walk.out.push({ path: normalise(path), text })
   if (depth >= IMPORT_MAX_DEPTH) return
-  for (const ref of importsOf(text)) await collect(fs, home, resolveImport(ref, path, home), depth + 1, seen, out)
+  for (const ref of importsOf(text)) await collect(walk, resolveImport(ref, path, walk.home), depth + 1)
 }
 
 /** The CLAUDE.md files the instructions start from: the project's, then the global one. */
@@ -121,11 +198,20 @@ export async function readInstructions(
   input: { home: string; projectDir?: string },
 ): Promise<Instructions> {
   const files: InstructionsFile[] = []
-  const seen = new Set<string>()
-  for (const root of instructionRoots(input.home, input.projectDir)) await collect(fs, input.home, root, 0, seen, files)
-  const text = files
-    .map((file) => file.text.trim())
-    .filter((t) => t.length > 0)
-    .join('\n\n')
-  return { text: text.slice(0, INSTRUCTIONS_MAX_CHARS), files }
+  const allowed = [input.home, ...(input.projectDir ? [input.projectDir] : [])]
+  const missing: string[] = []
+  const walk: Walk = { fs, home: input.home, allowed, seen: new Set<string>(), out: files, missing }
+  for (const root of instructionRoots(input.home, input.projectDir)) await collect(walk, root, 0)
+  // Keys are masked before the cut, so a cut never leaves half a key unmasked.
+  const text = maskKeys(
+    files
+      .map((file) => file.text.trim())
+      .filter((t) => t.length > 0)
+      .join('\n\n'),
+  )
+  return {
+    text: text.slice(0, INSTRUCTIONS_MAX_CHARS),
+    files: files.map(file => ({ ...file, text: maskKeys(file.text) })),
+    missing,
+  }
 }

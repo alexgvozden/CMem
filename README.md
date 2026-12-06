@@ -274,6 +274,8 @@ CMem sends text to OpenRouter only in these cases:
 - **When you review notes.** Each note is sent with your saved rules that apply to it.
 - **When you run the clash check.** Your saved rules and notes are sent, each cut to 1,200 characters.
 
+Each classified prompt and each note review also sends the CLAUDE.md files that apply. These are your global `~/.claude/CLAUDE.md` and the project's own `CLAUDE.md`, each with the `.md` files it imports. Only imports inside your home folder or the project folder are read, each at most 100 KB. The text is cut to 40,000 characters, and keys in it are masked. It lets the classifier tell when a rule is already covered by these files, or goes against them.
+
 Every call asks OpenRouter for `data_collection: "deny"` and `zdr: true`. That means only providers that do not store or train on your data may handle it.
 
 Text that looks like an OpenRouter key is masked in errors, the event log and the pane.

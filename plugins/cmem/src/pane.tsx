@@ -237,6 +237,11 @@ export type PaneHandlers = {
 
 export type PaneTab = 'offers' | 'rules' | 'activity'
 type PaneEdit = { kind: 'offer' | 'clash' | 'rule'; id: string }
+/**
+ * The open "Save anyway" question for an offer that goes against CLAUDE.md:
+ * which save it stands for (plain, as hard, or an edit with its text).
+ */
+type SaveAsk = { id: string; how: 'save' | 'hard' | 'edit'; text?: string }
 
 const tabAtom = atom({ plugin: 'cmem', key: 'paneTab' } as const, null as PaneTab | null)
 const offerIndexAtom = atom({ plugin: 'cmem', key: 'offerIndex' } as const, 0)
@@ -244,7 +249,7 @@ const selectedRuleAtom = atom({ plugin: 'cmem', key: 'selectedRule' } as const, 
 const filterAtom = atom({ plugin: 'cmem', key: 'ruleFilter' } as const, '')
 const dismissAtom = atom({ plugin: 'cmem', key: 'dismissAsk' } as const, null as string | null)
 const editAtom = atom({ plugin: 'cmem', key: 'paneEdit' } as const, null as PaneEdit | null)
-const saveAskAtom = atom({ plugin: 'cmem', key: 'saveAsk' } as const, null as string | null)
+const saveAskAtom = atom({ plugin: 'cmem', key: 'saveAsk' } as const, null as SaveAsk | null)
 
 /** Where the view keeps its own state: reads and writes by atom. */
 export type PaneViewStore = {
@@ -274,7 +279,7 @@ function atomStore($: EngineInterface): PaneViewStore {
     else if (item === filterAtom) await update($, filterAtom, fn as (v: string) => string)
     else if (item === dismissAtom) await update($, dismissAtom, fn as (v: string | null) => string | null)
     else if (item === editAtom) await update($, editAtom, fn as (v: PaneEdit | null) => PaneEdit | null)
-    else if (item === saveAskAtom) await update($, saveAskAtom, fn as (v: string | null) => string | null)
+    else if (item === saveAskAtom) await update($, saveAskAtom, fn as (v: SaveAsk | null) => SaveAsk | null)
   }
   return {
     read: async <T,>(item: Atom<T>) => ((await readAny(item as Atom<unknown>)) ?? item.initial) as T,
@@ -492,7 +497,10 @@ export async function renderPaneView(
   const filter = (await view.read(filterAtom)) ?? ''
   const dismissAsk = await view.read(dismissAtom)
   const edit = await view.read(editAtom)
-  const saveAsk = await view.read(saveAskAtom)
+  const askRead: unknown = await view.read(saveAskAtom)
+  // A question left open by an older build was stored as the bare offer id.
+  const saveAsk: SaveAsk | null =
+    typeof askRead === 'string' ? { id: askRead, how: 'save' } : ((askRead as SaveAsk | null) ?? null)
 
   const { status, offers, rules, activity, firstRun } = model
   const toolNotice = model.toolNotice ?? null
@@ -753,6 +761,12 @@ export async function renderPaneView(
           value={maskKeys(offer.text)}
           submitLabel="Save"
           onSubmit={async (value: string) => {
+            if (offer.contradicts) {
+              // Goes against CLAUDE.md: ask "Save anyway" before the edit is saved.
+              await view.update(saveAskAtom, () => ({ id, how: 'edit', text: value }))
+              await closeEdit()
+              return
+            }
             if ((await handlers.onEdit(id, value)) !== false) await closeEdit()
           }}
         />,
@@ -829,7 +843,15 @@ export async function renderPaneView(
       })
       body.push(
         <Box key={`hard-save-row-${id}`} flexDirection="row">
-          <Button key={`hard-save-${id}`} variant="primary" onPress={() => handlers.onSaveAsHard(id)}>
+          <Button
+            key={`hard-save-${id}`}
+            variant="primary"
+            onPress={
+              offer.contradicts
+                ? () => view.update(saveAskAtom, () => ({ id, how: 'hard' }))
+                : () => handlers.onSaveAsHard(id)
+            }
+          >
             Save as hard
           </Button>
         </Box>,
@@ -858,14 +880,21 @@ export async function renderPaneView(
       return
     }
 
-    if (!shadow && saveAsk === id) {
+    if (!shadow && saveAsk?.id === id) {
+      const ask = saveAsk
       body.push(
         <Box key={`save-ask-${id}`} flexDirection="row">
           <Button
             key={`save-anyway-${id}`}
             variant="primary"
             onPress={async () => {
-              await handlers.onSave(id)
+              if (ask.how === 'hard') await handlers.onSaveAsHard(id)
+              else if (ask.how === 'edit') {
+                // An edit that did not go through opens its field again.
+                if ((await handlers.onEdit(id, ask.text ?? '')) === false) {
+                  await view.update(editAtom, () => ({ kind: 'offer', id }))
+                }
+              } else await handlers.onSave(id)
               await view.update(saveAskAtom, () => null)
             }}
           >
@@ -891,7 +920,7 @@ export async function renderPaneView(
             shadow
               ? noop
               : offer.contradicts
-                ? () => view.update(saveAskAtom, () => id)
+                ? () => view.update(saveAskAtom, () => ({ id, how: 'save' }))
                 : () => handlers.onSave(id)
           }
         >
