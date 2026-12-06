@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { CMemSettings } from '../src/capture'
-import { capturePrompt, readSettings } from '../src/capture'
+import { capturePrompt, hearsSession, readSettings } from '../src/capture'
 import { classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
 import { maskEvent, readEvents } from '../src/events'
@@ -188,6 +188,9 @@ function removeFsOf($: EngineInterface, fs: FileSystem): RemoveFs {
 
 /** The working folder `session.start` named, for the project key. */
 let sessionCwd: string | undefined
+
+/** The engine's `isInteractive` from `session.start`; false is a headless run (step 8.6). */
+let sessionInteractive: boolean | undefined
 
 /** How many tool calls the pane's dry match keeps: the session's last twenty. */
 const MAX_SESSION_CALLS = 20
@@ -586,6 +589,8 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     sessionCwd = e.cwd
+    sessionInteractive = (e as { isInteractive?: boolean }).isInteractive
+    instructionsCache = undefined
     // The tool calls Make hard may dry-match belong to this session alone.
     sessionCalls = []
     // A new session may name another folder: look the project and store up again.
@@ -705,6 +710,18 @@ export const register: Register = on => {
 
     if (injected.length > 0 && root !== undefined) {
       void recordInjection($, root, injected).catch(() => {})
+    }
+
+    // Step 8.6: a headless session is not heard (no call, no offer, no event)
+    // unless CMEM_HEAR_HEADLESS=1; the rules above still applied.
+    if (sessionInteractive === false) {
+      let hear: string | undefined
+      try {
+        hear = (await $.env.get('CMEM_HEAR_HEADLESS')) || undefined
+      } catch {
+        hear = undefined
+      }
+      if (!hearsSession(sessionInteractive, hear)) return result
     }
 
     // The pane reads `capturesRunning` to show `listening…` while a call is out.

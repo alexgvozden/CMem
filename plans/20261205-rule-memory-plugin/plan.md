@@ -806,7 +806,7 @@ The user answered Q13 B: prompts from non-interactive sessions (`claude -p`, SDK
   - With `CMEM_HEAR_HEADLESS=1` set in the session's environment, headless sessions are heard as before, so the real-engine tests of 8.3 and 8.5 still work. This is the only switch, and the README mentions it in one line.
   - Tests: a headless session makes no call; an interactive one does; a headless one with the switch set does.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 ### 8.7 Rule edits and retirements are logged (Q14 B)
 

@@ -264,6 +264,8 @@ In shadow mode the classifier still runs, but CMem makes no new offers. It only 
 
 By default the classifier is on and shadow mode is off.
 
+Headless sessions (`claude -p`, SDK runs) are not listened to, though your rules still apply there; set `CMEM_HEAR_HEADLESS=1` in the session's environment to listen to them too.
+
 ## What is sent to OpenRouter
 
 CMem sends text to OpenRouter only in these cases:

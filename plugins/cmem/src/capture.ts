@@ -111,6 +111,18 @@ export type CaptureDeps = {
   toolNotice?: (text: string) => void | Promise<void>
 }
 
+/**
+ * Whether the listener hears this session (step 8.6). The signal is the
+ * engine's own `isInteractive` on `session.start`: `false` is a headless run
+ * (`claude -p`, an SDK run, a builder a goal run started), so it is not heard
+ * unless `CMEM_HEAR_HEADLESS=1`. Unknown counts as interactive. Only listening
+ * stops; injection and the guard are not asked.
+ */
+export function hearsSession(isInteractive: boolean | undefined, hearHeadless: string | undefined): boolean {
+  if (isInteractive !== false) return true
+  return hearHeadless === '1'
+}
+
 /** Runs a call whose result nobody waits for, so a failure is never an unhandled rejection. */
 function quietly(call: () => void | Promise<void>): void {
   Promise.resolve()

@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { CaptureClassifyInput, CaptureDeps, CaptureEvent, CMemSettings } from '../src/capture'
-import { DEFAULT_SETTINGS, capturePrompt } from '../src/capture'
+import { DEFAULT_SETTINGS, capturePrompt, hearsSession } from '../src/capture'
 import type { ClassifyAnswer, ClassifyErrorEvent } from '../src/classify'
 import type { KeyState } from '../src/key'
 import type { AddOfferInput } from '../src/store'
@@ -442,4 +442,84 @@ test('without instructions capture behaves as before: none sent, an offer made',
   expect(run.classifyCalls[0]).not.toHaveProperty('instructions')
   expect(run.offers).toHaveLength(1)
   expect(run.offers[0]).not.toHaveProperty('contradicts')
+})
+
+// Step 8.6: headless sessions are not heard.
+
+test('hearsSession: interactive or unknown is heard; headless only with CMEM_HEAR_HEADLESS=1', () => {
+  expect(hearsSession(true, undefined)).toBe(true)
+  expect(hearsSession(undefined, undefined)).toBe(true)
+  expect(hearsSession(false, undefined)).toBe(false)
+  expect(hearsSession(false, '0')).toBe(false)
+  expect(hearsSession(false, '1')).toBe(true)
+})
+
+type TestBody = Parameters<typeof test>[1]
+type Engine = Parameters<TestBody>[0]
+type On = Parameters<TestBody>[1]
+
+/** One prompt in a session that is interactive or not; counts the classifier calls. */
+async function sessionRun(
+  $: Engine,
+  on: On,
+  isInteractive: boolean,
+  env: Record<string, string>,
+): Promise<{ calls: number; files: Map<string, string> }> {
+  const files = new Map<string, string>()
+  let calls = 0
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/tmp/cmem-test-home-headless', ...env })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('command.register', () => ({ value: { command: 'cmem-status', description: 'status' } }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'sk-or-test' } }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('http.fetch', async () => {
+    calls++
+    const content = JSON.stringify(answer())
+    return {
+      value: {
+        status: 200,
+        ok: true,
+        headers: {},
+        text: JSON.stringify({ model: 'test/model', choices: [{ message: { content } }] }),
+      },
+    }
+  })
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/tmp/cmem-headless-test', surface: 'terminal', isInteractive })
+  await $.prompt.submit({ text: 'from now on, always run the tests before you commit' })
+  for (let i = 0; i < 20; i++) await clock.settle()
+  await clock.advance(1600)
+  return { calls, files }
+}
+
+// The store writes through a temporary name; the fake process does not rename it.
+const written = (files: Map<string, string>, name: string) =>
+  [...files.keys()].filter(path => /[\\/]([^\\/]+)$/.exec(path)?.[1]?.startsWith(name))
+
+test('a headless session makes no classifier call, no offer and no event', async ($, on) => {
+  const run = await sessionRun($, on, false, {})
+  expect(run.calls).toBe(0)
+  expect(written(run.files, 'offers.json')).toEqual([])
+  expect(written(run.files, 'events.jsonl')).toEqual([])
+})
+
+test('an interactive session is heard', async ($, on) => {
+  const run = await sessionRun($, on, true, {})
+  expect(run.calls).toBe(1)
+  expect(written(run.files, 'offers.json')).toHaveLength(1)
+})
+
+test('a headless session with CMEM_HEAR_HEADLESS=1 is heard', async ($, on) => {
+  const run = await sessionRun($, on, false, { CMEM_HEAR_HEADLESS: '1' })
+  expect(run.calls).toBe(1)
 })
