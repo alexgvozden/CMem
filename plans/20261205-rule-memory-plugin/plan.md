@@ -967,6 +967,12 @@ Opus medium (it sends rule text to a model, so it stays on Claude): `src/improve
 
 - Status: done 2026-12-06
 
+#### 8.15-fix More room in the edit block
+
+From the user's review of 8.15: "it's all too condensed again", and the Ask field should leave more space, multi-line. Opus high: each label on its own line; the edit field and the Ask field full width with at least 3 rows; blank lines between the parts; while editing only Save and Cancel edit (or Cancel merge) show, and less needed lines are hidden so every edit view fits the 24-row pane at 60 and 100 columns.
+
+- Status: done 2026-12-06
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -1154,6 +1160,8 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 
 2026-12-06: 8.14 landed (adb43a1 fn, Opus medium; 5afa648 ui, Opus high): the clash result with Edit, Heard in, Tool and Command, Matched, and OpenRouter's own error message; 314 tests pass, validate passes. Not pushed yet. Step 8.15 added from the user's look at the offer's Edit: the text showed twice, and they want to ask Claude in words to change a rule.
 
+2026-12-06: 8.15 built (d0a7a50 fn, ed316ec ui) and 8.15-fix (8d01e0d, Opus high) after the user found the edit block too condensed: 333 tests pass, validate passes. Not pushed. Next: the user's review of the new layout, then push, 8.13 and the v0.2.1 release only on their approval. The run stays paused for the trial.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
@@ -1166,3 +1174,4 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 - 2026-12-06 · P8: "no I don't want shadow mode, I want it to fully work and test" — done 2026-12-06: step 8.3 (fixes from a test in real headless sessions: capture, Save, Make hard, the guard refusing and allowing, injection)
 - 2026-12-06 · v0.2.0 review, questions 4, 7, 8 and 9: edit after a clash choice; see what triggered an Activity row and the details of the prompt; see the actual error — done 2026-12-06: step 8.14
 - 2026-12-06 · 8.14: the offer's Edit is unclear (the text shows twice); the user wants to ask Claude to change or simplify a rule while editing — done 2026-12-06: step 8.15
+- 2026-12-06 · 8.15 review, items 1 and 2: "can we make it more clear and leave more space for entering what we want etc. like multi line or similar"; "it's all too condensed again" — done 2026-12-06: 8.15-fix
