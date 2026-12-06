@@ -1045,6 +1045,21 @@ From the user's trial: CMem offered to save a rule from a prompt that reported a
 - Size: S
 - Status: done 2026-12-06
 
+### 8.19 The pane draws fast
+
+From the user's trial: the pane is very slow. Each draw re-reads the rules, the whole event log, the settings and, for each of about 50 rules from auto-memory notes, the note (hashed, often twice) and its cached review answer, every read a round trip through the engine. The user asked whether a server should replace the pane; decided 2026-12-06: no server, fix the reads.
+
+- Files: `plugins/cmem/hooks/register.tsx`, `src/note-check.ts`, `src/events.ts`, `src/store.ts`, `src/mod-fs.ts`, their tests, CHANGELOG
+- Acceptance:
+  - The draw keeps the parsed rules, events and settings in module memory and re-reads a file only when its size or `mtimeMs` changed (`$.fs.stat`, or one `$.fs.list` per folder) or after CMem's own write to it.
+  - The note check runs once per session and again only when a rule from a note is added, changed or retired, or the review's answers change; a draw in between uses its result and reads no note.
+  - With nothing changed, a redraw makes at most 5 `$.fs` calls; a test counts them with a fake fs holding 50 rules from notes.
+  - Each draw's time and `$.fs` call count go to a debug line (not the event log, nothing on screen). The `$.fs` calls per redraw with the 50-rule fake, before and after, are written here: before 270, after 3 (three folder listings: the store root, `rules/`, `review/`).
+  - Leftover `offers.json.tmp-*` and `rules/**.tmp-*` files older than a minute are removed when a session starts, as 8.17 does for the event log.
+  - The suite passes locally, validate passes, a CHANGELOG line under Unreleased. The pane looks the same.
+- Size: M
+- Status: done 2026-12-06
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.

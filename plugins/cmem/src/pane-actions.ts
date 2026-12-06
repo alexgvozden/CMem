@@ -713,7 +713,14 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       let noteText = offer.excerpt
       if (deps.notes !== undefined) {
         try {
-          noteText = noteBody(await deps.notes.fs.read(offer.note)) || offer.excerpt
+          // A note shown before is not read again until the note check runs again (step 8.19).
+          const texts = deps.notes.memo?.texts
+          let raw = texts?.get(offer.note)
+          if (raw === undefined) {
+            raw = await deps.notes.fs.read(offer.note)
+            texts?.set(offer.note, raw)
+          }
+          noteText = noteBody(raw) || offer.excerpt
         } catch {
           noteText = offer.excerpt
         }

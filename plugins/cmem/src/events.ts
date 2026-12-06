@@ -7,6 +7,7 @@
  * `sk-or-…` shape before it is written or read.
  */
 
+import { lastParse } from './draw-fs'
 import { maskKeys } from './key'
 import type { FileSystem } from './store'
 
@@ -115,11 +116,15 @@ export function parseEvents(text: string): EventLine[] {
 }
 
 /** Every line of `events.jsonl`, oldest first; a missing file is no events. */
+/** The last log parsed, kept for the pane's redraws. */
+const parseKept = lastParse(text => parseEvents(text))
+
 export async function readEvents(fs: FileSystem, root: string): Promise<EventLine[]> {
   const path = `${root}/events.jsonl`
   try {
     if (!(await fs.exists(path))) return []
-    return parseEvents(await fs.read(path))
+    // An unchanged log is not parsed again (step 8.19); the caller gets its own array.
+    return [...parseKept(await fs.read(path))]
   } catch {
     return []
   }

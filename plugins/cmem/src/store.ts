@@ -136,6 +136,8 @@ export function openStore(options: StoreOptions): Store {
   const clock = options.now ?? (() => new Date())
   const nextSuffix = options.suffix ?? randomSuffix
   let writes = 0
+  /** The last text and parse of each list file. */
+  const parsedLists = new Map<string, { text: string; list: Record<string, unknown>[] }>()
 
   /**
    * One in-process lock: every store operation runs after the one before it
@@ -167,6 +169,10 @@ export function openStore(options: StoreOptions): Store {
       throw error
     }
 
+    // An unchanged file is not parsed again (step 8.19); each caller gets its own copies.
+    const kept = parsedLists.get(path)
+    if (kept !== undefined && kept.text === text) return kept.list.map(item => ({ ...item })) as T[]
+
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -180,7 +186,9 @@ export function openStore(options: StoreOptions): Store {
       return []
     }
 
-    return parsed.filter(isObject) as unknown as T[]
+    const list = parsed.filter(isObject)
+    parsedLists.set(path, { text, list })
+    return list.map(item => ({ ...item })) as unknown as T[]
   }
 
   async function keepAside(path: string): Promise<void> {
