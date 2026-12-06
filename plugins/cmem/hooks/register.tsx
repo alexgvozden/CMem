@@ -30,6 +30,7 @@ import {
   setToolNotice,
 } from '../src/pane-actions'
 import type { PaneEventLine } from '../src/pane-actions'
+import { formatOwnTools, readOwnTools } from '../src/own-tools'
 import { claudeDir, join, projectKey, storeRoot, toPosix } from '../src/paths'
 import {
   DEFAULT_FLAGS,
@@ -266,6 +267,8 @@ async function reviewDepsFor(
       const read = await readInstructions(instructionsFsOf($), { home: homePath, ...(projectDir ? { projectDir } : {}) })
       return read.text
     },
+    ownTools: async () =>
+      formatOwnTools(await readOwnTools(fs, { home: toPosix(homePath), decode: dir => decodeProjectDir(dir, exists) })),
   }
 }
 

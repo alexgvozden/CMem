@@ -162,6 +162,11 @@ export type ReviewDeps = {
    * Absent means none.
    */
   instructionsFor?: (dir: string) => Promise<string>
+  /**
+   * The user's own tools as prompt lines (prompt `r5`), from `src/own-tools.ts`,
+   * read once per classify run. Absent means none.
+   */
+  ownTools?: () => Promise<string>
 }
 
 export type TypeCounts = { notes: number; rules: number; complete: number }
@@ -444,8 +449,8 @@ export function reviewModels(): [string, string] {
  * The cache key: a hash of the models, the review prompt version, the note's
  * hash and the hash of the user's instructions, so a changed CLAUDE.md asks again.
  */
-export function cacheKeyFor(noteHash: string, instructions = ''): string {
-  return sha256Hex(`${reviewModels().join(',')}\n${REVIEW_PROMPT_VERSION}\n${noteHash}\n${sha256Hex(instructions)}`)
+export function cacheKeyFor(noteHash: string, instructions = '', ownTools = ''): string {
+  return sha256Hex(`${reviewModels().join(',')}\n${REVIEW_PROMPT_VERSION}\n${noteHash}\n${sha256Hex(instructions)}\n${sha256Hex(ownTools)}`)
 }
 
 /** The reason a note gets no offer for its `about` and `covered`, or undefined. */
@@ -908,6 +913,15 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     }
   }
   const instructionsOf = (item: ManifestItem): string => instructionsByDir.get(item.dir) ?? ''
+  // The user's own tools, read once per run (prompt r5).
+  let ownTools = ''
+  if (stage === 'classify' && deps.ownTools) {
+    try {
+      ownTools = await deps.ownTools()
+    } catch {
+      ownTools = ''
+    }
+  }
   const eligible = (item: ManifestItem): boolean => {
     // The clash stage selects projects, not notes; see `runClash` below.
     if (stage === 'clash' || !wanted(item)) return false
@@ -918,7 +932,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     if (stage === 'classify' && (item.stage === 'classify' || item.stage === 'offers') && item.status !== 'failed') {
       // Redo all with --reprocess, or only those made by an older model or prompt.
       if (flags.reprocess) return true
-      if (item.hash !== undefined && item.cacheKey !== undefined && item.cacheKey !== cacheKeyFor(item.hash, instructionsOf(item))) return true
+      if (item.hash !== undefined && item.cacheKey !== undefined && item.cacheKey !== cacheKeyFor(item.hash, instructionsOf(item), ownTools)) return true
     }
     return false
   }
@@ -1062,7 +1076,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
     const text = await fs.read(rawPath(root, item))
     if (sha256Hex(text) !== item.hash) return { status: 'failed', error: 'raw_changed' }
     const instructions = instructionsOf(item)
-    const key = cacheKeyFor(item.hash, instructions)
+    const key = cacheKeyFor(item.hash, instructions, ownTools)
     let entry = flags.reprocess ? undefined : await readCache(key)
     if (entry) summary.cached++
     else {
@@ -1075,6 +1089,7 @@ export async function runReview(stage: Stage, flags: ReviewFlags, deps: ReviewDe
         rules: rules.map((rule) => ({ id: rule.id, scope: rule.scope, text: rule.text })),
         system: 'review',
         instructions,
+        ownTools,
       })
       const result = await callWithRetry(JSON.stringify(body))
       if ('error' in result) return { status: 'failed', error: result.error, ...(result.fatal ? { fatal: result.fatal } : {}) }

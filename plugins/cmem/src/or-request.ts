@@ -83,6 +83,18 @@ export const SORTED_SCHEMA = {
   },
 } as const
 
+/**
+ * `SORTED_SCHEMA` with `about` first (from `r5`): the same fields, but the
+ * model sorts the note before it writes the rule.
+ */
+export const REVIEW_SCHEMA = {
+  ...SORTED_SCHEMA,
+  properties: { about: SORTED_SCHEMA.properties.about, ...SORTED_SCHEMA.properties },
+} as const
+
+/** The heading the review lists the user's own tools under (from `r5`). */
+export const OWN_TOOLS_HEADING = "The user's own tools (plugins, skills and commands the user builds):"
+
 /** The heading the user's instructions go under in a system prompt. */
 export const INSTRUCTIONS_HEADING = 'Instructions the user already has:'
 
@@ -103,6 +115,17 @@ function formatRules(rulesInScope: readonly RuleInScope[]): string {
   if (rulesInScope.length === 0) return '(no saved rules)'
   return rulesInScope.map((rule) => `[${rule.id}] (${rule.scope}) ${rule.text}`).join('\n')
 }
+
+/**
+ * The review's `about` lines (from `r5`): a note almost always reads as an
+ * order, so the prompt says what makes one a tool note or a one-run order.
+ */
+const REVIEW_ABOUT_LINES = [
+  'about: decide this before the other fields. Most notes read as orders to the agent; that alone does not make them lasting rules. Check "once" first, then "tool"; "rule" is what is left.',
+  '- "tool" when following the note means changing how one of the user\'s own tools (listed below) works, or how the multi-step agent runs such a tool drives go: how goal, design or build runs and their steps, stories or phases are planned, what work their plans hold or leave out (for example proof-only or re-check steps), how they are tracked (progress or status files, a sidebar or pane), briefed (briefs, packets), paused or stopped (for example at a usage limit), reviewed (review pages, approve or change steps, screenshots for review) or handed between agents. Such a note asks for a change to that tool, so it is "tool" even when it says always or never. Tools not on the list (a browser extension, an MCP server, a service, a CLI, a model) are not the user\'s own: a note on how the agent should use one is "rule".',
+  '- "once" when the note is an order for one named run, branch, worktree, phase, story, gate, prototype or release ("in this run", "during the X run", "on branch Y", "until X is done", "in the X plan", "per X story", "in the X prototype", a named version such as v2); it stops applying when that work ends, even when it says never or every. A note that applies at every session, deploy or release of a repository is not "once".',
+  '- "rule" for a lasting rule about a project\'s code, product, content, servers, deploys or data, or about how the user likes work done whatever tool runs it. Use "rule" when is_memory is false.',
+] as const
 
 /** The classifier system prompt, with the saved rules passed in. */
 export function classifySystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string): string {
@@ -134,7 +157,7 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[], instr
 }
 
 /** Bump when the review prompt changes; the review job caches on it. */
-export const REVIEW_PROMPT_VERSION = 'r4'
+export const REVIEW_PROMPT_VERSION = 'r5'
 
 /**
  * The system prompt for the auto-memory review (step 5.1): the message is one
@@ -142,7 +165,7 @@ export const REVIEW_PROMPT_VERSION = 'r4'
  * (step 8.4) it also sorts the note with `about` and `covered`, against the
  * user's instructions.
  */
-export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string): string {
+export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[], instructions?: string, ownTools?: string): string {
   return [
     'You read one auto-memory note that a coding agent saved earlier about a developer or a project, front matter (name, description, type) included, and decide if it is a rule the agent should follow in future sessions.',
     '',
@@ -161,7 +184,12 @@ export function reviewSystemPrompt(rulesInScope: readonly RuleInScope[], instruc
     '',
     'text: the rule as one short imperative sentence, or "" when is_memory is false.',
     '',
-    ...SORTING_LINES,
+    ...REVIEW_ABOUT_LINES,
+    '',
+    SORTING_LINES[2],
+    '',
+    OWN_TOOLS_HEADING,
+    (ownTools ?? '').trim() || '(none found)',
     '',
     INSTRUCTIONS_HEADING,
     formatInstructions(instructions),
@@ -184,6 +212,8 @@ export type ClassifyRequestInput = {
   system?: 'capture' | 'review'
   /** The user's CLAUDE.md text, for the `covered` field (review and, from v4, capture). */
   instructions?: string
+  /** The user's own tools, as `formatOwnTools` lists them (review only). */
+  ownTools?: string
 }
 
 /** Fields a model's own settings may never touch. */
@@ -213,14 +243,14 @@ function sameSetting(a: unknown, b: unknown): boolean {
 }
 
 /** Builds the OpenRouter chat-completions body, privacy settings included. */
-export function buildClassifyRequest({ model, prompt, rules, models, system, instructions }: ClassifyRequestInput): Record<string, unknown> {
+export function buildClassifyRequest({ model, prompt, rules, models, system, instructions, ownTools }: ClassifyRequestInput): Record<string, unknown> {
   return buildBody({
     model,
     models,
-    system: system === 'review' ? reviewSystemPrompt(rules, instructions) : classifySystemPrompt(rules, instructions),
+    system: system === 'review' ? reviewSystemPrompt(rules, instructions, ownTools) : classifySystemPrompt(rules, instructions),
     user: prompt.slice(0, PROMPT_MAX_CHARS),
     name: 'memory',
-    schema: SORTED_SCHEMA,
+    schema: system === 'review' ? REVIEW_SCHEMA : SORTED_SCHEMA,
     maxTokens: MAX_TOKENS,
   })
 }
