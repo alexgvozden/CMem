@@ -48,6 +48,14 @@ async function thrown(promise: Promise<unknown>): Promise<string> {
   }
 }
 
+/** The script an `-EncodedCommand` value carries (base64 of UTF-16LE). */
+function decodeCommand(encoded: string): string {
+  const bytes = atob(encoded)
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 2) out += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+  return out
+}
+
 /** A store with a pinned clock and counted ids, so ids never collide. */
 function openPinned(fs: FakeFs, root = '/store') {
   let n = 0
@@ -255,18 +263,16 @@ test('the mod adapter renames through Move-Item on Windows and mv elsewhere', as
   }
   const fs = { read: async () => '', write: async () => {}, exists: async () => false }
 
-  await modFileSystem(fs, proc, 'win32').rename('C:/a.tmp', 'C:/a.json')
-  expect(calls[0]).toEqual([
-    'powershell',
-    '-NoProfile',
-    '-Command',
-    'Move-Item -LiteralPath $args[0] -Destination $args[1] -Force',
-    'C:/a.tmp',
-    'C:/a.json',
-  ])
+  await modFileSystem(fs, proc, 'win32').rename("C:/My Files/it's $HOME;x/a.tmp", 'C:/b’c/a.json')
+  const win = calls[0] ?? []
+  expect(win.slice(0, 4)).toEqual(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+  expect(win.length).toBe(5)
+  expect(decodeCommand(win[4] ?? '')).toBe(
+    "$ErrorActionPreference = 'Stop'; Move-Item -LiteralPath 'C:/My Files/it''s $HOME;x/a.tmp' -Destination 'C:/b’’c/a.json' -Force",
+  )
 
   await modFileSystem(fs, proc, 'linux').rename('/a.tmp', '/a.json')
-  expect(calls[1]).toEqual(['mv', '-f', '/a.tmp', '/a.json'])
+  expect(calls[1]).toEqual(['mv', '-f', '--', '/a.tmp', '/a.json'])
 
   const failing = { async run() { return { exitCode: 1, stdout: '', stderr: 'move failed' } } }
   const message = await thrown(modFileSystem(fs, failing, 'linux').rename('/a', '/b'))

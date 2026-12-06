@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { cmemOnlyOff, cmemOnlyOn, cmemOnlyPaths, cmemOnlyStatus, runCmemOnly, trialDay } from '../scripts/cmem-only.mjs'
+import { cmemOnlyKeep, cmemOnlyOff, cmemOnlyOn, cmemOnlyPaths, cmemOnlyStatus, runCmemOnly, trialDay } from '../scripts/cmem-only.mjs'
 import { cmemOnlyStatus as paneStatus } from '../src/pane-actions'
 
 // The test runner allows no node: imports, so the script's functions run here against an
@@ -368,4 +368,14 @@ test('the trial day counts local calendar days, the same in the script and the p
   const last = new Date(2026, 11, 12, 9, 0)
   expect(trialDay(started.toISOString(), last)).toBe(8)
   expect(paneStatus({ state: 'on', backup: TS, started: started.toISOString() }, last)?.ended).toBe('11 Dec')
+})
+
+test('keep ends the trial: ended is now and the outcome kept, auto memory stays off', () => {
+  const h = makeHome()
+  expect(cmemOnlyOn(h.opts).code).toBe(0)
+  expect(stateOf(h).ended ?? null).toBe(null)
+  expect(cmemOnlyKeep(h.opts).code).toBe(0)
+  expect(stateOf(h).ended).toBe('2026-12-06T10:00:00.000Z')
+  expect(stateOf(h).outcome).toBe('kept')
+  expect(settingsOf(h).autoMemoryEnabled).toBe(false)
 })

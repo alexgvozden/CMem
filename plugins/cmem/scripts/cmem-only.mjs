@@ -498,13 +498,13 @@ export function cmemOnlyOff(opts = {}) {
   return { code: 0, lines }
 }
 
-/** Records the outcome kept: auto memory stays off and the backup stays. */
+/** Records the outcome kept, and the trial's end now: auto memory stays off and the backup stays. */
 export function cmemOnlyKeep(opts = {}) {
   const io = ioOf(opts)
   const paths = cmemOnlyPaths({ ...opts, io })
   const state = readJsonOrNull(io, paths.state)
   if (!state || state.state !== 'on') return { code: 1, lines: ['CMem-only is not on: nothing to keep.'] }
-  writeJson(io, paths.state, { ...state, outcome: 'kept' })
+  writeJson(io, paths.state, { ...state, ended: io.now().toISOString(), outcome: 'kept' })
   return { code: 0, lines: [`Kept: auto memory stays off, and the backup stays at ${io.path.join(paths.backups, state.backup)}.`] }
 }
 

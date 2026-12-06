@@ -13,6 +13,7 @@ import {
   restoreNote,
 } from '../src/note-remove'
 import type { ProofEvent, RemoveFs, TrialFile } from '../src/note-remove'
+import { psQuote, renameArgv } from '../src/mod-fs'
 import { buildPaneModel, paneHandlers, readPaneState } from '../src/pane-actions'
 import type { PaneEvent } from '../src/pane-actions'
 import { storeRoot } from '../src/paths'
@@ -188,6 +189,98 @@ test('restore: leaves a different file at the note path alone', async () => {
   expect(files.get(NOTE)).toBe('someone else wrote this')
 })
 
+test('restore: refuses a record whose path or MEMORY.md names another file, and writes nothing', async () => {
+  for (const tamper of [{ path: `${MEMORY}/tabs.md` }, { memoryPath: `${HOME}/.claude/CLAUDE.md` }]) {
+    const files = reviewedFiles()
+    await removeNote(RULE, deps(files), { proven: true })
+    const at = norm(removedPaths(ROOT, NOTE).record)
+    files.set(at, JSON.stringify({ ...JSON.parse(files.get(at) as string), ...tamper }))
+    const before = new Map(files)
+    expect(await restoreNote(NOTE, deps(files))).toEqual({ result: 'refused', why: 'path' })
+    expect(files).toEqual(before)
+  }
+})
+
+test('restore: refuses a note path outside a memory folder, even with a matching record', async () => {
+  const files = reviewedFiles()
+  const outside = `${HOME}/.claude/projects/${DIR}/agents.md`
+  const where = removedPaths(ROOT, outside)
+  files.set(norm(where.copy), PNPM)
+  const record = { ruleId: 'r-x', path: outside, memoryPath: `${PROJECTS}/${DIR}/MEMORY.md`, line: null, position: null, indexAfter: null, hash: sha256Hex(PNPM), removed: NOW.toISOString() }
+  files.set(norm(where.record), JSON.stringify(record))
+  const before = new Map(files)
+  expect(await restoreNote(outside, deps(files))).toEqual({ result: 'refused', why: 'path' })
+  expect(files).toEqual(before)
+})
+
+test('restore: refuses when the kept copy changed since the Remove', async () => {
+  const files = reviewedFiles()
+  await removeNote(RULE, deps(files), { proven: true })
+  files.set(norm(removedPaths(ROOT, NOTE).copy), 'not the note')
+  const before = new Map(files)
+  expect(await restoreNote(NOTE, deps(files))).toEqual({ result: 'refused', why: 'copy' })
+  expect(files).toEqual(before)
+})
+
+test('remove: refuses MEMORY.md and any path outside projects/<folder>/memory/', async () => {
+  const paths = [
+    INDEX,
+    `${MEMORY}/memory.md`,
+    `${HOME}/.claude/CLAUDE.md`,
+    `${PROJECTS}/${DIR}/notes.md`,
+    `${PROJECTS}/${DIR}/memory/sub/x.md`,
+    `${PROJECTS}/${DIR}/memory/../memory/pnpm.md`,
+    `${MEMORY}/pnpm.txt`,
+    `/elsewhere/.claude/projects/${DIR}/memory/pnpm.md`,
+  ]
+  for (const sourceRef of paths) {
+    const files = reviewedFiles()
+    const before = new Map(files)
+    expect((await removeNote({ id: 'r-x', sourceRef }, deps(files), { proven: true })).result).toBe('refused')
+    expect(files).toEqual(before)
+  }
+})
+
+test('remove: after a Remove that stopped part way, a second Remove keeps the first record and Restore gives the line back', async () => {
+  const files = reviewedFiles()
+  await removeNote(RULE, deps(files), { proven: true })
+  // As if the old order stopped after the index write: the note is back, the line is not.
+  files.set(NOTE, PNPM)
+  const second = await removeNote(RULE, deps(files), { proven: true })
+  expect(second.result).toBe('removed')
+  expect(second.result === 'removed' ? second.record.line : null).toBe('- [Use pnpm](pnpm.md) - installs\r\n')
+  expect(files.has(NOTE)).toBe(false)
+  expect(await restoreNote(NOTE, deps(files))).toEqual({ result: 'restored', atEnd: false })
+  expect(files.get(NOTE)).toBe(PNPM)
+  expect(files.get(INDEX)).toBe(INDEX_TEXT)
+})
+
+test('remove: the note goes before the index; when MEMORY.md cannot be written, index_failed and Restore mends it', async () => {
+  const files = reviewedFiles()
+  const result = await removeNote(RULE, deps(files, { write: path => path === `${INDEX}.cmem-tmp` }), { proven: true })
+  expect(result.result).toBe('index_failed')
+  expect(files.has(NOTE)).toBe(false)
+  expect(files.get(INDEX)).toBe(INDEX_TEXT)
+  expect(await restoreNote(NOTE, deps(files))).toEqual({ result: 'restored', atEnd: false })
+  expect(files.get(NOTE)).toBe(PNPM)
+  expect(files.get(INDEX)).toBe(INDEX_TEXT)
+})
+
+test('remove: when the note cannot be deleted, the index is left as it was', async () => {
+  const files = reviewedFiles()
+  const fs = memFs(files)
+  fs.remove = async () => {
+    throw new Error('EBUSY')
+  }
+  const message = await removeNote(RULE, { fs, root: ROOT, now: () => NOW }, { proven: true }).then(
+    () => '',
+    (error: Error) => error.message,
+  )
+  expect(message).toBe('EBUSY')
+  expect(files.get(NOTE)).toBe(PNPM)
+  expect(files.get(INDEX)).toBe(INDEX_TEXT)
+})
+
 test('index lines: drop and put back are exact inverses with LF too', () => {
   const text = 'a\n- [X](x.md)\nb\n'
   const dropped = dropIndexLine(text, 'x.md')
@@ -199,15 +292,60 @@ test('index lines: drop and put back are exact inverses with LF too', () => {
   expect(dropIndexLine(text, 'y.md')).toEqual({ text, line: null, position: null })
 })
 
-test('remove argv: the path is one argument on every platform', () => {
-  expect(removeArgv('win32', 'C:/a b/x.md')).toEqual([
-    'powershell',
-    '-NoProfile',
-    '-Command',
-    'Remove-Item -LiteralPath $args[0] -Force',
-    'C:/a b/x.md',
-  ])
+test('index lines: every line linking the note goes, a "title" too, and comes back in place', () => {
+  const text = '# M\r\n- [X](x.md "the x")\r\n- [Y](y.md)\r\n* [X again](./x.md)\r\nend'
+  const dropped = dropIndexLine(text, 'x.md')
+  expect(dropped).toEqual({
+    text: '# M\r\n- [Y](y.md)\r\nend',
+    line: '- [X](x.md "the x")\r\n* [X again](./x.md)\r\n',
+    position: 1,
+    positions: [1, 3],
+  })
+  expect(putIndexLine(dropped.text, dropped.line as string, 1, true, dropped.positions)).toBe(text)
+  // Changed since: both lines go at the end, once each.
+  const changed = `- [Z](z.md)\r\n${dropped.text}`
+  const back = putIndexLine(changed, dropped.line as string, 1, false, dropped.positions)
+  expect(back).toBe(`${changed}\r\n- [X](x.md "the x")\r\n* [X again](./x.md)\r\n`)
+  expect(putIndexLine(back, dropped.line as string, 1, false, dropped.positions)).toBe(back)
+})
+
+/** The script an `-EncodedCommand` value carries (base64 of UTF-16LE). */
+function decodeCommand(encoded: string): string {
+  const bytes = atob(encoded)
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 2) out += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+  return out
+}
+
+test('remove argv: the path is a quoted literal in an encoded script on Windows, one argument elsewhere', () => {
+  const argv = removeArgv('win32', "C:/a b/it's $(calc);‘x’.md")
+  expect(argv.slice(0, 4)).toEqual(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+  expect(argv.length).toBe(5)
+  expect(decodeCommand(argv[4] as string)).toBe(
+    "$ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath 'C:/a b/it''s $(calc);‘‘x’’.md' -Force",
+  )
   expect(removeArgv('linux', '/a b/x.md')).toEqual(['rm', '-f', '--', '/a b/x.md'])
+})
+
+test('windows argv, real run: Move-Item and Remove-Item act on an odd file name in the temp folder', () => {
+  // Runs only where a Windows PowerShell can be started from the test; the
+  // mod test runner has no process spawn, so there it is skipped.
+  type Spawned = { exitCode: number }
+  const host = globalThis as unknown as {
+    process?: { platform?: string; env?: Record<string, string | undefined> }
+    Bun?: { spawnSync: (argv: string[]) => Spawned }
+  }
+  const temp = host.process?.env?.TEMP
+  if (host.process?.platform !== 'win32' || host.Bun?.spawnSync === undefined || !temp) return
+  const dir = `${temp.replace(/\\/g, '/')}/cmem-argv-${Date.now()}`
+  const from = `${dir}/it's $(x) ‘a’.txt`
+  const to = `${dir}/b'$y.txt`
+  const run = (script: string) => host.Bun?.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-Command', script])
+  run(`New-Item -ItemType Directory -Force -Path '${dir}' | Out-Null; Set-Content -LiteralPath ${psQuote(from)} -Value x`)
+  expect(host.Bun.spawnSync(renameArgv('win32', from, to)).exitCode).toBe(0)
+  expect(host.Bun.spawnSync(removeArgv('win32', to)).exitCode).toBe(0)
+  expect(host.Bun.spawnSync(['powershell', '-NoProfile', '-Command', `if (Test-Path -LiteralPath ${psQuote(to)}) { exit 1 }`]).exitCode).toBe(0)
+  run(`Remove-Item -Recurse -Force -LiteralPath '${dir}'`)
 })
 
 // Proven -------------------------------------------------------------------------
@@ -287,12 +425,39 @@ async function saveFromNote(store: Store): Promise<Rule> {
   })
 }
 
-async function pane(options: { proven: boolean }) {
+const YARN_NOTE = `${MEMORY}/yarn.md`
+const YARN = '---\nname: yarn\ntype: feedback\n---\nAlways use pnpm, never npm or yarn.\n'
+
+/** A second reviewed note, with its manifest entry, raw copy and cache, and its rule. */
+async function addYarn(files: Map<string, string>, store: Store): Promise<void> {
+  files.set(YARN_NOTE, YARN)
+  const item = { key: `${DIR}/yarn.md`, path: YARN_NOTE, dir: DIR, file: 'yarn.md', project: 'app', stage: 'offers', status: 'done', attempts: 0, lastError: null, hash: sha256Hex(YARN), cacheKey: 'k-yarn' }
+  const manifest = norm(`${ROOT}/review/manifest.jsonl`)
+  files.set(manifest, `${files.get(manifest)}${JSON.stringify(item)}\n`)
+  files.set(norm(rawPath(ROOT, item)), YARN)
+  files.set(norm(cachePath(ROOT, 'k-yarn')), JSON.stringify({ answer: ANSWER, model: 'test-model' }))
+  const draft = draftFor(ANSWER, 'app')
+  await store.addRule({
+    id: 'r-yarn',
+    scope: 'project',
+    project: 'app',
+    text: draft.text,
+    ...(draft.when === undefined ? {} : { when: draft.when }),
+    hard: false,
+    ...(draft.instead === undefined ? {} : { instead: draft.instead }),
+    source: 'auto-memory',
+    sourceRef: YARN_NOTE,
+  })
+}
+
+async function pane(options: { proven: boolean; yarn?: boolean; fail?: { write?: (path: string) => boolean } }) {
   const files = reviewedFiles()
-  const fs = memFs(files)
+  const fs = memFs(files, options.fail)
   const store = openStore({ fs, root: ROOT })
   await saveFromNote(store)
-  files.set(norm(`${ROOT}/proof.json`), JSON.stringify({ rules: { 'r-pnpm': { pass: options.proven } } }))
+  if (options.yarn === true) await addYarn(files, store)
+  const pass = { pass: options.proven }
+  files.set(norm(`${ROOT}/proof.json`), JSON.stringify({ rules: { 'r-pnpm': pass, 'r-yarn': pass } }))
   files.set(norm(`${ROOT}/cmem-only.json`), JSON.stringify(KEPT))
   const logged: PaneEvent[] = []
   const engine = fakeEngine()
@@ -380,4 +545,40 @@ test('pane: a changed note shows its new text and stays', async () => {
   await p.handlers.onRemoveNote('r-pnpm', true)
   expect(p.files.get(NOTE)).toBe(`${PNPM}More.\n`)
   expect(p.logged).toEqual([])
+})
+
+test('pane: Remove all proven with two notes that fail says how many and why', async () => {
+  const p = await pane({ proven: true, yarn: true, fail: { write: path => path.includes('/removed/') } })
+  const model = await p.model()
+  expect(model.rules.find(r => r.id === 'r-yarn')?.note?.state).toBe('proven')
+  await p.handlers.onRemoveAllProven()
+  expect(p.files.get(NOTE)).toBe(PNPM)
+  expect(p.files.get(YARN_NOTE)).toBe(YARN)
+  expect(p.logged).toEqual([])
+  const text = (await p.model()).notes?.notice?.text ?? ''
+  expect(text.startsWith('2 notes need a look. ')).toBe(true)
+  expect(text.includes('could not keep a copy of')).toBe(true)
+  expect(text.includes('pnpm.md')).toBe(true)
+  expect(text.includes('yarn.md')).toBe(true)
+})
+
+test('pane: a record left by a Remove that stopped part way shows removed and offers Restore, not Remove', async () => {
+  const p = await pane({ proven: true })
+  await p.handlers.onRemoveNote('r-pnpm')
+  p.files.set(NOTE, PNPM)
+  expect((await p.model()).rules.find(r => r.id === 'r-pnpm')?.note?.state).toBe('removed')
+  await p.handlers.onRemoveNote('r-pnpm', true)
+  expect(p.files.get(NOTE)).toBe(PNPM)
+  await p.handlers.onRestore('r-pnpm')
+  expect(p.files.get(NOTE)).toBe(PNPM)
+  expect(p.files.get(INDEX)).toBe(INDEX_TEXT)
+  expect(p.files.has(norm(removedPaths(ROOT, NOTE).record))).toBe(false)
+})
+
+test('pane: when MEMORY.md cannot be written, the note is still logged removed and the notice says Restore mends it', async () => {
+  const p = await pane({ proven: true, fail: { write: path => path === `${INDEX}.cmem-tmp` } })
+  await p.handlers.onRemoveNote('r-pnpm')
+  expect(p.files.has(NOTE)).toBe(false)
+  expect(p.logged).toEqual([{ type: 'note_removed', ruleId: 'r-pnpm', path: NOTE }])
+  expect((await p.model()).notes?.notice?.text.includes('could not update MEMORY.md')).toBe(true)
 })

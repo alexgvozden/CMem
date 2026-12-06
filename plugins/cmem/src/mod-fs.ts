@@ -1,8 +1,9 @@
 /**
  * Builds the store's `FileSystem` from the mod API's `$.fs` and `$.process.run`.
  * `$.fs` has read, write and exists but no rename, so a rename runs
- * `Move-Item` through Windows PowerShell or `mv` elsewhere. The paths are passed
- * as separate argv entries, never joined into a shell string.
+ * `Move-Item` through Windows PowerShell or `mv` elsewhere. On POSIX the paths
+ * are separate argv entries; on Windows they are single-quoted literals in a
+ * script passed as `-EncodedCommand`, so no path is ever parsed as code.
  */
 
 import type { FileSystem } from './store'
@@ -22,7 +23,47 @@ export type ModProcess = {
   run: (argv: readonly string[], init?: { timeoutMs?: number }) => Promise<RunResult>
 }
 
-const WINDOWS_RENAME = 'Move-Item -LiteralPath $args[0] -Destination $args[1] -Force'
+/**
+ * A PowerShell single-quoted literal. PowerShell reads `'` and the curly
+ * quotes U+2018 to U+201B alike as single quotes, so each is doubled; inside
+ * single quotes nothing else (`$`, backtick, `;`) is special, so the text is
+ * never run as code.
+ */
+export function psQuote(text: string): string {
+  return `'${text.replace(/['‘’‚‛]/g, '$&$&')}'`
+}
+
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** Base64 of the script as UTF-16LE, the form `-EncodedCommand` takes. */
+export function encodeCommand(script: string): string {
+  const bytes: number[] = []
+  for (let i = 0; i < script.length; i++) {
+    const unit = script.charCodeAt(i)
+    bytes.push(unit & 0xff, unit >> 8)
+  }
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i] as number
+    const b = bytes[i + 1]
+    const c = bytes[i + 2]
+    const n = (a << 16) | ((b ?? 0) << 8) | (c ?? 0)
+    out += BASE64[(n >> 18) & 63]
+    out += BASE64[(n >> 12) & 63]
+    out += b === undefined ? '=' : BASE64[(n >> 6) & 63]
+    out += c === undefined ? '=' : BASE64[n & 63]
+  }
+  return out
+}
+
+/**
+ * The argv that runs one PowerShell script with no profile and no prompt.
+ * The script goes as `-EncodedCommand`, so nothing after it is joined into the
+ * command text; any path in it must already be a `psQuote` literal.
+ */
+export function powershellArgv(script: string): string[] {
+  return ['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodeCommand(`$ErrorActionPreference = 'Stop'; ${script}`)]
+}
 
 /** The host platform, read defensively because the mod runtime is not always Node. */
 export function currentPlatform(): string {
@@ -36,10 +77,12 @@ export function currentPlatform(): string {
   return 'linux'
 }
 
-/** The argv for a rename on `platform`: PowerShell's Move-Item or `mv -f`. */
+/** The argv for a rename on `platform`: PowerShell's Move-Item with quoted literals, or `mv -f --`. */
 export function renameArgv(platform: string, from: string, to: string): string[] {
-  if (platform === 'win32') return ['powershell', '-NoProfile', '-Command', WINDOWS_RENAME, from, to]
-  return ['mv', '-f', from, to]
+  if (platform === 'win32') {
+    return powershellArgv(`Move-Item -LiteralPath ${psQuote(from)} -Destination ${psQuote(to)} -Force`)
+  }
+  return ['mv', '-f', '--', from, to]
 }
 
 /** Wraps the mod's file system and process so the store can rename atomically. */

@@ -238,11 +238,13 @@ export async function noteStatuses(
     const checked = input.noteStates.get(rule.id)
     const p = proofs.get(rule.id)
     const fired = p?.trialFired === undefined ? {} : { trialFired: p.trialFired }
-    if (checked === undefined) {
-      const gone = await readRemoved(input.fs, input.root, rule.sourceRef)
-      if (gone !== null) out.set(rule.id, { state: 'removed', removed: shortDate(new Date(gone.removed)) })
+    // A record in `removed/` offers Restore, also when an earlier Remove stopped before the note went.
+    const gone = await readRemoved(input.fs, input.root, rule.sourceRef)
+    if (gone !== null) {
+      out.set(rule.id, { state: 'removed', removed: shortDate(new Date(gone.removed)) })
       continue
     }
+    if (checked === undefined) continue
     const clash = input.offers.some(
       offer => offer.kind === 'clash' && (offer.updates === rule.id || (offer.note != null && offer.note === rule.sourceRef)),
     )
@@ -1081,29 +1083,34 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await update($, noteNotice, () => notice)
   }
 
-  /** Removes one note; true when it went. Only a press reaches here. */
-  const removeOne = async (dep: NoteRemoveDeps, rule: Rule, proven: boolean, confirmed: boolean): Promise<boolean> => {
+  /**
+   * Removes one note. Answers null when it went and nothing needs saying, else
+   * the notice to show; a question goes to `noteAsk`. Only a press reaches here.
+   */
+  const removeOne = async (
+    dep: NoteRemoveDeps,
+    rule: Rule,
+    proven: boolean,
+    confirmed: boolean,
+  ): Promise<PaneNoteNotice> => {
+    const shown = shownNotePath(rule.sourceRef ?? '')
     const result = await removeNote(rule, { fs: dep.fs, root: dep.root, now: dep.now }, { proven, confirmed })
-    if (result.result === 'removed') {
+    if (result.result === 'removed' || result.result === 'index_failed') {
       await settle({ type: 'note_removed', ruleId: rule.id, path: rule.sourceRef ?? '' })
-      return true
+      return result.result === 'removed'
+        ? null
+        : { text: `${shown} was removed, but CMem could not update MEMORY.md, so its line is still there. Restore puts the note back.` }
     }
     if (result.result === 'confirm') {
-      await update($, noteAsk, () => ({
-        ruleId: rule.id,
-        text: `This note is not proven yet. Remove ${shownNotePath(rule.sourceRef ?? '')} anyway?`,
-      }))
-    } else if (result.result === 'changed') {
-      await setNotice({
-        text: `${shownNotePath(rule.sourceRef ?? '')} changed since the review, so it was not removed. It now says:`,
-        changed: result.text,
-      })
-    } else if (result.result === 'copy_failed') {
-      await setNotice({ text: 'CMem could not keep a copy of the note, so nothing was removed.' })
-    } else {
-      await setNotice({ text: 'CMem could not find that note, so nothing was removed.' })
+      await update($, noteAsk, () => ({ ruleId: rule.id, text: `This note is not proven yet. Remove ${shown} anyway?` }))
+      return null
     }
-    return false
+    if (result.result === 'changed') {
+      return { text: `${shown} changed since the review, so it was not removed. It now says:`, changed: result.text }
+    }
+    if (result.result === 'copy_failed') return { text: `CMem could not keep a copy of ${shown}, so nothing was removed.` }
+    if (result.result === 'refused') return { text: `${shown} is not a note in a memory folder, so nothing was removed.` }
+    return { text: 'CMem could not find that note, so nothing was removed.' }
   }
 
   /** Remove note: proven goes at once; not proven asks a second time first. */
@@ -1118,7 +1125,8 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     } else if (found.status.clash === true || found.status.state === 'differs') {
       await setNotice({ text: 'This note differs from its rule or is in a clash, so it was not removed.' })
     } else {
-      await removeOne(dep, found.rule, found.status.state === 'proven', confirmed)
+      const notice = await removeOne(dep, found.rule, found.status.state === 'proven', confirmed)
+      if (notice !== null) await setNotice(notice)
     }
     await redraw()
   }
@@ -1130,7 +1138,17 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     await update($, noteAsk, () => null)
     await setNotice(null)
     const proven = (await noteRules(dep)).filter(entry => entry.status.state === 'proven')
-    for (const entry of proven) await removeOne(dep, entry.rule, true, false)
+    const notices: NonNullable<PaneNoteNotice>[] = []
+    for (const entry of proven) {
+      const notice = await removeOne(dep, entry.rule, true, false)
+      if (notice !== null) notices.push(notice)
+    }
+    if (notices.length === 1) await setNotice(notices[0] as NonNullable<PaneNoteNotice>)
+    else if (notices.length > 1) {
+      const first = notices.slice(0, 2).map(notice => notice.text.replace(/ It now says:$/, ''))
+      const more = notices.length > 2 ? ` And ${notices.length - 2} more.` : ''
+      await setNotice({ text: `${notices.length} notes need a look. ${first.join(' ')}${more}` })
+    }
     await redraw()
   }
 
@@ -1146,11 +1164,16 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
       await settle({ type: 'note_restored', ruleId, path: rule.sourceRef })
       return
     }
+    const shown = shownNotePath(rule.sourceRef)
     await setNotice({
       text:
         result.result === 'occupied'
-          ? `Another file is at ${shownNotePath(rule.sourceRef)} now, so nothing was restored.`
-          : 'CMem has no copy of that note, so nothing was restored.',
+          ? `Another file is at ${shown} now, so nothing was restored.`
+          : result.result === 'refused' && result.why === 'path'
+            ? `CMem's record for ${shown} names another file, so nothing was restored.`
+            : result.result === 'refused'
+              ? `CMem's copy of ${shown} changed since it was removed, so nothing was restored.`
+              : 'CMem has no copy of that note, so nothing was restored.',
     })
     await redraw()
   }
