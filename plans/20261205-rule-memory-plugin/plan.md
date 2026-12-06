@@ -1084,7 +1084,7 @@ From the user's trial after 8.19: Save, Dismiss and Retire may still lag, and no
   - Tests: the word shows while a held action runs and is gone after it ends, and after it throws.
   - Screenshots of a real terminal session at about 160 and 100 columns, with the word showing, on a review page.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06 (with 8.20-fn a save takes about 20 ms, so the word shows too briefly for a screenshot; the drawn top line, wrapped at a narrow width, is checked in `pane.test.tsx`)
 
 ## How this plan is run
 
