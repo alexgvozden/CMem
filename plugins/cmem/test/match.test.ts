@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { EVAL_SET } from './fixtures/eval-data'
-import { isUnsafePattern, matchPrompt, matchTool } from '../src/match'
+import { draftWhen, hasToolCondition, isUnsafePattern, matchPrompt, matchTool, patternFromWords } from '../src/match'
 import type { Rule, RuleScope, RuleWhen } from '../types'
 
 const PROJECT = 'shopfront'
@@ -146,4 +146,56 @@ test('a word with symbol edges matches, and a blank word never does', () => {
   expect(matchPrompt(rules, 'edit the .env file', PROJECT).map((rule) => rule.id)).toEqual(['env'])
   expect(matchPrompt(rules, 'use C++ here', PROJECT).map((rule) => rule.id)).toEqual(['cpp'])
   expect(matchPrompt(rules, 'attest the result', PROJECT)).toEqual([])
+})
+
+test('a blank match is no pattern: the rule matches on the tool name alone', () => {
+  const rules = [makeRule({ id: 'blank', when: { tools: ['Bash'], match: '  ' } })]
+  expect(matchTool(rules, { tool: 'Bash', input: 'ls build' }, PROJECT).map((rule) => rule.id)).toEqual(['blank'])
+})
+
+test('only a when with a pattern, or on tools a session can do without, can be hard', () => {
+  expect(hasToolCondition(undefined)).toBe(false)
+  expect(hasToolCondition({})).toBe(false)
+  expect(hasToolCondition({ tools: ['Bash'] })).toBe(false)
+  expect(hasToolCondition({ tools: ['Bash'], match: '' })).toBe(false)
+  expect(hasToolCondition({ tools: ['WebFetch', 'Edit'] })).toBe(false)
+  expect(hasToolCondition({ tools: ['WebFetch'] })).toBe(true)
+  expect(hasToolCondition({ tools: ['Bash'], match: '\\brm\\b' })).toBe(true)
+})
+
+test('a pattern from words matches each word as a whole token only', () => {
+  const pattern = patternFromWords(['rm -rf', 'delete folder', ''])
+  expect(pattern).toBeDefined()
+  const regex = new RegExp(pattern ?? '')
+  expect(regex.test('rm -rf build')).toBe(true)
+  expect(regex.test('rm  -rf build')).toBe(true)
+  expect(regex.test('ls build')).toBe(false)
+  expect(isUnsafePattern(pattern ?? '')).toBe(false)
+
+  const push = new RegExp(patternFromWords(['git push --force']) ?? '')
+  expect(push.test('git push --force origin main')).toBe(true)
+  expect(push.test('git push --force-with-lease')).toBe(false)
+  expect(patternFromWords(['', '  '])).toBeUndefined()
+  expect(patternFromWords(undefined)).toBeUndefined()
+})
+
+test('a draft drops a blank match, gives a Bash draft its words as the pattern, and a command rule with words is never always', () => {
+  const words = ['rm -rf']
+  expect(draftWhen({ tools: ['Bash'], match: '', words })).toEqual({ tools: ['Bash'], words, match: patternFromWords(words) })
+  expect(draftWhen({ tools: ['Edit'], match: ' ', words })).toEqual({ tools: ['Edit'], words })
+  expect(draftWhen({ tools: ['Bash'], match: '\\brm\\b', words })).toEqual({ tools: ['Bash'], match: '\\brm\\b', words })
+  expect(draftWhen({ tools: ['Bash'], words: [] })).toEqual({ tools: ['Bash'], words: [] })
+  expect(draftWhen(undefined)).toBeUndefined()
+
+  const commit = draftWhen({ tools: [], words: ['commit'], always: true, match: 'git\\s+commit' })
+  expect(commit?.always).toBe(false)
+  const commitRule = makeRule({ id: 'commit', when: commit })
+  expect(matchPrompt([commitRule], 'commit the change', PROJECT).map((r) => r.id)).toEqual(['commit'])
+  expect(matchPrompt([commitRule], 'push the branch', PROJECT)).toEqual([])
+  expect(draftWhen({ words: ['English'], always: true })?.always).toBe(true)
+  expect(draftWhen({ always: true, match: 'x' })?.always).toBe(true)
+
+  const rule = makeRule({ id: 'rm', when: draftWhen({ tools: ['Bash'], match: '', words }) })
+  expect(matchTool([rule], { tool: 'Bash', input: 'rm -rf build' }, PROJECT).map((r) => r.id)).toEqual(['rm'])
+  expect(matchTool([rule], { tool: 'Bash', input: 'ls build' }, PROJECT)).toEqual([])
 })

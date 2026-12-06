@@ -113,12 +113,59 @@ export function isUnsafePattern(pattern: string): boolean {
   return false
 }
 
+/** True when `match` holds a pattern; a blank string is no pattern. */
+function hasPattern(when: RuleWhen | undefined): boolean {
+  return typeof when?.match === 'string' && when.match.trim().length > 0
+}
+
 /**
- * True when a `when` names a tool or a non-empty pattern. A rule without one
- * matches every tool call, so it must never be hard.
+ * Tools no session can work without. A hard rule on one of them needs a
+ * pattern: without one it would refuse every call of the tool.
+ */
+const CORE_TOOLS = ['Bash', 'Edit', 'Write', 'Read']
+
+/**
+ * True when a `when` can be hard: it has a pattern, or it names only tools a
+ * session can do without (WebFetch, say). A rule without a pattern on Bash,
+ * Edit, Write or Read, or without any tool or pattern, would refuse every such
+ * call, so it must never be hard.
  */
 export function hasToolCondition(when: RuleWhen | undefined): boolean {
-  return (when?.tools?.length ?? 0) > 0 || (typeof when?.match === 'string' && when.match.length > 0)
+  if (hasPattern(when)) return true
+  const tools = when?.tools ?? []
+  return tools.length > 0 && !tools.some((tool) => CORE_TOOLS.includes(tool))
+}
+
+/**
+ * A pattern on a command built from a rule's words, for a draft on Bash the
+ * classifier gave no pattern: each word as a whole token, so `git push --force`
+ * does not match `git push --force-with-lease`. Undefined when no word is left.
+ */
+export function patternFromWords(words: readonly unknown[] | undefined): string | undefined {
+  const parts = (words ?? [])
+    .filter((word): word is string => typeof word === 'string' && word.trim() !== '')
+    .map((word) => escapeRegex(word.trim()).replace(/\s+/g, '\\s+'))
+  if (parts.length === 0) return undefined
+  return `(?<![\\w-])(?:${parts.join('|')})(?![\\w-])`
+}
+
+/**
+ * The `when` a draft is saved with: a blank `match` is dropped, and a Bash
+ * draft without a pattern gets one from its words, so Make hard refuses the
+ * command the rule names and not every Bash call. A draft with a pattern and
+ * words is about that command, not every request, so it is never `always`:
+ * prompts that name its words still bring it in.
+ */
+export function draftWhen(when: RuleWhen | undefined): RuleWhen | undefined {
+  if (when === undefined) return undefined
+  const { match, ...rest } = when
+  if (typeof match === 'string' && match.trim() !== '') {
+    const hasWords = (rest.words ?? []).some((word) => typeof word === 'string' && word.trim() !== '')
+    return rest.always === true && hasWords ? { ...rest, always: false, match } : { ...rest, match }
+  }
+  if (!(rest.tools ?? []).includes('Bash')) return rest
+  const fromWords = patternFromWords(rest.words)
+  return fromWords === undefined ? rest : { ...rest, match: fromWords }
 }
 
 /** The text a `when.match` pattern is tested against: the command or the path. */
@@ -137,7 +184,7 @@ function toolMatches(rule: Rule, call: ToolCall, text: string | undefined, optio
   const when = rule.when
   if (!when) return false
   if (when.tools && when.tools.length > 0 && !when.tools.includes(call.tool)) return false
-  if (when.match !== undefined) {
+  if (hasPattern(when) && when.match !== undefined) {
     const regex = isUnsafePattern(when.match) ? null : compileRegex(when.match, '')
     if (regex === null) {
       reportInvalid(rule, when.match, options)

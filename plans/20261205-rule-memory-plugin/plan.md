@@ -709,7 +709,7 @@ This was step 6.4. It comes after the Phase 7 gate, because "proven" rests on st
 The user's first live test on 2026-12-06 found three problems. Save showed "CMem could not do that". This is the Windows rename bug that 8-fix fixes, and the failed writes left `*.tmp-*` files in the store. A prompt saying "remember to …" made no offer: the event log has `classify_timeout`, and step 6.2 measured the primary model's worst call at 3046 ms. The user also asked for spacing between the pane's sections and a UX and UI review to make the pane much better.
 
 - Size: M
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.2a Classifier timeout off the prompt's path
 
@@ -729,6 +729,19 @@ The user's first live test on 2026-12-06 found three problems. Save showed "CMem
   - With many offers (99 after the note review), the list is compact and easy to scan. There is no repeated "Offer N of 99:" prefix, and where the offer records where it came from, the user can tell live offers from ones made from notes.
   - It keeps every existing action and the keyboard and click paths of step 4.2. It adds no new feature beyond the layout.
   - The 4.3 states are redrawn at 60 and 110 columns and shown to the user on a review page.
+- Status: done 2026-12-06
+
+### 8.3 Fixes from the real-engine test
+
+The user asked for CMem to fully work and be tested for real, not in shadow mode. A test in real headless Claude sessions (a temp home and store, the plugin loaded with `--plugin-dir`, the real OpenRouter classifier) showed that capture, Save and injection worked, but a hard rule saved from a live offer refused every Bash call. The classifier had given `tools: ["Bash"]` with a blank `match`, which matches on the tool name alone, so `ls build` was refused. A blank `tools` and `match` gave a rule that could not be enforced, and a rule about `git push --force` came back `always: true`.
+
+- Files: `plugins/cmem/src/match.ts`, `src/capture.ts`, `src/or-request.ts`, `src/pane-actions.ts`, `test/match.test.ts`, `test/guard.test.ts`, `test/clash.test.ts`
+- Acceptance:
+  - A blank `match` is no pattern. A draft on Bash without a pattern gets one built from its words, each word as a whole token, so `git push --force` does not match `git push --force-with-lease`. A draft with a pattern and words is never `always`.
+  - Make hard is offered only for a `when` with a pattern, or on tools other than Bash, Edit, Write and Read.
+  - The classifier prompt (version 3) asks for a narrow pattern and for `always` only for rules about every request.
+  - In real headless sessions: a captured "never run rm -rf" rule saved as hard refuses `rm -rf build` (`rule_denied`, `build/` kept) and lets `ls build` run; a `git push --force` rule refuses `--force` and lets `--force-with-lease` push; a soft rule is injected on a matching prompt (`rule_injected`) and followed.
+- Size: M
 - Status: done 2026-12-06
 
 ## How this plan is run
@@ -894,6 +907,7 @@ Plan updated 2026-12-05 with /ag:plan: Q7 decided (no training; deny, plus ZDR a
 The whole suite passes (239 tests), validate passes and the key scan finds nothing. Next: the Phase 8 gate, which is the user's: Save in a real session, then Remove and Restore on one proven note. A proven note needs the user's kept CMem-only trial, so Phase 7 and Phase 8 both wait on that week.
 
 2026-12-06: Phase 8 gate answered "Pause until trial ends". Phases 7 and 8 stay `shown`. After the week, the user keeps or restores the trial, then tries Save, Remove and Restore. To resume, paste the same goal again. The pane layout review page (items 1-15, Q14 shadow buttons) is still open for answers.
+2026-12-06: 8.3 done (8-fix3). The user asked for CMem to fully work and be tested for real, not in shadow mode. A test in real headless Claude sessions (temp home and store, the plugin loaded with `--plugin-dir`, the real classifier) found that a hard rule saved from a live offer refused every Bash call, because the classifier gave `tools: ["Bash"]` with a blank pattern. Fixed: a blank pattern is no pattern, a Bash draft gets a pattern from its words, Make hard needs a pattern or a non-core tool, classifier prompt v3 asks for a narrow pattern, and a draft with a pattern and words is never `always`. Rerun in real sessions: `rm -rf build` refused (`rule_denied`, folder kept) and `ls build` allowed; `git push --force` refused and `--force-with-lease` pushed; a soft commit rule injected and followed. 244 tests pass, validate passes. Left as is: a draft with no pattern and `always: true` stays always (turning it off could lose a real every-request rule; the cost is only context). The run stays paused for the trial.
 
 ## Feedback
 
@@ -902,3 +916,4 @@ The whole suite passes (239 tests), validate passes and the key scan finds nothi
 - 2026-12-06 · 8.2b-ui pane review page: items 6, 7, 8 and 10 ok — done 2026-12-06: nothing to change
 - 2026-12-06 · 8.2b-ui item 12: "what is make hard?" — no change 2026-12-06: answered in chat. **Make hard** saves the offer as a hard rule (Phase 3): before a matching tool call CMem refuses the call, tells Claude what to do instead and tells the user; a plain rule is only added to the prompt as a reminder. The button keeps its label.
 - 2026-12-06 · 8.2b-ui Q14 (hide the offer buttons in shadow mode): "but I want saving to work!!!" — no change 2026-12-06: the buttons stay as they are. Q14 was only about shadow mode, the listen-only test mode in which nothing is saved by design. Shadow mode is off for the user (no CMem settings file, default off), so Save works as normal. Checked 2026-12-06: `claude plugin update cmem@cmem` says CMem is read from `plugins/cmem` in this repo, so main's Save fix (8-fix) is what runs. Sessions opened before the fix still run the old code until they restart or run `/reload-plugins`. A failed event-log write at 09:22 (+04:00), after the fix landed, came from such a session.
+- 2026-12-06 · P8: "no I don't want shadow mode, I want it to fully work and test" — done 2026-12-06: step 8.3 (fixes from a test in real headless sessions: capture, Save, Make hard, the guard refusing and allowing, injection)

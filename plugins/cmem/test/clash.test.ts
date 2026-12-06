@@ -217,14 +217,23 @@ test('Make hard is not offered for a draft with no tool or pattern', async ($, o
         text: 'Answer in short lines.',
         when: { tools: [], match: '', words: ['answer'], always: false },
       }),
-      offer({ id: 'o-tool', kind: 'new', text: 'Do not run tests locally.', when: { tools: ['Bash'], match: '' } }),
+      // Bash with a blank pattern would refuse every shell command, so it is no tool condition.
+      offer({ id: 'o-blank', kind: 'new', text: 'Do not run tests locally.', when: { tools: ['Bash'], match: '' } }),
+      offer({
+        id: 'o-tool',
+        kind: 'new',
+        text: 'Do not run tests locally.',
+        when: { tools: ['Bash'], match: '\\b(pnpm|npm) test\\b' },
+      }),
     ]),
   )
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // The pane draws one offer at a time: the first has no Make hard, the next does.
+  // The pane draws one offer at a time: the first two have no Make hard, the last does.
   expect(await ui.find({ key: 'hard-o-words' })).toBeUndefined()
+  await ui.press({ key: 'offer-next' })
+  expect(await ui.find({ key: 'hard-o-blank' })).toBeUndefined()
   await ui.press({ key: 'offer-next' })
   expect(await ui.find({ key: 'hard-o-tool' })).toBeDefined()
   await ui.unmount()

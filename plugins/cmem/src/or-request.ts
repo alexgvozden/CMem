@@ -12,7 +12,7 @@ export type { ModelCandidate, ModelSettings, ModelsConfig } from './models.ts'
 export { MODELS_CONFIG } from './models.ts'
 
 /** Bump when the prompt or schema changes; the comparison caches on it. */
-export const PROMPT_VERSION = '2'
+export const PROMPT_VERSION = '3'
 
 /** The classifier prompt holds at most this many characters of the user's prompt. */
 export const PROMPT_MAX_CHARS = 2000
@@ -83,7 +83,7 @@ export function classifySystemPrompt(rulesInScope: readonly RuleInScope[]): stri
     '',
     'scope: "project" when it is about this repository (its code, files, tools, CI, servers, team); "user" when it is about how the user works in every project (language, style, habits, OS) or says always/everywhere/all projects; "none" when is_memory is false.',
     '',
-    'when: the tools the rule refuses or governs (tool names such as Bash or Edit), a regular expression on the command or file path ("" when none applies), the words that should make the rule apply, and always=true only when it applies to every request. Use empty arrays, "" and false when nothing applies.',
+    'when: the tools the rule refuses or governs (tool names such as Bash or Edit; Bash for any shell command), a regular expression on the command or file path that matches only what the rule refuses (for example \\brm\\s+-rf\\b, or git\\s+push\\s+(?:-f|--force)(?![\\w-]) so --force-with-lease is not matched; "" when the rule names no command or path), the words that should make the rule apply, and always=true only when it applies to every request whatever it is about (language, tone, style), never for a rule about one command, tool or file. Use empty arrays, "" and false when nothing applies.',
     '',
     'instead: what the agent should do instead, in one short sentence, or null when there is nothing to do instead.',
     '',

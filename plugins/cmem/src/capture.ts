@@ -9,6 +9,7 @@
 import type { ClassifyAnswer, ClassifyErrorEvent, ClassifyResult } from './classify'
 import type { KeyState } from './key'
 import type { RuleInScope } from './or-request'
+import { draftWhen } from './match'
 import { join } from './paths'
 import { passesPrefilter } from './prefilter'
 import type { AddOfferInput, FileSystem, Store } from './store'
@@ -137,7 +138,7 @@ export function draftFor(answer: ClassifyAnswer, project: string | undefined): O
   const draft: OfferDraft = {
     scope,
     text: answer.text,
-    when: answer.when,
+    when: draftWhen(answer.when),
     hard: false,
     instead: answer.instead ?? undefined,
   }

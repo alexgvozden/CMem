@@ -32,7 +32,7 @@ import {
   writeFirstRunDecline,
 } from './review'
 import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
-import { hasToolCondition, matchTool } from './match'
+import { hasToolCondition, matchTool, patternFromWords } from './match'
 import type { ToolCall } from './match'
 import { join } from './paths'
 import type {
@@ -333,8 +333,10 @@ function errorWords(reason: string | undefined): string {
 export function whenWords(when: RuleWhen | undefined): string | undefined {
   if (when === undefined) return undefined
   const tools = when.tools ?? []
-  const pattern = typeof when.match === 'string' && when.match.length > 0 ? when.match : undefined
   const words = when.words ?? []
+  const raw = typeof when.match === 'string' && when.match.trim().length > 0 ? when.match : undefined
+  // A pattern made from the words (`draftWhen`) is shown as the words.
+  const pattern = raw !== undefined && raw === patternFromWords(words) ? words.join(', ') : raw
 
   let toolPart: string | undefined
   if (tools.length === 1 && tools[0] === 'Bash') toolPart = 'Bash commands'

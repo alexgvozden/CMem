@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { guardCall } from '../src/guard'
+import { draftWhen } from '../src/match'
 import type { Rule } from '../types'
 
 function rule(over: Partial<Rule> = {}): Rule {
@@ -39,6 +40,16 @@ test('a hard rule with no tool or pattern never refuses a call', () => {
   expect(guardCall([rule({ when: { words: ['test'] } })], call)).toBeUndefined()
   expect(guardCall([rule({ when: { tools: [], match: '', words: ['test'], always: false } })], call)).toBeUndefined()
   expect(guardCall([rule({ when: { always: true } })], call)).toBeUndefined()
+})
+
+test('a hard rule on Bash with a blank pattern never refuses a call, and one with its words\' pattern refuses only that command', () => {
+  const blank = rule({ when: { tools: ['Bash'], match: '', words: ['rm -rf'], always: false } })
+  expect(guardCall([blank], { tool: 'Bash', input: { command: 'ls build' } })).toBeUndefined()
+  expect(guardCall([blank], { tool: 'Bash', input: { command: 'rm -rf build' } })).toBeUndefined()
+
+  const drafted = rule({ when: draftWhen({ tools: ['Bash'], match: '', words: ['rm -rf'], always: false }) })
+  expect(guardCall([drafted], { tool: 'Bash', input: { command: 'rm -rf build' } })?.rule.id).toBe('r1')
+  expect(guardCall([drafted], { tool: 'Bash', input: { command: 'ls build' } })).toBeUndefined()
 })
 
 test('the deny text never doubles the rule text\'s own full stop', () => {
