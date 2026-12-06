@@ -717,7 +717,7 @@ The user's first live test on 2026-12-06 found three problems. Save showed "CMem
 - Acceptance:
   - Live capture runs after the prompt has entered (`register.tsx`, `void runCapture`), so a longer wait never holds the user up. `CLASSIFY_TIMEOUT_MS` becomes 8000. A timeout still makes no offer and logs one `classify_timeout`.
   - `test/classify.test.ts` passes with the new value.
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.2b-ui Pane UX and UI pass
 

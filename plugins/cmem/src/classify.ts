@@ -1,6 +1,6 @@
 /**
  * The live classifier client: one OpenRouter call per candidate prompt, raced
- * against a 1.5 s timeout, never retried, failing open. Network, clock and log
+ * against an 8 s timeout, never retried, failing open. Network, clock and log
  * are injected, so the hook passes `$.http.fetch` and `$.clock.sleep` and the
  * tests pass fakes. The body always comes from `buildClassifyRequest`.
  */
@@ -12,8 +12,12 @@ import { CLASSIFY_SCHEMA, buildClassifyRequest } from './or-request.ts'
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 
-/** How long the classifier may take, in milliseconds. */
-export const CLASSIFY_TIMEOUT_MS = 1500
+/**
+ * How long the classifier may take, in milliseconds. Live capture runs after the
+ * prompt has entered, so this wait never holds the user up; step 6.2 measured
+ * the primary model's worst call at about 3 s.
+ */
+export const CLASSIFY_TIMEOUT_MS = 8000
 
 /** The parts of a fetch answer the client reads. */
 export type ClassifyResponse = { status: number; text(): Promise<string> }

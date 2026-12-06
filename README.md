@@ -268,7 +268,7 @@ By default the classifier is on and shadow mode is off.
 
 CMem sends text to OpenRouter only in these cases:
 
-- **When you type a prompt.** Slash commands are skipped. A prompt is sent only when it looks like a correction or a rule, checked on your computer first. CMem sends the prompt (up to 2,000 characters) and your saved rules that apply here (their id, scope and text), so the model can tell an update or a clash from a new rule. If no answer comes within 1.5 seconds, CMem does nothing.
+- **When you type a prompt.** Slash commands are skipped. A prompt is sent only when it looks like a correction or a rule, checked on your computer first. CMem sends the prompt (up to 2,000 characters) and your saved rules that apply here (their id, scope and text), so the model can tell an update or a clash from a new rule. If no answer comes within 8 seconds, CMem does nothing; this check runs after your prompt is sent, so it never slows you down.
 - **When you review notes.** Each note is sent with your saved rules that apply to it.
 - **When you run the clash check.** Your saved rules and notes are sent, each cut to 1,200 characters.
 
