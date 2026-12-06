@@ -23,13 +23,13 @@ function fake(reply: ImproveReply | (() => never)) {
   return { seen, complete }
 }
 
-test('the prompt holds the masked rule and the request, with sonnet, low effort, 30 s and 400 tokens', async () => {
+test('the prompt holds the masked rule and the request, with opus, low effort, 30 s and 400 tokens', async () => {
   const { seen, complete } = fake({ isAnswered: true, text: 'Lint before each commit' })
   const r = await improveRule({ text: `${RULE} with ${FAKE_KEY}`, ask: `make it shorter, key ${FAKE_KEY}`, complete })
   expect(r).toEqual({ ok: true, text: 'Lint before each commit' })
   expect(seen).toHaveLength(1)
   const sent = seen[0]!
-  expect(sent.model).toBe('sonnet')
+  expect(sent.model).toBe('opus')
   expect(sent.effort).toBe('low')
   expect(sent.timeoutMs).toBe(30_000)
   expect(sent.maxTokens).toBe(400)

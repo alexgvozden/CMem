@@ -31,18 +31,18 @@ It prints `CMem loaded.`, the folder where your rules are kept, and whether your
 
 Set the key in your own terminal. Never paste it into the chat with Claude.
 
-The key script is in the installed plugin, in a folder named after the plugin's version (`0.2.0` below). If your version differs, change that part of the path.
+The key script is in the installed plugin, in a folder named after the plugin's version (`0.2.1` below). If your version differs, change that part of the path.
 
 Windows (PowerShell):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\plugins\cache\cmem\cmem\0.2.0\scripts\cmem-key.ps1" set
+powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\plugins\cache\cmem\cmem\0.2.1\scripts\cmem-key.ps1" set
 ```
 
 macOS and Linux (PowerShell 7, `pwsh`):
 
 ```sh
-pwsh -File ~/.claude/plugins/cache/cmem/cmem/0.2.0/scripts/cmem-key.ps1 set
+pwsh -File ~/.claude/plugins/cache/cmem/cmem/0.2.1/scripts/cmem-key.ps1 set
 ```
 
 The script asks for the key and hides what you type. The script has two more verbs:
@@ -128,6 +128,10 @@ Each offer shows the rule text, its scope, and when it applies. You can:
 - **Block if broken**, when the rule names a tool or a pattern;
 - **Dismiss** it. CMem asks why: "Not a rule" or "Not now".
 
+While you edit a rule, here or on the Rules tab, you can also ask Claude to change it in your own words, for example "make it shorter". The request goes to Opus through your own Claude Code session, with any keys removed from the text first. Claude's version goes into the field, with the old text below it. Nothing is saved until you press **Save**.
+
+![Editing an offer: the edit field holds Claude's shorter version, the Ask Claude field holds "make it shorter", and the old text is shown under "Was:", with Save and Cancel edit](docs/images/pane-edit.png)
+
 Some offers are about a rule you already have:
 
 - **An update.** Your prompt changes a saved rule. The offer shows the old and new text. You can choose **Use new** (the new rule replaces the old one), **Keep both** (both rules apply) or **Keep old** (the offer goes away).
@@ -139,7 +143,7 @@ If you only repeat a rule you already saved, CMem makes no offer. It counts the 
 
 ### Rules
 
-All your saved rules, grouped as "Yours" (user rules) and "This project". Type in the filter box to find one. For a rule you pick, you can **Edit** it, turn blocking on or off with **Block if broken** or **Stop blocking**, or **Retire** it. A retired rule no longer applies.
+All your saved rules, grouped as "Yours" (user rules) and "This project". Type in the filter box to find one. For a rule you pick, you can **Edit** it (or ask Claude to change it), turn blocking on or off with **Block if broken** or **Stop blocking**, or **Retire** it. A retired rule no longer applies.
 
 ![The Rules tab: a filter box, user rules and project rules with how often each fired, one blocking rule, and a removed note with a Restore button](docs/images/pane-rules.png)
 

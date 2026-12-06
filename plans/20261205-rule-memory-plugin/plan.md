@@ -1162,6 +1162,8 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 
 2026-12-06: 8.15 built (d0a7a50 fn, ed316ec ui) and 8.15-fix (8d01e0d, Opus high) after the user found the edit block too condensed: 333 tests pass, validate passes. Not pushed. Next: the user's review of the new layout, then push, 8.13 and the v0.2.1 release only on their approval. The run stays paused for the trial.
 
+2026-12-06: the user approved the new layout, picked Opus for Ask Claude (was Sonnet in 8.15's acceptance; effort low, 30 s and 400 tokens stay), and approved the push and the v0.2.1 release now, before 8.13. Released v0.2.1 with 8.14, 8.15 and 8.15-fix; the README shows the edit block and the new merge view. 333 tests pass, validate passes. Next: 8.13, in the next release. The run stays paused for the trial.
+
 ## Feedback
 
 - 2026-12-05 · PLAN changes: we should test classifier models and decide which one is best and estimate cost — done 2026-12-05: added step 1.4 (13 models under the privacy settings, cost per 1000 calls, monthly and one-time, HTML report) and Q9 for the pick; steps 2.1, 2.2, 5.1, 6.2 and 6.3 use the picked models
@@ -1175,3 +1177,4 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 - 2026-12-06 · v0.2.0 review, questions 4, 7, 8 and 9: edit after a clash choice; see what triggered an Activity row and the details of the prompt; see the actual error — done 2026-12-06: step 8.14
 - 2026-12-06 · 8.14: the offer's Edit is unclear (the text shows twice); the user wants to ask Claude to change or simplify a rule while editing — done 2026-12-06: step 8.15
 - 2026-12-06 · 8.15 review, items 1 and 2: "can we make it more clear and leave more space for entering what we want etc. like multi line or similar"; "it's all too condensed again" — done 2026-12-06: 8.15-fix
+- 2026-12-06 · 8.15 second review: layout ok; Ask Claude's model: Opus; push: yes; release v0.2.1: yes — done 2026-12-06: `IMPROVE_MODEL` set to `opus` and its test; v0.2.1 released (8.13 goes in the next release)

@@ -9,7 +9,7 @@ import { maskKeys } from './key'
 export const RULE_MAX_LENGTH = 500
 
 /** The model, effort, time and size of one ask. */
-export const IMPROVE_MODEL = 'sonnet'
+export const IMPROVE_MODEL = 'opus'
 export const IMPROVE_EFFORT = 'low'
 export const IMPROVE_TIMEOUT_MS = 30_000
 export const IMPROVE_MAX_TOKENS = 400

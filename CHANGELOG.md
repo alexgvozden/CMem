@@ -4,11 +4,13 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
 ### Added
 
 - Activity details show what triggered a row (the prompt an offer was heard in, the refused tool and command, the words that matched) and OpenRouter's own error message.
 - After a note-clash choice (Both apply, Use the note, Merge, Keep the rule) the pane shows the resulting rule with Edit and Done.
-- While editing a rule (an offer's Edit, the Rules tab's Edit, a clash result's Edit, or Merge) you can ask Claude to change it, for example "make it shorter". Claude's version goes into the field and nothing is saved until you press Save.
+- While editing a rule (an offer's Edit, the Rules tab's Edit, a clash result's Edit, or Merge) you can ask Claude to change it, for example "make it shorter". Claude (Opus, through your own Claude Code session) puts its version into the field, and nothing is saved until you press Save.
 
 ### Changed
 
@@ -56,5 +58,6 @@ The first tagged release.
 
 Development version on `main`, never tagged.
 
-[Unreleased]: https://github.com/alexgvozden/CMem/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/alexgvozden/CMem/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/alexgvozden/CMem/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/alexgvozden/CMem/releases/tag/v0.2.0
