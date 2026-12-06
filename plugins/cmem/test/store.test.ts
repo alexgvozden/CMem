@@ -279,6 +279,55 @@ test('the mod adapter renames through Move-Item on Windows and mv elsewhere', as
   expect(message).toContain('move failed')
 })
 
+test('on Windows a plain path renames through cmd move, and anything else through PowerShell', async () => {
+  const calls: string[][] = []
+  const proc = {
+    async run(argv: readonly string[]) {
+      calls.push([...argv])
+      return { exitCode: 0, stdout: '' }
+    },
+  }
+  const fs = { read: async () => '', write: async () => {}, exists: async () => false }
+
+  await modFileSystem(fs, proc, 'win32').rename('C:/My Files/a-1_b~2+c.tmp', 'C:\\My Files\\a.json')
+  expect(calls).toEqual([['cmd', '/d', '/v:off', '/c', 'move', '/y', 'C:\\My Files\\a-1_b~2+c.tmp', 'C:\\My Files\\a.json']])
+
+  for (const odd of ['C:/a%PATH%/x.tmp', 'C:/a&b/x.tmp', "C:/it's/x.tmp", 'C:/café/x.tmp']) {
+    calls.length = 0
+    await modFileSystem(fs, proc, 'win32').rename(odd, 'C:/b/x.json')
+    expect(calls.length).toBe(1)
+    expect(calls[0]?.[0]).toBe('powershell')
+  }
+  calls.length = 0
+  await modFileSystem(fs, proc, 'win32').rename('C:/b/x.tmp', 'C:/a&b/x.json')
+  expect(calls[0]?.[0]).toBe('powershell')
+})
+
+test('a failed cmd move falls back to PowerShell once, and throws with its result only if that fails too', async () => {
+  const calls: string[][] = []
+  const fs = { read: async () => '', write: async () => {}, exists: async () => false }
+  const cmdFails = {
+    async run(argv: readonly string[]) {
+      calls.push([...argv])
+      return argv[0] === 'cmd' ? { exitCode: 1, stdout: 'The system cannot find the file specified.' } : { exitCode: 0, stdout: '' }
+    },
+  }
+  await modFileSystem(fs, cmdFails, 'win32').rename('C:/a/x.tmp', 'C:/a/x.json')
+  expect(calls.map((argv) => argv[0])).toEqual(['cmd', 'powershell'])
+
+  calls.length = 0
+  const bothFail = {
+    async run(argv: readonly string[]) {
+      calls.push([...argv])
+      return argv[0] === 'cmd' ? { exitCode: 1, stdout: 'cmd said no' } : { exitCode: 2, stdout: '', stderr: 'Move-Item denied' }
+    },
+  }
+  const message = await thrown(modFileSystem(fs, bothFail, 'win32').rename('C:/a/x.tmp', 'C:/a/x.json'))
+  expect(calls.map((argv) => argv[0])).toEqual(['cmd', 'powershell'])
+  expect(message).toContain('exited 2')
+  expect(message).toContain('Move-Item denied')
+})
+
 test('the platform comes from the mod environment, which has no process object', () => {
   expect(platformFrom({ os: 'Windows_NT', home: 'C:\\Users\\a' })).toBe('win32')
   expect(platformFrom({ home: 'C:/Users/a' })).toBe('win32')

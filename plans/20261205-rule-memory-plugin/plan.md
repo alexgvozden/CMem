@@ -1073,7 +1073,7 @@ From the user's trial after 8.19: Save, Dismiss and Retire may still lag, and no
   - POSIX keeps `mv -f --`.
   - Tests: the cmd argv for a path with a space; a path with `%`, `&`, `'` or a non-ASCII letter goes to PowerShell; the fallback after a cmd failure; the existing quoting tests still pass.
 - Size: S
-- Status: todo
+- Status: done 2026-12-06
 
 #### 8.20-ui The pane shows what is running
 

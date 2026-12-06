@@ -1,9 +1,12 @@
 /**
  * Builds the store's `FileSystem` from the mod API's `$.fs` and `$.process.run`.
- * `$.fs` has read, write and exists but no rename, so a rename runs
- * `Move-Item` through Windows PowerShell or `mv` elsewhere. On POSIX the paths
- * are separate argv entries; on Windows they are single-quoted literals in a
- * script passed as `-EncodedCommand`, so no path is ever parsed as code.
+ * `$.fs` has read, write and exists but no rename, so a rename runs a process:
+ * `mv -f --` on POSIX, with the paths as separate argv entries. On Windows a
+ * rename whose paths pass the strict `cmdSafePath` check runs the quick
+ * `cmd /d /v:off /c move /y` (about 20 ms); any other path, or a cmd move that
+ * exits non-zero, runs `Move-Item` through Windows PowerShell (300 ms or more)
+ * with the paths as single-quoted literals in a script passed as
+ * `-EncodedCommand`. So no path is ever parsed as code by either shell.
  */
 
 import type { FileSystem } from './store'
@@ -97,6 +100,23 @@ export function renameArgv(platform: string, from: string, to: string): string[]
   return ['mv', '-f', '--', from, to]
 }
 
+/**
+ * Whether cmd may be handed `path` as a plain argument: only ASCII letters,
+ * digits, space, `_ . - ~ +`, path separators and a leading drive letter with
+ * `:`. Everything cmd could read as code (`%`, `&`, `^`, `!`, quotes, brackets,
+ * `,`, `;`, `=`) and every non-ASCII letter fails, and such a path goes to
+ * PowerShell instead.
+ */
+export function cmdSafePath(path: string): boolean {
+  return /^(?:[A-Za-z]:)?[A-Za-z0-9 _.\-~+\\/]+$/.test(path)
+}
+
+/** The argv that moves `from` over `to` through cmd, with `/` turned into `\`; both paths must pass `cmdSafePath`. */
+export function cmdMoveArgv(from: string, to: string): string[] {
+  const win = (path: string) => path.replace(/\//g, '\\')
+  return ['cmd', '/d', '/v:off', '/c', 'move', '/y', win(from), win(to)]
+}
+
 /** Wraps the mod's file system and process so the store can rename atomically. */
 export function modFileSystem(fs: ModFs, process: ModProcess, platform = currentPlatform()): FileSystem {
   return {
@@ -104,6 +124,10 @@ export function modFileSystem(fs: ModFs, process: ModProcess, platform = current
     write: (path, text) => fs.write(path, text),
     exists: (path) => fs.exists(path),
     async rename(from, to) {
+      if (platform === 'win32' && cmdSafePath(from) && cmdSafePath(to)) {
+        const quick = await process.run(cmdMoveArgv(from, to))
+        if (quick.exitCode === 0) return
+      }
       const result = await process.run(renameArgv(platform, from, to))
       if (result.exitCode !== 0) {
         const detail = (result.stderr ?? result.stdout ?? '').trim()
