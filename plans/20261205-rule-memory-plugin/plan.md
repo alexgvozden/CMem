@@ -837,7 +837,7 @@ The live re-run of 8.4 found that the review model answered `about: rule` for ev
   - Plugin tests and `claude plugin validate` pass, and the keyscan is clean.
 - Result 2026-12-06: `r5` (commit 7880526) is kept. Its 3 runs offered 5, 4 and 3 of the 17 tool or once notes, and lost 0 real rules in each. Worked examples (`r6`) made it worse in every variant tried, offering 6 to 11. Spend was about $0.38.
 - Size: M
-- Status: waiting for you: accept r5, whose median run offers 4 of the 17 against a target of 3
+- Status: done 2026-12-06 (the user accepted `r5`: a median of 4 of the 17 offered, against a target of 3, with no real rule lost)
 
 ### 8.9 Clash offers come from the latest run only
 
@@ -1055,7 +1055,7 @@ Plan updated 2026-12-06 with /ag:plan: answers recorded. Q13 B added step 8.6 (h
 
 2026-12-06: the 8.4 re-run, 8.8 and 8.9. The re-run over the raw notes showed the review model answered `about: rule` for every note (step 8.8 added). 8.8: prompt `r5` (7880526, Opus high) asks `about` first and lists the user's own tools, found without naming any plugin; its 3 runs offered 5, 4 and 3 of the 17 tool or once notes and lost no real rule; worked examples (`r6`) offered 6 to 11, so `r5` stays; about $0.38 of the $0.60 cap spent. 8.8 waits on the user to accept a median of 4 against the target of 3. 8.9 (32427b7, Opus medium): a freshly asked clash group removes its pending rule and note clash offers that the new answer did not make again, with their records; saved, dismissed, `differs` and cache-answered offers are left alone. Live `clash --reprocess` on the real store: 12 calls, about $0.006; clash offers 46 to 11, records 55 to 23; the 32 new-note offers untouched. That live run found a regression from 330f829: `/cmem-review` waited on the start-up job, a plain promise that counts against the hook's 10 s budget, so the command was skipped. Fixed in 387f631: a headless session starts no start-up job, and the command no longer waits (typed during the start-up job, it answers busy). Validate passes and the key scan finds nothing; the full suite was not run locally under the user's rule that full suites run on the CI runner (open: does CMem's 3 s suite count). Waiting for the user: accept `r5`, Q18, and the rule questions. The run stays paused for the trial.
 
-2026-12-06: the user's answers. CMem's suite runs locally, not on the CI runner; that rule is for full projects. The CI rule's file names and "reference designs first" for all UI projects need no change. Q18: no Restore button. 8.10 (Opus high, main thread) removed the pane's CMem-only Restore button and its handler. The trial lines and the README now point to `/cmem-only off`, and the per-note Restore stays. 281 tests pass locally and validate passes. Waiting for the user: accept `r5` (8.8). The run stays paused for the trial.
+2026-12-06: the user's answers. CMem's suite runs locally, not on the CI runner; that rule is for full projects. The CI rule's file names and "reference designs first" for all UI projects need no change. Q18: no Restore button. 8.10 (Opus high, main thread) removed the pane's CMem-only Restore button and its handler. The trial lines and the README now point to `/cmem-only off`, and the per-note Restore stays. 281 tests pass locally and validate passes. The user accepted `r5`, so 8.8 is done. Nothing waits on the user now except the trial. The run stays paused until it ends.
 
 ## Feedback
 
