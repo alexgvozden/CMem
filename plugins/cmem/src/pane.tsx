@@ -355,6 +355,12 @@ const dismissAtom = atom({ plugin: 'cmem', key: 'dismissAsk' } as const, null as
 const editAtom = atom({ plugin: 'cmem', key: 'paneEdit' } as const, null as PaneEdit | null)
 const saveAskAtom = atom({ plugin: 'cmem', key: 'saveAsk' } as const, null as SaveAsk | null)
 const editDraftAtom = atom({ plugin: 'cmem', key: 'editDraft' } as const, null as EditDraft | null)
+/**
+ * The Rules tab's common-words review (step 8.24): the rule shown, as an index
+ * into the list, and the Edit words field's text while it is open; null when closed.
+ */
+type BroadReview = { index: number; words?: string }
+const broadReviewAtom = atom({ plugin: 'cmem', key: 'broadReview' } as const, null as BroadReview | null)
 /** The last prompt the classifier missed, for Try again; in memory only, never written to disk or the log. */
 export const missedPromptAtom = atom({ plugin: 'cmem', key: 'missedPrompt' } as const, null as string | null)
 
@@ -390,6 +396,7 @@ function atomStore($: EngineInterface): PaneViewStore {
     if (item === saveAskAtom) return read($, saveAskAtom)
     if (item === editDraftAtom) return read($, editDraftAtom)
     if (item === missedPromptAtom) return read($, missedPromptAtom)
+    if (item === broadReviewAtom) return read($, broadReviewAtom)
     return undefined
   }
   const updateAny = async (item: Atom<unknown>, fn: Fn): Promise<void> => {
@@ -403,6 +410,7 @@ function atomStore($: EngineInterface): PaneViewStore {
     else if (item === saveAskAtom) await update($, saveAskAtom, fn as (v: SaveAsk | null) => SaveAsk | null)
     else if (item === editDraftAtom) await update($, editDraftAtom, fn as (v: EditDraft | null) => EditDraft | null)
     else if (item === missedPromptAtom) await update($, missedPromptAtom, fn as (v: string | null) => string | null)
+    else if (item === broadReviewAtom) await update($, broadReviewAtom, fn as (v: BroadReview | null) => BroadReview | null)
   }
   return {
     read: async <T,>(item: Atom<T>) => ((await readAny(item as Atom<unknown>)) ?? item.initial) as T,
@@ -687,6 +695,7 @@ export async function renderPaneView(
   const draftRead = await view.read(editDraftAtom)
   const askRead: unknown = await view.read(saveAskAtom)
   const missedPrompt = await view.read(missedPromptAtom)
+  const broadReview = await view.read(broadReviewAtom)
   // A question left open by an older build was stored as the bare offer id.
   const saveAsk: SaveAsk | null =
     typeof askRead === 'string' ? { id: askRead, how: 'save' } : ((askRead as SaveAsk | null) ?? null)
@@ -1753,8 +1762,228 @@ export async function renderPaneView(
     body.push(gap('gap-cmem-only'))
   }
 
+  /** The line above the filter when a rule listens for a common word (step 8.24). */
+  function drawBroadLine(count: number): void {
+    const words = count === 1 ? '1 rule listens for common words ' : `${count} rules listen for common words `
+    body.push(
+      <Box key="broad-line" flexDirection="row">
+        <Text>{words}</Text>
+        <Button key="broad-review" onPress={() => view.update(broadReviewAtom, () => ({ index: 0 }))}>
+          Review
+        </Button>
+      </Box>,
+    )
+    used += rowsOf(`${words}[ Review ]`)
+  }
+
+  /**
+   * The common-words review (step 8.24), one rule at a time as the clash review is:
+   * its text, the words it listens for with the common ones marked, a button per
+   * suggestion, then Edit words, Keep and Next. Nothing changes until a press.
+   */
+  function drawBroadReview(broad: BroadRule[], review: BroadReview): void {
+    const index = Math.min(Math.max(0, review.index), broad.length - 1)
+    const item = broad[index]!
+    const editing = review.words !== undefined
+    const textWidth = Math.max(1, cols - 2)
+    const closeField = () => view.update(broadReviewAtom, v => (v ? { index: v.index } : v))
+
+    const heading = `Common trigger words · ${index + 1} of ${broad.length}`
+    body.push(
+      <Box key="broad-heading" flexDirection="row" columnGap={2}>
+        <Text bold>{heading}</Text>
+        <Button key="broad-back" onPress={() => view.update(broadReviewAtom, () => null)}>
+          Back to list
+        </Button>
+      </Box>,
+    )
+    used += rowsOf(`${heading}  [ Back to list ]`)
+    body.push(gap('gap-broad-heading'))
+
+    // The words it listens for, the common ones bold in the accent; a long list ends in "+N more".
+    const common = new Set(item.broad.map(word => word.toLowerCase()))
+    const label = 'Listens for: '
+    const room = cols * 2 - label.length - 8
+    const listed: string[] = []
+    let length = 0
+    for (const word of item.words) {
+      const add = (listed.length > 0 ? 2 : 0) + shown(word).length
+      if (listed.length > 0 && length + add > room) break
+      listed.push(word)
+      length += add
+    }
+    const left = item.words.length - listed.length
+    const wordsLine = `${label}${listed.map(shown).join(', ')}${left > 0 ? ` +${left} more` : ''}`
+
+    // Under the words: the suggestions on one row when they fit, else one per row.
+    const labels = item.suggestions.map(s => shown(s.label))
+    const inline = 'Try instead: '.length + labels.reduce((sum, l) => sum + l.length + 6, 0) <= cols
+    const suggestionRows = labels.length === 0 ? 1 : inline ? 1 : 1 + labels.length
+    const hintText =
+      `Marked words are common. ${labels.length > 0 ? 'A suggestion or Edit words' : 'Edit words'} tightens it` +
+      ` · Keep stops asking${broad.length > 1 ? ' · Next skips' : ''}`
+    const restRows = editing
+      ? 1 + wordRows(wordsLine, cols) + 1 + 1 + 1 + 1 + 1
+      : 1 + wordRows(wordsLine, cols) + 1 + suggestionRows + 1 + 1 + wordRows(hintText, cols)
+    const ruleMax = Math.max(1, Math.min(3, PANE_ROWS - used - restRows))
+
+    // The rule's text, quoted, cut to the rows it has.
+    const quoted = (max: number) => `"${cut(shown(item.text), Math.max(1, max - 2))}"`
+    let roomChars = textWidth * ruleMax
+    let ruleLine = quoted(roomChars)
+    while (wordRows(ruleLine, cols) > ruleMax && roomChars > textWidth) {
+      roomChars -= Math.max(4, Math.floor(textWidth / 4))
+      ruleLine = quoted(roomChars)
+    }
+    body.push(
+      <Text key="broad-rule" bold>
+        {ruleLine}
+      </Text>,
+    )
+    used += wordRows(ruleLine, cols)
+    body.push(gap('gap-broad-rule'))
+
+    body.push(
+      <Text key="broad-words">
+        <Text key="broad-words-label" bold>
+          {label}
+        </Text>
+        {listed.flatMap((word, at) => [
+          at > 0 ? ', ' : '',
+          common.has(word.toLowerCase()) ? (
+            <Text key={`broad-word-${at}`} bold color={ACCENT}>
+              {shown(word)}
+            </Text>
+          ) : (
+            shown(word)
+          ),
+        ])}
+        {left > 0 ? <Text key="broad-words-more" dimColor>{` +${left} more`}</Text> : null}
+      </Text>,
+    )
+    used += wordRows(wordsLine, cols)
+    body.push(gap('gap-broad-words'))
+
+    if (editing) {
+      // The words in one field, comma-separated; Save writes them, Cancel leaves the rule as it is.
+      const save = async (value: string) => {
+        if ((await handlers.onBroadSaveWords(item.id, value)) !== false) await closeField()
+      }
+      body.push(
+        <Text key="broad-words-field-label" bold>
+          Words, comma-separated:
+        </Text>,
+        <Box key="broad-words-frame" flexDirection="row" width={cols}>
+          <Box key="broad-words-bar" flexDirection="column" width={2}>
+            <Text key="broad-words-bar-0" color={FIELD_BAR}>
+              {FIELD_BAR_GLYPH}
+            </Text>
+          </Box>
+          <Box key="broad-words-input" flexDirection="column" flexGrow={1} flexShrink={1}>
+            <Input
+              key={`broad-words-${item.id}`}
+              value={review.words ?? ''}
+              placeholder="e.g. deploy, release notes"
+              submitLabel="Save"
+              onInput={(value: string) => view.update(broadReviewAtom, v => (v ? { ...v, words: value } : v))}
+              onSubmit={save}
+            />
+          </Box>
+        </Box>,
+      )
+      used += 2
+      body.push(gap('gap-broad-field'))
+      body.push(
+        <Box key="broad-field-actions" flexDirection="row" columnGap={2}>
+          <Button
+            key="broad-words-save"
+            variant="primary"
+            onPress={async () => save((await view.read(broadReviewAtom))?.words ?? review.words ?? '')}
+          >
+            Save
+          </Button>
+          <Button key="broad-words-cancel" onPress={closeField}>
+            Cancel
+          </Button>
+        </Box>,
+      )
+      used += 1
+      return
+    }
+
+    // One button per suggestion: a press writes its words as the rule's whole list.
+    const use = (at: number) => () => handlers.onBroadUse(item.id, item.suggestions[at]!.words)
+    const suggestionButton = (l: string, at: number, max: number) => (
+      <Button key={`broad-use-${at}`} variant={at === 0 ? 'primary' : undefined} onPress={use(at)}>
+        {cut(l, max)}
+      </Button>
+    )
+    if (labels.length === 0) {
+      body.push(
+        <Text key="broad-none" dimColor wrap="truncate-end">
+          {cut('No tighter words found; Edit words to pick your own.', cols)}
+        </Text>,
+      )
+    } else if (inline) {
+      body.push(
+        <Box key="broad-suggestions" flexDirection="row" columnGap={2}>
+          <Text bold>Try instead:</Text>
+          {labels.map((l, at) => suggestionButton(l, at, cols))}
+        </Box>,
+      )
+    } else {
+      body.push(
+        <Text key="broad-suggestions-label" bold>
+          Try instead:
+        </Text>,
+        ...labels.map((l, at) => (
+          <Box key={`broad-suggestion-row-${at}`} flexDirection="row" paddingLeft={2}>
+            {suggestionButton(l, at, Math.max(1, cols - 6))}
+          </Box>
+        )),
+      )
+    }
+    used += suggestionRows
+    body.push(gap('gap-broad-actions'))
+
+    // Keep stops asking about this rule's common words; Next shows the next rule.
+    const keep = async () => {
+      for (const word of item.broad) await handlers.onBroadKeep(item.id, word)
+    }
+    body.push(
+      <Box key="broad-actions" flexDirection="row" columnGap={2}>
+        <Button
+          key="broad-edit"
+          onPress={() => view.update(broadReviewAtom, () => ({ index, words: item.words.join(', ') }))}
+        >
+          Edit words
+        </Button>
+        <Button key="broad-keep" onPress={keep}>
+          Keep
+        </Button>
+        {broad.length > 1 && (
+          <Button key="broad-next" onPress={() => view.update(broadReviewAtom, () => ({ index: (index + 1) % broad.length }))}>
+            Next
+          </Button>
+        )}
+      </Box>,
+    )
+    used += 1
+    body.push(
+      <Text key="broad-hint" dimColor>
+        {hintText}
+      </Text>,
+    )
+    used += wordRows(hintText, cols)
+  }
+
   function drawRules(): void {
     drawCmemOnly()
+    const broad = model.broad ?? []
+    if (broad.length > 0 && broadReview) {
+      drawBroadReview(broad, broadReview)
+      return
+    }
     if (rules.length === 0) {
       body.push(
         <Text key="rules-empty">No rules yet.</Text>,
@@ -1766,6 +1995,7 @@ export async function renderPaneView(
       return
     }
 
+    if (broad.length > 0) drawBroadLine(broad.length)
     body.push(
       <Input
         key="rules-filter"

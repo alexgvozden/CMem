@@ -1160,7 +1160,7 @@ From the same check (item 3.4): the words that set off most blocks are common si
   - Review shows one rule at a time, as the clash review does: its text, `Listens for` its words with the broad ones marked, each suggestion as a button, `[ Edit words ]` (a field filled with the words), `[ Keep ]` and `[ Next ]`, with a count (`2 of 7`). Nothing changes without a press.
   - Tests with demo data; screenshots of a real terminal session at about 160 and 100 columns, the review open, on a review page.
 - Size: M
-- Status: todo
+- Status: done 2026-12-08
 
 ## How this plan is run
 

@@ -12,6 +12,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 - The pane's top line shows Saving…, Dismissing…, Retiring…, Restoring… or Removing… while a button's action runs.
 - Activity details have a label column (When with the time and chat, Trigger, Prompt, Command, Matched, CMem did, Told Claude) and one block per rule: the rule in bold, Do instead, dim facts and what it listens for.
 - An "added" event keeps the first 100 characters of the prompt, masked, in the local log, so its details can show which prompt brought the rules in. Older events show no Prompt line.
+- The Rules tab can review rules that listen for common words and tighten their triggers, one rule at a time: use a suggestion, edit the words, or keep them. Nothing changes without your OK.
 
 ### Changed
 

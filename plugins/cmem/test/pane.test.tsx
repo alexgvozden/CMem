@@ -72,6 +72,9 @@ function recorder(): { calls: Call[]; handlers: PaneHandlers } {
     'onCmemOnlyKeep',
     'onTryAgain',
     'onActivityScope',
+    'onBroadUse',
+    'onBroadSaveWords',
+    'onBroadKeep',
   ]
   const handlers = Object.fromEntries(
     names.map(name => [name, (...args: unknown[]) => void calls.push([name, ...args])]),
@@ -1732,5 +1735,191 @@ test('clash result editing has the pane to itself; the offer comes back after', 
   expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
   await ui.press({ plugin: OWNER, key: 'clash-result-edit' })
   expect(card(await lines(ui))).toBe(true)
+  await ui.unmount()
+})
+
+/** Rules that listen for common words (step 8.24), demo data only. */
+const BROAD: NonNullable<PaneModel['broad']> = [
+  {
+    id: 'r-1',
+    text: 'Write commit messages in the past tense',
+    words: ['write', 'commit', 'message'],
+    broad: ['write'],
+    suggestions: [
+      { label: 'commit message', words: ['commit message'] },
+      { label: 'commit, message', words: ['commit', 'message'] },
+    ],
+  },
+  {
+    id: 'r-4',
+    text: 'Use pnpm, not npm, in this repo',
+    words: ['use', 'npm', 'install'],
+    broad: ['use', 'install'],
+    suggestions: [{ label: 'npm', words: ['npm'] }],
+  },
+  { id: 'r-2', text: 'Answer in British English', words: ['answer', 'english'], broad: ['answer'], suggestions: [] },
+]
+
+test('common words: a Review line above the filter, then one rule at a time with a count', async ($, on) => {
+  const { ui, calls, box } = await mountView($, on, { ...baseModel(), rules: RULES, broad: BROAD })
+  const list = await lines(ui)
+  show('common words line', list)
+  const at = list.indexOf('3 rules listen for common words [ Review ]')
+  expect(at).toBeGreaterThan(0)
+  expect(list[at + 1]).toBe('Filter: ▏type to filter')
+  expect(rowsOf(list)).toBeLessThanOrEqual(PANE_ROWS)
+
+  await ui.press({ plugin: OWNER, key: 'broad-review' })
+  const open = await lines(ui)
+  show('common words review', open)
+  expect(below(open).slice(1)).toEqual([
+    'Common trigger words · 1 of 3[ Back to list ]',
+    '"Write commit messages in the past tense"',
+    'Listens for: write, commit, message',
+    'Try instead:[ commit message ][ commit, message ]',
+    '[ Edit words ][ Keep ][ Next ]',
+    'Marked words are common. A suggestion or Edit words tightens it · Keep stops asking · Next skips',
+  ])
+  // The common word is marked; the others are not. The first suggestion leads.
+  const marked = await ui.find({ type: 'Text', text: /^write$/ })
+  expect(marked?.props.bold).toBe(true)
+  expect(marked?.props.color).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: /^commit$/ })).toBeUndefined()
+  expect((await ui.find({ key: 'broad-use-0' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ key: 'rules-filter' })).toBeUndefined()
+  expect(rowsOf(open)).toBeLessThanOrEqual(PANE_ROWS)
+
+  // Next goes round; a rule with no suggestion says so.
+  await ui.press({ plugin: OWNER, key: 'broad-next' })
+  const second = await lines(ui)
+  expect(second).toContain('Common trigger words · 2 of 3[ Back to list ]')
+  expect(second).toContain('Listens for: use, npm, install')
+  await ui.press({ plugin: OWNER, key: 'broad-next' })
+  const third = await lines(ui)
+  expect(third).toContain('No tighter words found; Edit words to pick your own.')
+  expect(third.some(line => line.startsWith('Try instead:'))).toBe(false)
+  await ui.press({ plugin: OWNER, key: 'broad-next' })
+  expect(await lines(ui)).toContain('Common trigger words · 1 of 3[ Back to list ]')
+
+  // A rule that leaves the list shows the next one; the count follows.
+  box.model = { ...box.model, broad: BROAD.slice(1) }
+  await ui.redraw()
+  expect(await lines(ui)).toContain('Common trigger words · 1 of 2[ Back to list ]')
+
+  // Back to the list; with one rule left the line says so and there is no Next.
+  await ui.press({ plugin: OWNER, key: 'broad-back' })
+  expect(await ui.find({ key: 'rules-filter' })).toBeDefined()
+  box.model = { ...box.model, broad: BROAD.slice(2) }
+  await ui.redraw()
+  expect(await lines(ui)).toContain('1 rule listens for common words [ Review ]')
+  await ui.press({ plugin: OWNER, key: 'broad-review' })
+  expect(await ui.find({ key: 'broad-next' })).toBeUndefined()
+
+  // With no rule left the review is gone and the list is back.
+  box.model = { ...box.model, broad: undefined }
+  await ui.redraw()
+  const done = await lines(ui)
+  expect(done.some(line => line.includes('common words'))).toBe(false)
+  expect(done).toContain('Filter: ▏type to filter')
+  // Opening, moving and going back change nothing.
+  expect(calls).toEqual([])
+  await ui.unmount()
+})
+
+test('common words: a suggestion, Keep, and Edit words with Save and Cancel', async ($, on) => {
+  const { ui, calls } = await mountView($, on, { ...baseModel(), rules: RULES, broad: BROAD })
+  await ui.press({ plugin: OWNER, key: 'broad-review' })
+  await ui.press({ plugin: OWNER, key: 'broad-use-1' })
+  expect(calls).toEqual([['onBroadUse', 'r-1', ['commit', 'message']]])
+
+  // Keep stops asking about each of the rule's common words.
+  calls.length = 0
+  await ui.press({ plugin: OWNER, key: 'broad-next' })
+  await ui.press({ plugin: OWNER, key: 'broad-keep' })
+  expect(calls).toEqual([
+    ['onBroadKeep', 'r-4', 'use'],
+    ['onBroadKeep', 'r-4', 'install'],
+  ])
+
+  // Edit words: the words in one field; Cancel closes it with no call.
+  calls.length = 0
+  await ui.press({ plugin: OWNER, key: 'broad-edit' })
+  const editing = await lines(ui)
+  show('common words edit', editing)
+  expect(editing).toContain('Words, comma-separated:')
+  expect(editing).toContain('▏use, npm, install')
+  expect(editing[editing.length - 1]).toBe('[ Save ][ Cancel ]')
+  expect(await ui.find({ key: 'broad-keep' })).toBeUndefined()
+  expect(rowsOf(editing)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'broad-words-cancel' })
+  expect(await ui.find({ key: 'broad-words-r-4' })).toBeUndefined()
+  expect(calls).toEqual([])
+
+  // Typed words, then the row's Save: saved, and the field closes.
+  await ui.press({ plugin: OWNER, key: 'broad-edit' })
+  await ui.input({ plugin: OWNER, key: 'broad-words-r-4', text: 'npm, pnpm', kind: 'change' })
+  await ui.press({ plugin: OWNER, key: 'broad-words-save' })
+  expect(calls).toEqual([['onBroadSaveWords', 'r-4', 'npm, pnpm']])
+  expect(await ui.find({ key: 'broad-words-r-4' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('common words: a refused save keeps the field open with what was typed', async ($, on) => {
+  const saves: string[] = []
+  const { ui } = await mountView(
+    $,
+    on,
+    { ...baseModel(), rules: RULES, broad: BROAD },
+    {
+      onBroadSaveWords: (_id: string, text: string) => {
+        saves.push(text)
+        return false
+      },
+    },
+  )
+  await ui.press({ plugin: OWNER, key: 'broad-review' })
+  await ui.press({ plugin: OWNER, key: 'broad-edit' })
+  await ui.input({ plugin: OWNER, key: 'broad-words-r-1', text: ' , ', kind: 'submit' })
+  expect(saves).toEqual([' , '])
+  expect(await ui.find({ key: 'broad-words-r-1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('common words: a long rule and long suggestions fit the pane, one suggestion per row', async ($, on) => {
+  const long = 'Before you write any release notes, read the last three tags and the changelog, and keep the wording plain'
+  const broad: NonNullable<PaneModel['broad']> = [
+    {
+      id: 'r-9',
+      text: `${long}. ${long}.`,
+      words: ['write', 'notes', 'release', 'changelog', 'tags', 'wording', 'plain', 'read', 'keep', 'last'],
+      broad: ['write', 'read', 'keep'],
+      suggestions: [
+        { label: 'write release notes', words: ['write release notes'] },
+        { label: 'release notes, changelog, tags, wording', words: ['release notes', 'changelog', 'tags', 'wording'] },
+        { label: 'notes, release, changelog, tags', words: ['notes', 'release', 'changelog', 'tags'] },
+      ],
+    },
+  ]
+  const model: PaneModel = {
+    ...baseModel(),
+    status: { ...baseModel().status, cmemOnly: null },
+    rules: RULES,
+    broad,
+    cmemOnly: { confirm: null, notice: null },
+  }
+  const { ui } = await mountView($, on, model)
+  await ui.press({ plugin: OWNER, key: 'broad-review' })
+  const drawn = await lines(ui)
+  show('common words long', drawn)
+  expect(drawn).toContain('Try instead:')
+  // With one rule there is no Next, so the hint leaves it out.
+  expect(drawn).toContain('Marked words are common. A suggestion or Edit words tightens it · Keep stops asking')
+  expect(drawn.filter(line => /^\[ .*notes.* \]$/.test(line)).length).toBe(3)
+  const ruleLine = drawn.find(line => line.startsWith('"Before'))!
+  expect(ruleLine.endsWith('…"')).toBe(true)
+  expect(wordRows(ruleLine, COLS)).toBeLessThanOrEqual(3)
+  expect(rowsOf(drawn)).toBeLessThanOrEqual(PANE_ROWS)
+  await ui.press({ plugin: OWNER, key: 'broad-edit' })
+  expect(rowsOf(await lines(ui))).toBeLessThanOrEqual(PANE_ROWS)
   await ui.unmount()
 })

@@ -159,6 +159,8 @@ declare module 'claude-code' {
       missedPrompt: string | null
       /** The running button action's word for the top line (step 8.20), e.g. "Saving…"; in memory only. */
       paneBusy: string | null
+      /** The Rules tab's common-words review (step 8.24): the rule shown by index, and the Edit words field's text while open; null when closed. */
+      broadReview: { index: number; words?: string } | null
       /** The rule a note-clash choice left (step 8.14), shown with Edit until Done; in memory only. */
       clashResult: {
         choice: 'both' | 'note' | 'merge' | 'keep'
