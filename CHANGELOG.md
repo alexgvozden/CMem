@@ -4,6 +4,8 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - When Claude has already written a rule you said into a CLAUDE.md file or a memory note in the same turn, its offer says "Covered by CLAUDE.md" or "Covered by a memory note", with **Save in CMem too** and **Dismiss**.

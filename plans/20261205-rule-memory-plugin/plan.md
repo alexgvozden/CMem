@@ -314,7 +314,7 @@ States:
 
 ## Phase 1: Package, key, rule store and classifier choice
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: `claude plugin validate plugins/cmem` and the store tests pass; a key set in a terminal shows as "key set" in `/cmem-status` without the key appearing in any output, log or file in the repo; and the user reads step 1.4's model report and picks the classifier's primary and fallback (Q9), which are then written to `plugins/cmem/config/models.json`.
 
 ### 1.1 Plugin package and marketplace
@@ -399,7 +399,7 @@ This step needs the key from step 1.2 and nothing from step 1.3. It decides whic
 
 ## Phase 2: Capture loop: hear a rule and offer to save it
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user signs off the first working capture-and-store loop. In a real session a correction-style prompt gives an offer in the pane within about 2 s; Save writes it with the right scope; it is still there after a restart; and a prompt with no rule in it gives no offer.
 
 ### 2.1 Word pre-filter
@@ -448,7 +448,7 @@ Gate: the user signs off the first working capture-and-store loop. In a real ses
 
 ## Phase 3: Apply rules before the action
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user signs off two live replays. With a hard rule "run tests on CI, not locally", a local test command is refused with the do-instead text, a toast and a pane line. A soft rule appears with a prompt that matches it and not with one that does not.
 
 ### 3.1 Rule matching
@@ -498,7 +498,7 @@ Gate: the user signs off two live replays. With a hard rule "run tests on CI, no
 
 ## Phase 4: The CMem pane
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user signs off the pane from screenshots of every state on one review page.
 
 ### 4.1 Pane design
@@ -544,7 +544,7 @@ The pane gets its design first (step 4.1). It splits into a UI part and a functi
 
 ## Phase 5: Review existing auto-memory notes at the start
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user looks at batch 0's offers in the pane and approves the full run, then checks the first clash offers from step 5.3 against the notes. Nothing in this phase changes or deletes a note.
 
 ### 5.1 Auto-memory review job
@@ -606,7 +606,7 @@ Removing notes moved to step 8.1 (Q4 changed). This step only checks and offers;
 
 ## Phase 6: Measure success
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user reads the first weekly stats report and the replay report, and agrees the measures are counted right.
 
 ### 6.1 Event log and stats
@@ -658,7 +658,7 @@ Gate: the user reads the first weekly stats report and the replay report, and ag
 
 ## Phase 7: CMem-only trial
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user turns CMem-only mode on, then works on CMem alone for the trial's length (Q11). At its end the user reads the 6.1 stats report for the trial weeks and either keeps CMem-only (`/cmem-only keep`) or restores auto memory (`/cmem-only off`). Before the trial starts, a restore is shown working once on the real machine.
 
 ### 7.1 CMem-only mode: backup, switch and restore
@@ -685,7 +685,7 @@ This sits after Phase 6 rather than right after steps 5.1 and 5.2, because the t
 
 ## Phase 8: Remove migrated notes when the user chooses
 
-Status: shown 2026-12-06
+Status: done 2026-12-08
 Gate: the user tries Remove and Restore on one proven note.
 
 ### 8.1 Remove migrated notes when the user chooses
@@ -1277,6 +1277,7 @@ Each question has an id and options or a default; the plan goes ahead with the r
 - A review lock across two Claude sessions running at once (the Phase 5 review; one session is single-flight from step 5-fix2).
 - One meaning for `--reprocess` in `model-compare.ts` and `replay.ts`, and failed answers kept raw in `replay.ts` (Phase 6 review; `replay.ts` follows long-jobs.md, and `model-compare.ts` is a done step).
 - A spawned real-Node test of `cmem-only.mjs` against a temp home, covering the realpath check, the real file I/O and Windows paths (Phase 7 review; the tests use the in-memory seams).
+- A new CMem-only trial that is kept, so notes become proven and Phase 8's Remove can be tried on real notes (the 2026-12-05 trial ended restored; the user signed off Phases 7 and 8 without it on 2026-12-08).
 
 ## Where the run stands
 
@@ -1394,3 +1395,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-08: 8.22 and 8.23 landed on main (ed17758): automatic messages get no rules, and each rule is added once per context, again after /clear or a main compaction; 384 tests pass.
 
 2026-12-08: 8.24 landed on main (1d85efa, 9424ff9): the Rules tab shows how many rules listen for common words, and Review goes through them one at a time (use a suggestion, edit the words, keep, next); 400 tests pass. Its pictures are mockups from the test kit, not real terminal shots, and are on a review page for the user. Not pushed or released.
+
+2026-12-08: 8.13 landed on main (e8ead7c, Opus medium): a live offer whose rule Claude wrote into a CLAUDE.md or memory file in the same turn shows "Covered by CLAUDE.md" or "Covered by a memory note", with Save in CMem too and Dismiss; word overlap first, one classifier call only when unclear; 408 tests pass. The user signed off Phases 1 to 8 (done 2026-12-08), Phases 7 and 8 without a kept trial (a new trial is in Later), and approved the push and the v0.3.0 release, made the same day with 8.13 to 8.24. Every step is done. Open: the user's answers to the 8.24 review page.
