@@ -1390,3 +1390,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-08: the user approved the 8.17, 8.18 and 8.21 review pages with no renames; main pushed to GitHub up to a990d24 after a clean key scan; no release yet.
 
 2026-12-08: Plan updated with /ag:plan: 8.22 (no rules added to automatic messages), 8.23 (each rule added once per context) and 8.24 (review common trigger words on the Rules tab, 8.24-fn and 8.24-ui), from the token check; Q20 added, default A. Next: build 8.22, 8.23, then 8.24.
+
+2026-12-08: 8.22 and 8.23 landed on main (ed17758): automatic messages get no rules, and each rule is added once per context, again after /clear or a main compaction; 384 tests pass. 8.24-fn is being built on branch step-8.24. Not pushed or released.
