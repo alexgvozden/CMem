@@ -1111,6 +1111,57 @@ From the user's trial after 8.20 (2026-12-06): "please format this better so I a
 - Size: M
 - Status: done 2026-12-07
 
+### 8.22 No rules added to automatic messages
+
+From the token check of 2026-12-08 (report item 3.1, chosen by the user): 43 of the 51 rule blocks that logged a prompt went into a `<task-notification>` message, not into something the person typed. The prompt hook (`hooks/register.tsx:923` `prompt.submit`) skips only slash commands (`input.command`).
+
+- Files: `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/inject.ts`, `plugins/cmem/test/inject.test.ts`, CHANGELOG
+- Acceptance:
+  - A pure `isAutomatic(text, isMeta)` in `src/inject.ts` is true when `isMeta` is true, or when the text, leading whitespace left out, starts with `<task-notification>`, `<local-command` or `<command-`.
+  - For such a prompt the hook adds no rule block and writes no `rule_injected` event; capture runs as before. Hard rules on tool calls (`tool.call`) do not change.
+  - Tests: each of the three openings, with and without leading whitespace, and `isMeta` give no block; a typed prompt that mentions `<task-notification>` later in its text still gets its block.
+- Size: S
+- Status: todo
+
+### 8.23 Each rule is added once per context
+
+From the same check (item 3.2): 127 of 508 rule lines added (25%) were already in the context from an earlier prompt of the same chat.
+
+- Files: `plugins/cmem/hooks/register.tsx`, `plugins/cmem/src/inject.ts`, `plugins/cmem/test/inject.test.ts`, CHANGELOG
+- Acceptance:
+  - The hook keeps, in module memory, a key for each rule it added in this context: the rule's id, text and do-instead, so a rule edited mid-chat is added again in its new words.
+  - Matched rules whose key is already kept are left out before `buildRuleBlock`; when none are left, no block and no event. The `rule_injected` event lists only the rules added.
+  - The kept keys are cleared on every `session.start` (start, clear, resume, compact) and after a `session.compact` of the main conversation (no `agentId`, trigger not `precompute`), so a rule comes back once it may have left the context.
+  - Hard rules on tool calls do not change.
+  - Tests: a rule matched by two prompts is added once; after a session start or a main compaction it is added again; a subagent's compaction or a `precompute` does not clear; an edited rule is added again.
+- Size: S
+- Status: todo
+
+### 8.24 Rules with common trigger words get tighter triggers
+
+From the same check (item 3.4): the words that set off most blocks are common single words (run 54, tests 49, APPDATA 30, prompt 29, design 27, UI 26, notification 23). The user wants the pane to show the rules that listen for such a word and suggest a more specific trigger, changed only with their OK for each rule. A rule's trigger words are `when.words`, matched whole-word and case-blind (`src/match.ts:67` `wordMatches`; a two-word trigger matches as a phrase); the pane edits only a rule's text today (`src/pane-actions.ts:1383` `updateRule`).
+
+#### 8.24-fn Find broad words and suggest tighter ones
+
+- Files: `plugins/cmem/src/broad.ts` (new), `plugins/cmem/src/pane-actions.ts`, `plugins/cmem/types/index.d.ts`, `plugins/cmem/test/broad.test.ts` (new), `plugins/cmem/test/pane-actions.test.ts`
+- Acceptance:
+  - A trigger word is broad when it is one word (no space) and either is on a fixed list in `src/broad.ts` (at least: run, test, tests, prompt, design, ui, notification, report, key, link, chat, verify, decision, spec, research, planning, plan, build, check, fix, file, page, review) or set off 10 or more `rule_injected` events in the last 14 days.
+  - `broadRules(rules, events, kept, now)` lists each active rule with a broad word that is not kept, with its broad words and up to three suggestions: two-word phrases from the rule's text or do-instead that hold the broad word (the other word not a stopword), else the rule's other words with the broad one left out. A rule whose only trigger is broad and has no phrase gets no suggestion.
+  - Pane actions: **Use** (replace the rule's words with the picked suggestion), **Save words** (words typed in a field, comma-separated), **Keep** (the broad word stays and is not shown again; kept per rule id and word in `<root>/broad-kept.json`). Use and Save words write `when.words` (and `when.match` when it was made from the words), refuse an empty word list on a rule with no tool, pattern or every-prompt trigger (toast "A rule needs at least one trigger word."), and log `rule_edited` with change `words`.
+  - Tests with demo rules only: the list, the event count, phrase suggestions, the kept file, the three actions, the empty-words refusal.
+- Size: M
+- Status: todo
+
+#### 8.24-ui Review common triggers on the Rules tab
+
+- Files: `plugins/cmem/src/pane.tsx`, `plugins/cmem/test/pane.test.tsx`, CHANGELOG
+- Acceptance:
+  - With any broad rule, the Rules tab shows a line above the filter: `N rules listen for common words [ Review ]`.
+  - Review shows one rule at a time, as the clash review does: its text, `Listens for` its words with the broad ones marked, each suggestion as a button, `[ Edit words ]` (a field filled with the words), `[ Keep ]` and `[ Next ]`, with a count (`2 of 7`). Nothing changes without a press.
+  - Tests with demo data; screenshots of a real terminal session at about 160 and 100 columns, the review open, on a review page.
+- Size: M
+- Status: todo
+
 ## How this plan is run
 
 1. **Status** is the mark on each step's `- Status:` line and on each phase's `Status:` line: a step sets its own mark in its own commit; the main thread sets a phase's mark at its close and rewrites "Where the run stands" at each landing. No other list is kept. `.claude/goal-progress.json` gets a new `updated` and one `log` line when a step or a part starts, when a subagent ends and at each commit, so the band never goes an hour without a line; a builder's description starts with its step id ("4.2-ui: pane layout"), and a job in `running` names its `step`, so the band shows the step in progress before its mark lands from a worktree.
@@ -1210,6 +1261,9 @@ Each question has an id and options or a default; the plan goes ahead with the r
   - A. Leave them as built (recommended)
   - B. Add a two-line summary at the top of each report: what the week or run shows in words, and, in the model check, why the plugin's pick differs (fix step)
   - **Answer 2026-12-06:** A (Leave them as built)
+- **Q20.** Where 8.24's tighter triggers come from. Default: A.
+  - A. Worked out locally from the rule's own words, free and instant; the person can type their own (recommended)
+  - B. Asked from the classifier on OpenRouter, a small paid call per rule
 
 ## Later
 
@@ -1334,3 +1388,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-08: fix merged into main: after checking a prompt, capture cleared its status line entry with an empty string, which left a bare "cmem:" in every chat; it now clears with undefined. 378 tests pass, validate passes. Not pushed.
 
 2026-12-08: the user approved the 8.17, 8.18 and 8.21 review pages with no renames; main pushed to GitHub up to a990d24 after a clean key scan; no release yet.
+
+2026-12-08: Plan updated with /ag:plan: 8.22 (no rules added to automatic messages), 8.23 (each rule added once per context) and 8.24 (review common trigger words on the Rules tab, 8.24-fn and 8.24-ui), from the token check; Q20 added, default A. Next: build 8.22, 8.23, then 8.24.
