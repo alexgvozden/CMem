@@ -86,6 +86,26 @@ export type Offer = {
   contradicts?: true
 }
 
+/** A tighter trigger for a rule with a common word (step 8.24): what to show, and the words Use writes. */
+export type BroadSuggestion = {
+  /** The phrase, or the words joined with ", " when the broad word is only left out. */
+  label: string
+  /** The rule's whole new `when.words`. */
+  words: string[]
+}
+
+/** A rule that listens for a common word (step 8.24), for the Rules tab's review. */
+export type BroadRule = {
+  id: string
+  text: string
+  /** All its trigger words, as saved. */
+  words: string[]
+  /** The ones that are broad and not kept, as saved. */
+  broad: string[]
+  /** Up to three; empty when none could be worked out. */
+  suggestions: BroadSuggestion[]
+}
+
 /** The values the plugin keeps in the session's own state. */
 declare module 'claude-code' {
   interface PluginState {

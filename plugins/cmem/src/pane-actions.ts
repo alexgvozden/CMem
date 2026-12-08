@@ -37,6 +37,7 @@ import {
   writeFirstRunDecline,
 } from './review'
 import type { ClashRecord, NoteClashEvent, ReviewEvent, ReviewFlags, ReviewSummary, Stage } from './review'
+import { broadRules, cleanWords, keepBroadWord, parseWords, readBroadKept } from './broad'
 import { hasToolCondition, matchTool, patternFromWords } from './match'
 import type { ToolCall } from './match'
 import type {
@@ -85,7 +86,7 @@ export type PaneEvent =
   | { type: 'rule_retired'; ruleId: string }
 
 /** What a Rules-tab edit changed. */
-export type RuleChange = 'text' | 'hard' | 'soft'
+export type RuleChange = 'text' | 'hard' | 'soft' | 'words'
 
 /** One line of `events.jsonl`: a capture or pane event, with the time the hook added. */
 export type PaneEventLine = (CaptureEvent | PaneEvent | ReviewEvent | NoteClashEvent) & {
@@ -416,7 +417,15 @@ export type PaneModelDeps = {
    * a cached one still shows. Needs `notes` for its files.
    */
   resolve?: PaneResolveDeps
+  /**
+   * Where `broad-kept.json` is read (step 8.24); without it, `notes`' file system and root.
+   * Without either, no word counts as kept.
+   */
+  broadKept?: BroadKeptFiles
 }
+
+/** The store root and its file system, for `broad-kept.json` (step 8.24). */
+export type BroadKeptFiles = { fs: Pick<FileSystem, 'read' | 'write' | 'exists' | 'rename'>; root: string }
 
 /**
  * Asks Claude for clash fixes (step 8.16). `background` runs the queue off the pane's draw
@@ -1029,6 +1038,11 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
       model.clashResult = { choice: left.choice, ruleId: left.ruleId, text: rule.text } satisfies PaneClashResult
     }
   }
+  // Step 8.24: rules that listen for a common word, with tighter words worked out locally.
+  const keptFiles = deps.broadKept ?? deps.notes
+  const kept = keptFiles === undefined ? {} : await readBroadKept(keptFiles.fs, keptFiles.root)
+  const broad = broadRules([...activeUser, ...activeProject], deps.events, kept, deps.now)
+  if (broad.length > 0) model.broad = broad
   return model
 }
 
@@ -1098,6 +1112,8 @@ export type PaneActionDeps = {
   tryAgain?: () => void | Promise<void>
   /** Ask Claude to change a rule while editing: `$.model.complete` in the hook; without it Ask fails with a reason. */
   complete?: ImproveComplete
+  /** Where Keep writes `broad-kept.json` (step 8.24); without it, `notes`' files; without either, Keep does nothing. */
+  broadKept?: BroadKeptFiles
 }
 
 /** What Remove note and Restore need: the check, the files and the trial. */
@@ -1191,6 +1207,9 @@ export function ruleIdFor(offerId: string): string {
 
 /** What a person sees when they save a rule with no text. */
 export const EMPTY_TEXT_TOAST = 'A rule needs some text.'
+
+/** Use or Save words left a rule with nothing to fire on (step 8.24). */
+export const EMPTY_WORDS_TOAST = 'A rule needs at least one trigger word.'
 
 function scopeOf(offer: Offer, overrides: Record<string, RuleScope>): RuleScope {
   return overrides[offer.id] ?? offer.draft.scope ?? 'user'
@@ -1396,6 +1415,47 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
     // Step 8.7: the id and what changed, never the text.
     await settle({ type: 'rule_edited', ruleId: id, change: 'text' })
     return true
+  }
+
+  /**
+   * Step 8.24: a rule's new trigger words. The pattern follows when it was made
+   * from the old words; an empty list is refused when nothing else would fire it.
+   */
+  const setWords = async (id: string, words: string[]): Promise<boolean> => {
+    const rule = await ruleWithQuery(id)
+    if (rule === undefined) return false
+    const when: RuleWhen = { ...(rule.when ?? {}) }
+    const oldWords = when.words ?? []
+    const matchFromWords = when.match !== undefined && oldWords.length > 0 && when.match === patternFromWords(oldWords)
+    if (words.length === 0) {
+      // A pattern made from the words would go with them, so that is refused too:
+      // a hard rule on Bash would then refuse every call.
+      const otherTrigger =
+        (when.tools ?? []).length > 0 || when.always === true || (when.match ?? '').trim() !== ''
+      if (matchFromWords || !otherTrigger) {
+        await toast(EMPTY_WORDS_TOAST)
+        return false
+      }
+      delete when.words
+    } else {
+      when.words = words
+      if (matchFromWords) when.match = patternFromWords(words)
+    }
+    const updated = await deps.store.updateRule(queryOf(rule), id, { when })
+    if (updated === undefined) {
+      await redraw()
+      return false
+    }
+    // The id and what changed, never the words.
+    await settle({ type: 'rule_edited', ruleId: id, change: 'words' })
+    return true
+  }
+
+  const keepBroad = async (id: string, word: string): Promise<void> => {
+    const files = deps.broadKept ?? deps.notes
+    if (files === undefined) return
+    await keepBroadWord(files.fs, files.root, id, word)
+    await redraw()
   }
 
   /** True when `removed/` holds this rule's note, so Restore must stay on show. */
@@ -1814,6 +1874,9 @@ export function paneHandlers($: EngineInterface, deps: PaneActionDeps): PaneHand
         else await settle({ type: 'rule_edited', ruleId: id, change: hard ? 'hard' : 'soft' })
       }),
     onRuleRetire: id => guarded($, () => oneNoteAtATime(busyWith($, 'Retiring…', () => retireRule(id)))),
+    onBroadUse: (ruleId, words) => guarded($, () => setWords(ruleId, cleanWords(words))),
+    onBroadSaveWords: (ruleId, text) => guarded($, () => setWords(ruleId, parseWords(text))),
+    onBroadKeep: (ruleId, word) => guarded($, () => keepBroad(ruleId, word)),
     onRestore: id => guarded($, () => oneNoteAtATime(busyWith($, 'Restoring…', () => restoreAction(id)))),
     onRemoveAllProven: () => guarded($, () => oneNoteAtATime(busyWith($, 'Removing…', removeAllProven))),
     onRemoveNote: (id, confirmed) => guarded($, () => oneNoteAtATime(

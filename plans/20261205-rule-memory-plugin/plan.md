@@ -1150,7 +1150,7 @@ From the same check (item 3.4): the words that set off most blocks are common si
   - Pane actions: **Use** (replace the rule's words with the picked suggestion), **Save words** (words typed in a field, comma-separated), **Keep** (the broad word stays and is not shown again; kept per rule id and word in `<root>/broad-kept.json`). Use and Save words write `when.words` (and `when.match` when it was made from the words), refuse an empty word list on a rule with no tool, pattern or every-prompt trigger (toast "A rule needs at least one trigger word."), and log `rule_edited` with change `words`.
   - Tests with demo rules only: the list, the event count, phrase suggestions, the kept file, the three actions, the empty-words refusal.
 - Size: M
-- Status: todo
+- Status: done 2026-12-08
 
 #### 8.24-ui Review common triggers on the Rules tab
 

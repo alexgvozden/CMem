@@ -1,7 +1,9 @@
 import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { buildPaneModel, errorHelp, paneHandlers, readPaneState, retryClashFixes, setFirstRunOffer, whenWords } from '../src/pane-actions'
+import { buildPaneModel, EMPTY_WORDS_TOAST, errorHelp, paneHandlers, readPaneState, retryClashFixes, setFirstRunOffer, whenWords } from '../src/pane-actions'
+import { broadKeptPath } from '../src/broad'
+import { patternFromWords } from '../src/match'
 import type { NoteRemoveDeps, PaneActionDeps, PaneActionStore, PaneEvent, PaneEventLine } from '../src/pane-actions'
 import { firstRunPath, manifestPath, readFirstRunDecline, sha256Hex } from '../src/review'
 import type { ReviewSummary } from '../src/review'
@@ -1726,4 +1728,111 @@ test('an added row names the matched words, or every prompt, and each rule with 
   expect(one).toContain('Rule: Answer in short lines.')
   expect(one[one.indexOf('Rule: Answer in short lines.') + 1]?.startsWith('on every prompt · ')).toBe(true)
   expect(one).toContain('Listens for: Every prompt')
+})
+
+// Step 8.24: rules with a broad trigger word, and Use, Save words and Keep. Demo rules only.
+
+const BROAD_RULE = rule({
+  id: 'r-b',
+  text: 'Write the release plan in a table.',
+  when: { words: ['plan', 'table'] },
+})
+
+test('8.24: the model lists a rule with a broad word and its suggestions; a kept word hides it', async () => {
+  const files = new Map<string, string>()
+  const fs = memFs(files)
+  const deps = {
+    store: lists([], [BROAD_RULE, rule({ id: 'r-q', text: 'Keep lint quiet.', when: { words: ['lint'] } })]),
+    settings: SETTINGS,
+    key: NOT_SET,
+    events: [] as PaneEventLine[],
+    now: NOW,
+    broadKept: { fs, root: ROOT },
+  }
+  const model = await buildPaneModel(deps)
+  expect(model.broad).toEqual([
+    {
+      id: 'r-b',
+      text: 'Write the release plan in a table.',
+      words: ['plan', 'table'],
+      broad: ['plan'],
+      suggestions: [{ label: 'release plan', words: ['release plan', 'table'] }],
+    },
+  ])
+
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store: openStore({ fs, root: ROOT }), log: collect().log, broadKept: { fs, root: ROOT } })
+  await handlers.onBroadKeep('r-b', 'plan')
+  expect(readJson(files, broadKeptPath(ROOT))).toEqual({ 'r-b': ['plan'] })
+  expect((await buildPaneModel(deps)).broad).toBeUndefined()
+})
+
+test('8.24: Use writes the picked words and the pattern made from them, and logs the change', async () => {
+  const files = new Map<string, string>()
+  const old = { ...BROAD_RULE, when: { tools: ['Bash'], words: ['plan', 'table'], match: patternFromWords(['plan', 'table']) } }
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([old]))
+  const log = collect()
+  const { engine, invalidated } = fakeEngine()
+  const handlers = paneHandlers(engine, { store: openStore({ fs: memFs(files), root: ROOT }), log: log.log })
+
+  await handlers.onBroadUse('r-b', ['release plan', 'table'])
+  const [saved] = readJson<Rule[]>(files, userRulesPath(ROOT))
+  expect(saved?.when).toEqual({ tools: ['Bash'], words: ['release plan', 'table'], match: patternFromWords(['release plan', 'table']) })
+  expect(log.events).toEqual([{ type: 'rule_edited', ruleId: 'r-b', change: 'words' }])
+  expect(JSON.stringify(log.events)).not.toMatch(/release/)
+  expect(invalidated()).toBeGreaterThan(0)
+})
+
+test('8.24: Save words takes a comma list and keeps a pattern not made from the words', async () => {
+  const files = new Map<string, string>()
+  const old = { ...BROAD_RULE, when: { tools: ['Bash'], words: ['plan'], match: 'demo-plan' } }
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([old]))
+  const log = collect()
+  const { engine } = fakeEngine()
+  const handlers = paneHandlers(engine, { store: openStore({ fs: memFs(files), root: ROOT }), log: log.log })
+
+  await handlers.onBroadSaveWords('r-b', ' release plan , roadmap,, Roadmap ')
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.when).toEqual({
+    tools: ['Bash'],
+    words: ['release plan', 'roadmap'],
+    match: 'demo-plan',
+  })
+  // Its own pattern still fires it, so no words at all is allowed here.
+  await handlers.onBroadSaveWords('r-b', ' ')
+  expect(readJson<Rule[]>(files, userRulesPath(ROOT))[0]?.when).toEqual({ tools: ['Bash'], match: 'demo-plan' })
+  expect(log.events).toEqual([
+    { type: 'rule_edited', ruleId: 'r-b', change: 'words' },
+    { type: 'rule_edited', ruleId: 'r-b', change: 'words' },
+  ])
+})
+
+test('8.24: an empty word list is refused when nothing else would fire the rule', async () => {
+  const files = new Map<string, string>()
+  const fromWords = { ...BROAD_RULE, id: 'r-m', when: { tools: ['Bash'], words: ['plan'], match: patternFromWords(['plan']) } }
+  files.set(norm(userRulesPath(ROOT)), JSON.stringify([BROAD_RULE, fromWords]))
+  const before = files.get(norm(userRulesPath(ROOT)))
+  const log = collect()
+  const { engine, toasts } = fakeEngine()
+  const handlers = paneHandlers(engine, { store: openStore({ fs: memFs(files), root: ROOT }), log: log.log })
+
+  await handlers.onBroadSaveWords('r-b', ' , ')
+  await handlers.onBroadUse('r-b', [])
+  // The pattern was made from the words, so it would go with them.
+  await handlers.onBroadSaveWords('r-m', '')
+  expect(toasts).toEqual([EMPTY_WORDS_TOAST, EMPTY_WORDS_TOAST, EMPTY_WORDS_TOAST])
+  expect(EMPTY_WORDS_TOAST).toBe('A rule needs at least one trigger word.')
+  expect(files.get(norm(userRulesPath(ROOT)))).toBe(before)
+  expect(log.events).toEqual([])
+})
+
+test('8.24: Keep falls back to the notes files and does nothing without any', async () => {
+  const files = new Map<string, string>()
+  const { engine } = fakeEngine()
+  const store = openStore({ fs: memFs(files), root: ROOT })
+  await paneHandlers(engine, { store, log: collect().log }).onBroadKeep('r-b', 'plan')
+  expect(files.has(norm(broadKeptPath(ROOT)))).toBe(false)
+
+  const notes = { fs: memFs(files), root: ROOT } as unknown as NoteRemoveDeps
+  await paneHandlers(engine, { store, log: collect().log, notes }).onBroadKeep('r-b', 'Plan')
+  expect(readJson(files, broadKeptPath(ROOT))).toEqual({ 'r-b': ['plan'] })
 })

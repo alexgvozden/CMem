@@ -13,7 +13,7 @@ import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, RenderInput, RenderSurface } from 'claude-code'
 
 import { maskKeys } from './key'
-import type { OfferKind, RuleScope } from '../types'
+import type { BroadRule, OfferKind, RuleScope } from '../types'
 
 /** The rows the pane fits in, status line and tab row included. */
 export const PANE_ROWS = 24
@@ -227,6 +227,8 @@ export type PaneModel = {
   toolNotice?: PaneToolNotice
   /** The rule a note-clash choice left (step 8.14), on the Offers tab until Done; absent or null, not drawn. */
   clashResult?: PaneClashResult
+  /** Rules that listen for a common word (step 8.24), in the Rules tab's order; absent or empty, nothing to review. */
+  broad?: BroadRule[]
 }
 
 /** A note clash's choice: Both apply, Use the note, Merge, or Keep the rule. */
@@ -286,6 +288,12 @@ export type PaneHandlers = {
   onRuleSetHard: (ruleId: string, hard: boolean) => Act
   /** Rules: Retire. */
   onRuleRetire: (ruleId: string) => Act
+  /** Common words (step 8.24): Use, with the picked suggestion's `words`. */
+  onBroadUse: (ruleId: string, words: string[]) => EditAct
+  /** Common words: Edit words' save, with the field's text, comma-separated. */
+  onBroadSaveWords: (ruleId: string, text: string) => EditAct
+  /** Common words: Keep, so this word on this rule is not shown again. */
+  onBroadKeep: (ruleId: string, word: string) => Act
   /** Rules: Restore a removed note. */
   onRestore: (ruleId: string) => Act
   /** Rules: Remove all proven. */

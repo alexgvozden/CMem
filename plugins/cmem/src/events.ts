@@ -32,7 +32,7 @@ export type CMemEvent =
   | { type: 'rule_denied'; ruleId: string; tool?: string; command?: string }
   | { type: 'rule_repeated'; ruleId: string }
   /** A Rules-tab change (step 8.7): never the rule's text. */
-  | { type: 'rule_edited'; ruleId: string; change: 'text' | 'hard' | 'soft' }
+  | { type: 'rule_edited'; ruleId: string; change: 'text' | 'hard' | 'soft' | 'words' }
   | { type: 'rule_retired'; ruleId: string }
   /** `detail`: how long it waited, the models tried and the request's size; never prompt text. */
   | { type: 'classify_timeout'; detail?: string }
