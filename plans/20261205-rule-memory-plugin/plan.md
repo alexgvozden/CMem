@@ -1391,4 +1391,6 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 
 2026-12-08: Plan updated with /ag:plan: 8.22 (no rules added to automatic messages), 8.23 (each rule added once per context) and 8.24 (review common trigger words on the Rules tab, 8.24-fn and 8.24-ui), from the token check; Q20 added, default A. Next: build 8.22, 8.23, then 8.24.
 
-2026-12-08: 8.22 and 8.23 landed on main (ed17758): automatic messages get no rules, and each rule is added once per context, again after /clear or a main compaction; 384 tests pass. 8.24-fn is being built on branch step-8.24. Not pushed or released.
+2026-12-08: 8.22 and 8.23 landed on main (ed17758): automatic messages get no rules, and each rule is added once per context, again after /clear or a main compaction; 384 tests pass.
+
+2026-12-08: 8.24 landed on main (1d85efa, 9424ff9): the Rules tab shows how many rules listen for common words, and Review goes through them one at a time (use a suggestion, edit the words, keep, next); 400 tests pass. Its pictures are mockups from the test kit, not real terminal shots, and are on a review page for the user. Not pushed or released.
