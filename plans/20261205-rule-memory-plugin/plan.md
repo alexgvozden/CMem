@@ -1121,7 +1121,7 @@ From the token check of 2026-12-08 (report item 3.1, chosen by the user): 43 of 
   - For such a prompt the hook adds no rule block and writes no `rule_injected` event; capture runs as before. Hard rules on tool calls (`tool.call`) do not change.
   - Tests: each of the three openings, with and without leading whitespace, and `isMeta` give no block; a typed prompt that mentions `<task-notification>` later in its text still gets its block.
 - Size: S
-- Status: todo
+- Status: done 2026-12-08
 
 ### 8.23 Each rule is added once per context
 
@@ -1135,7 +1135,7 @@ From the same check (item 3.2): 127 of 508 rule lines added (25%) were already i
   - Hard rules on tool calls do not change.
   - Tests: a rule matched by two prompts is added once; after a session start or a main compaction it is added again; a subagent's compaction or a `precompute` does not clear; an edited rule is added again.
 - Size: S
-- Status: todo
+- Status: done 2026-12-08
 
 ### 8.24 Rules with common trigger words get tighter triggers
 

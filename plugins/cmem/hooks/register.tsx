@@ -9,7 +9,7 @@ import type { CMemEvent } from '../src/events'
 import { guardCall } from '../src/guard'
 import { instructionRoots, readInstructions, stampFromListing } from '../src/instructions'
 import type { InstructionsFs, StampEntry } from '../src/instructions'
-import { buildRuleBlock } from '../src/inject'
+import { buildRuleBlock, isAutomatic, notYetAdded, ruleKey } from '../src/inject'
 import { KEY_TIMEOUT_MS, maskKeys, resolveKey } from '../src/key'
 import type { KeyState } from '../src/key'
 import { matchedWords, matchPrompt } from '../src/match'
@@ -219,6 +219,12 @@ const MAX_SESSION_CALLS = 20
 
 /** The session's last tool calls, newest last; in memory only, never written. */
 let sessionCalls: ToolCall[] = []
+
+/**
+ * Step 8.23: the keys (`ruleKey`) of the soft rules added in this context, so
+ * each is added once; cleared on a session start and a main compaction.
+ */
+const keptRuleKeys = new Set<string>()
 
 /**
  * Records one tool call for Make hard's dry match: its tool and the call's
@@ -833,6 +839,8 @@ export const register: Register = on => {
     ownToolsState = undefined
     // The tool calls Make hard may dry-match belong to this session alone.
     sessionCalls = []
+    // Step 8.23: a new, cleared, resumed or compacted context holds no added rule yet.
+    keptRuleKeys.clear()
     // A new session has its own id for the events it writes (step 8.17).
     sessionIdState = undefined
     // A new session may name another folder: look the project and store up again.
@@ -931,10 +939,18 @@ export const register: Register = on => {
     let injected: Rule[] = []
     let words: string[] = []
     let root: string | undefined
+    // Step 8.22: a message nobody typed (a task notification, a command's output,
+    // an engine note) gets no rules; capture below still runs as before.
+    let automatic = false
+    try {
+      automatic = isAutomatic(input.text, e.isMeta === true)
+    } catch {
+      automatic = false
+    }
     try {
       homePath ??= await resolveHome($)
       root = cmemRoot()
-      if (root) {
+      if (root && !automatic) {
         const fs = fsOf($)
         const project = await projectFor($, sessionCwd)
         const store = await storeFor(root, fs)
@@ -942,11 +958,13 @@ export const register: Register = on => {
           ...(await store.listRules({ scope: 'user' })),
           ...(project ? await store.listRules({ scope: 'project', project }) : []),
         ]
-        const matched = matchPrompt(rules, input.text, project)
+        // Step 8.23: a rule already added in this context is not added again.
+        const matched = notYetAdded(matchPrompt(rules, input.text, project), keptRuleKeys)
         const built = buildRuleBlock(matched)
         if (built) {
           const byId = new Map(matched.map(rule => [rule.id, rule]))
           injected = built.ruleIds.map(id => byId.get(id)).filter((rule): rule is Rule => rule !== undefined)
+          for (const rule of injected) keptRuleKeys.add(ruleKey(rule))
           words = matchedWords(injected, input.text)
           entered = { ...input, context: [...(input.context ?? []), built.block] } as typeof e
         }
@@ -986,6 +1004,19 @@ export const register: Register = on => {
 
     startCapture($, { text: e.text, isMeta: e.isMeta })
 
+    return result
+  })
+
+  // Step 8.23: once the main conversation is compacted, an added rule may have
+  // left the context, so it may be added again. A subagent's compaction and a
+  // precompute leave the main context as it is.
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    try {
+      if (e.agentId === undefined && e.trigger !== 'precompute') keptRuleKeys.clear()
+    } catch {
+      // Never fail a compaction.
+    }
     return result
   })
 

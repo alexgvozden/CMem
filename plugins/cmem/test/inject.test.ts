@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { MAX_CHARS, MAX_RULES, buildRuleBlock } from '../src/inject'
+import { MAX_CHARS, MAX_RULES, buildRuleBlock, isAutomatic, notYetAdded, ruleKey } from '../src/inject'
 import { slug } from '../src/paths'
 import type { Rule } from '../types'
 
@@ -75,6 +75,7 @@ function sandbox(on: Parameters<typeof mock.clock>[0], files: Map<string, string
     seen.push({ text: e.text, context: e.context, command: e.command })
     return { text: e.text }
   })
+  on('session.compact', (_, e) => ({ messages: e.messages }))
   on('command.register', (_, e) => ({ value: { command: e.name, description: e.description ?? '' } }))
   on('fs.exists', (_, e) => ({ value: files.has(norm(e.path)) }))
   on('fs.read', (_, e) => ({ value: files.get(norm(e.path)) ?? '' }))
@@ -229,4 +230,133 @@ test('a prompt that matches nothing carries no added context', async ($, on) => 
 
   const userRules = JSON.parse(files.get(USER_FILE) ?? '[]') as Rule[]
   expect(userRules.every(item => item.stats.injected === 0)).toBe(true)
+})
+
+test('isAutomatic: the three openings, with or without leading whitespace, and isMeta (step 8.22)', () => {
+  for (const opening of ['<task-notification>', '<local-command-stdout>', '<command-name>']) {
+    expect(isAutomatic(`${opening}x`, false)).toBe(true)
+    expect(isAutomatic(`  \n\t${opening}x`, false)).toBe(true)
+  }
+  expect(isAutomatic('please deploy the site', true)).toBe(true)
+  expect(isAutomatic('please deploy the site', false)).toBe(false)
+  expect(isAutomatic('why did <task-notification> come in? deploy it', false)).toBe(false)
+})
+
+test('notYetAdded leaves out kept rules; an edited rule is new again (step 8.23)', () => {
+  const first = rule({ id: 'r-a', text: 'Old words.' })
+  const kept = new Set([ruleKey(first)])
+  expect(notYetAdded([first], kept)).toEqual([])
+  const edited = rule({ id: 'r-a', text: 'New words.' })
+  expect(notYetAdded([edited], kept)).toEqual([edited])
+  const withInstead = rule({ id: 'r-a', text: 'Old words.', instead: 'Do this.' })
+  expect(notYetAdded([withInstead], kept)).toEqual([withInstead])
+})
+
+const SUMMARY = [{ role: 'user' as const, text: 'summary', toolUses: [] }]
+
+async function settle(clock: { settle: () => Promise<unknown> }): Promise<void> {
+  for (let i = 0; i < 40; i++) await clock.settle()
+}
+
+function injectedEvents(files: Map<string, string>) {
+  return events(files).filter(event => event.type === 'rule_injected')
+}
+
+test('an automatic message gets no block and no event (step 8.22)', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const seen = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: '<task-notification>deploy finished</task-notification>' })
+  await $.prompt.submit({ text: '\n  <local-command-stdout>deploy</local-command-stdout>' })
+  await $.prompt.submit({ text: '<command-name>deploy</command-name>' })
+  await settle(clock)
+
+  expect(seen).toHaveLength(3)
+  for (const item of seen) expect(item.context ?? []).toHaveLength(0)
+  expect(injectedEvents(files)).toHaveLength(0)
+
+  // A typed prompt that names a notification later in its text still gets its block.
+  await $.prompt.submit({ text: 'about that <task-notification>: deploy again' })
+  await settle(clock)
+  expect(seen[3]?.context).toHaveLength(1)
+  expect(injectedEvents(files)).toHaveLength(1)
+})
+
+test('a rule matched by two prompts is added once per context (step 8.23)', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const seen = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'please deploy the site' })
+  await settle(clock)
+  await $.prompt.submit({ text: 'deploy it again, and lint' })
+  await settle(clock)
+
+  expect(seen[0]?.context).toHaveLength(1)
+  // Only the rule not yet added rides with the second prompt.
+  expect(seen[1]?.context).toHaveLength(1)
+  expect(seen[1]?.context?.[0]).toContain('Lint before commit.')
+  expect(seen[1]?.context?.[0]).not.toContain('Deploy only from main.')
+  const injected = injectedEvents(files)
+  expect(injected).toHaveLength(2)
+  expect(injected[1]?.ruleIds).toEqual(['r-lint'])
+
+  // Nothing new: no block and no event.
+  await $.prompt.submit({ text: 'deploy, deploy, lint' })
+  await settle(clock)
+  expect(seen[2]?.context ?? []).toHaveLength(0)
+  expect(injectedEvents(files)).toHaveLength(2)
+
+  // A new session start clears the kept keys.
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'please deploy the site' })
+  await settle(clock)
+  expect(seen[3]?.context).toHaveLength(1)
+  expect(injectedEvents(files)).toHaveLength(3)
+})
+
+test('a main compaction clears the kept keys; a subagent one and a precompute do not (step 8.23)', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const seen = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'please deploy the site' })
+  await settle(clock)
+  expect(seen[0]?.context).toHaveLength(1)
+
+  await $.session.compact({ trigger: 'auto', agentId: 'agent-1', messages: SUMMARY })
+  await $.session.compact({ trigger: 'precompute', messages: SUMMARY })
+  await $.prompt.submit({ text: 'please deploy the site' })
+  await settle(clock)
+  expect(seen[1]?.context ?? []).toHaveLength(0)
+
+  await $.session.compact({ trigger: 'manual', messages: SUMMARY })
+  await $.prompt.submit({ text: 'please deploy the site' })
+  await settle(clock)
+  expect(seen[2]?.context).toHaveLength(1)
+  expect(injectedEvents(files)).toHaveLength(2)
+})
+
+test('a rule edited mid-chat is added again in its new words (step 8.23)', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = seeded()
+  const seen = sandbox(on, files)
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'please lint' })
+  await settle(clock)
+  expect(seen[0]?.context?.[0]).toContain('Lint before commit.')
+
+  const userRules = JSON.parse(files.get(USER_FILE) ?? '[]') as Rule[]
+  files.set(
+    USER_FILE,
+    JSON.stringify(userRules.map(item => (item.id === 'r-lint' ? { ...item, text: 'Lint and format before commit.' } : item))),
+  )
+  await $.prompt.submit({ text: 'please lint' })
+  await settle(clock)
+  expect(seen[1]?.context?.[0]).toContain('Lint and format before commit.')
 })

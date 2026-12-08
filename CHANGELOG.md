@@ -13,6 +13,11 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 - Activity details have a label column (When with the time and chat, Trigger, Prompt, Command, Matched, CMem did, Told Claude) and one block per rule: the rule in bold, Do instead, dim facts and what it listens for.
 - An "added" event keeps the first 100 characters of the prompt, masked, in the local log, so its details can show which prompt brought the rules in. Older events show no Prompt line.
 
+### Changed
+
+- Rules are no longer added to automatic messages, such as task notifications and command output; only to what you type.
+- A rule is added once per context, and again after the conversation is compacted or cleared.
+
 ### Fixed
 
 - The status line no longer keeps an empty "cmem:" entry in every chat after CMem checks a prompt.

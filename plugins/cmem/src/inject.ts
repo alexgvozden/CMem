@@ -54,3 +54,30 @@ export function buildRuleBlock(rules: readonly Rule[], options: RuleBlockOptions
   if (ruleIds.length === 0) return undefined
   return { block, ruleIds }
 }
+
+/** The openings of a message the engine or a tool wrote, not the person (step 8.22). */
+const AUTOMATIC_OPENINGS = ['<task-notification>', '<local-command', '<command-'] as const
+
+/**
+ * True for a message nobody typed: one the engine marks `isMeta`, or one that,
+ * leading whitespace left out, opens as a task notification or a command's
+ * output. Such a message gets no rule block.
+ */
+export function isAutomatic(text: string, isMeta: boolean): boolean {
+  if (isMeta) return true
+  const start = text.trimStart()
+  return AUTOMATIC_OPENINGS.some(opening => start.startsWith(opening))
+}
+
+/**
+ * The key a rule is kept under once it is in the context (step 8.23): its id,
+ * text and do-instead, so a rule edited mid-chat is added again in its new words.
+ */
+export function ruleKey(rule: Rule): string {
+  return `${rule.id}\u0000${rule.text}\u0000${rule.instead ?? ''}`
+}
+
+/** The matched rules not yet in the context, in order. */
+export function notYetAdded(rules: readonly Rule[], kept: ReadonlySet<string>): Rule[] {
+  return rules.filter(rule => !kept.has(ruleKey(rule)))
+}
