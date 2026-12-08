@@ -105,7 +105,8 @@ export type CaptureDeps = {
   settings: CMemSettings
   log: (event: CaptureEvent) => void | Promise<void>
   toast: (text: string) => void | Promise<void>
-  status: (text: string) => void | Promise<void>
+  /** Sets the status line entry; undefined clears it (an empty string would leave a bare "cmem:"). */
+  status: (text: string | undefined) => void | Promise<void>
   /**
    * The user's global and project instructions (step 8.5), read through the
    * session's cache. Absent, or a failure, gives '' and capture goes on.
@@ -287,7 +288,7 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
     })
   } finally {
     // Every outcome clears the "checking" line.
-    quietly(() => deps.status(''))
+    quietly(() => deps.status(undefined))
   }
   if (!result) {
     const onMissed = deps.onMissed
