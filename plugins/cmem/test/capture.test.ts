@@ -51,7 +51,7 @@ type HarnessOptions = {
 function harness(options: HarnessOptions = {}) {
   const events: CaptureEvent[] = []
   const toasts: string[] = []
-  const statuses: string[] = []
+  const statuses: (string | undefined)[] = []
   const offers: AddOfferInput[] = []
   const classifyCalls: CaptureClassifyInput[] = []
   const rules = options.rules ?? []
@@ -266,7 +266,7 @@ test('the status reads checking while the classifier is asked; an offer toasts t
   const run = watched()
   await capturePrompt({ text: PROMPT }, run.deps)
 
-  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.statuses).toEqual([CHECKING_STATUS, undefined])
   expect(run.toasts).toEqual([HEARD_TOAST])
   expect(HEARD_TOAST).toBe('CMem heard a rule. Save it in the CMem pane.')
   expect(run.checked()).toBe(1)
@@ -276,7 +276,7 @@ test('the status reads checking while the classifier is asked; an offer toasts t
 test('not a rule clears the status with no toast; a prompt the prefilter drops shows neither', async () => {
   const run = watched({ reply: answer({ is_memory: false }) })
   await capturePrompt({ text: PROMPT }, run.deps)
-  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.statuses).toEqual([CHECKING_STATUS, undefined])
   expect(run.toasts).toEqual([])
   expect(run.checked()).toBe(1)
 
@@ -292,7 +292,7 @@ test('an error clears the status, toasts the short reason and holds the prompt f
   await capturePrompt({ text: PROMPT }, run.deps)
 
   expect(run.events).toEqual([{ type: 'classify_timeout', detail }])
-  expect(run.statuses).toEqual([CHECKING_STATUS, ''])
+  expect(run.statuses).toEqual([CHECKING_STATUS, undefined])
   expect(run.toasts).toEqual([missedToast('timeout')])
   expect(run.toasts[0]).toBe(
     'CMem could not check this prompt: both models were slow to answer. Open the CMem pane and click the error for details.',

@@ -15,6 +15,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ### Fixed
 
+- The status line no longer keeps an empty "cmem:" entry in every chat after CMem checks a prompt.
 - An opened Activity row stays in the list when its long details leave little room.
 - Saving, dismissing and retiring are much quicker on Windows: a file is renamed with a cmd move instead of starting PowerShell for each write.
 - A rule's "When:" line lists both its prompt words and its tools, and says "Every prompt" for a rule that always applies.
