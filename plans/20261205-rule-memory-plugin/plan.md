@@ -1330,3 +1330,5 @@ Plan updated 2026-12-06: step 8.14 added (Activity shows what triggered a row an
 2026-12-06: 8.20 merged into main (2e0f43e): renames go through a cmd move on Windows (about 20 ms instead of 270–430 ms through PowerShell), and the pane's top line shows Saving…, Dismissing…, Retiring…, Restoring… or Removing… while an action runs. 373 tests pass, validate passes. Not pushed. Next: 8.21, clearer Activity details.
 
 2026-12-07: 8.21 merged into main (13f9caf): an added event keeps a masked 100-character prompt excerpt; Activity details have a dim label column (12 columns wide, not 10, so "Do instead" and "Told Claude" fit; the plan's `Told` label is "Told Claude") and one block per rule; an opened row stays in the list when its details are long. Shots are mockups drawn from the test kit, on a review page. 378 tests pass, validate passes. Not pushed. Next: the user reloads the plugin and looks at the review page.
+
+2026-12-08: fix merged into main: after checking a prompt, capture cleared its status line entry with an empty string, which left a bare "cmem:" in every chat; it now clears with undefined. 378 tests pass, validate passes. Not pushed.
