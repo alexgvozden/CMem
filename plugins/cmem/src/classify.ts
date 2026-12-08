@@ -8,7 +8,7 @@
 import { maskKeys } from './key.ts'
 import { MODELS_CONFIG } from './models.ts'
 import type { RuleInScope } from './or-request.ts'
-import { ABOUT_VALUES, CLASSIFY_SCHEMA, COVERED_VALUES, buildClassifyRequest } from './or-request.ts'
+import { ABOUT_VALUES, CLASSIFY_SCHEMA, COVERED_VALUES, buildBody, buildClassifyRequest } from './or-request.ts'
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 
@@ -326,4 +326,65 @@ export async function classify({ prompt, rules, key, fetch, sleep, log, instruct
   }
   log(event)
   return undefined
+}
+
+/** How long the covered check (step 8.13) may take; it runs after the turn has ended. */
+export const COVERED_TIMEOUT_MS = 6000
+
+/** The most of the written file a covered check sends, in characters. */
+export const COVERED_TEXT_MAX = 8000
+
+const COVERED_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['covered'],
+  properties: { covered: { type: 'boolean' } },
+} as const
+
+/** What `askCovered` takes: the offer's draft rule, the written file's text, the key and the network. */
+export type AskCoveredInput = {
+  rule: string
+  text: string
+  key: string
+  fetch: ClassifyFetch
+  sleep: (ms: number) => Promise<unknown>
+}
+
+/**
+ * Step 8.13: one call asking whether a file Claude just wrote already says a
+ * rule. The picked primary model, with the fallback in OpenRouter's list and
+ * the same privacy settings as every call. True or false from a clean answer;
+ * undefined on a timeout, an error or a broken answer (the caller changes nothing).
+ */
+export async function askCovered({ rule, text, key, fetch, sleep }: AskCoveredInput): Promise<boolean | undefined> {
+  const { primary, fallback } = MODELS_CONFIG.picked
+  const body = buildBody({
+    model: primary,
+    models: [primary, fallback],
+    system:
+      'You check whether an instructions file already states a rule. Answer covered: true only when the file says the same rule (the same situation and the same instruction), in any wording. A related or partial statement is false. Reply with JSON only.',
+    user: `Rule:\n${rule}\n\nFile:\n${text.slice(0, COVERED_TEXT_MAX)}`,
+    name: 'covered',
+    schema: COVERED_SCHEMA,
+    maxTokens: 50,
+  })
+  const call = (async (): Promise<boolean | undefined> => {
+    try {
+      const res = await fetch(OPENROUTER_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (res.status < 200 || res.status >= 300) return undefined
+      const envelope = JSON.parse(await res.text()) as { choices?: { message?: { content?: unknown } }[] }
+      const content = envelope?.choices?.[0]?.message?.content
+      if (typeof content !== 'string') return undefined
+      const answer = JSON.parse(content) as { covered?: unknown }
+      return typeof answer?.covered === 'boolean' ? answer.covered : undefined
+    } catch {
+      return undefined
+    }
+  })()
+  const cap = sleep(COVERED_TIMEOUT_MS).then(() => undefined)
+  return Promise.race([call, cap])
 }

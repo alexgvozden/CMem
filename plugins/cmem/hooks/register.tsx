@@ -1,8 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CMemSettings } from '../src/capture'
-import { capturePrompt, hearsSession, readSettings } from '../src/capture'
-import { classify } from '../src/classify'
+import type { CMemSettings, TurnWrite } from '../src/capture'
+import { capturePrompt, checkCoverage, hearsSession, readSettings, turnWriteOf } from '../src/capture'
+import { askCovered, classify } from '../src/classify'
 import type { ClassifyFetch } from '../src/classify'
 import { promptExcerpt, readEvents, stampEvent } from '../src/events'
 import type { CMemEvent } from '../src/events'
@@ -225,6 +225,61 @@ let sessionCalls: ToolCall[] = []
  * each is added once; cleared on a session start and a main compaction.
  */
 const keptRuleKeys = new Set<string>()
+
+/**
+ * Step 8.13: the main thread's current turn, from its prompt to its end: the
+ * offer its prompt's capture makes (a promise, as capture runs beside the turn)
+ * and the CLAUDE.md or memory files Claude wrote in it. In memory only.
+ */
+let currentTurn: { offers: Promise<string | undefined>[]; writes: TurnWrite[] } | undefined
+
+/** Notes a main-thread write to a CLAUDE.md or memory file for the turn's check; never throws. */
+function recordTurnWrite(e: unknown): void {
+  try {
+    if (!currentTurn || !homePath) return
+    if ((e as { agentId?: unknown }).agentId !== undefined) return
+    const write = turnWriteOf(e, homePath, sessionCwd)
+    if (write) currentTurn.writes.push(write)
+  } catch {
+    // Never throw into the call.
+  }
+}
+
+/**
+ * At a main-thread turn's end, off the turn's path: waits for the turn's
+ * capture, then marks an offer a written file already covers (step 8.13).
+ * With no offer or no write nothing is read or asked.
+ */
+async function checkTurnCoverage(
+  $: EngineInterface,
+  turn: { offers: Promise<string | undefined>[]; writes: TurnWrite[] },
+): Promise<void> {
+  if (turn.writes.length === 0 || turn.offers.length === 0) return
+  const ids = (await Promise.all(turn.offers.map(offer => offer.catch(() => undefined)))).filter(
+    (id): id is string => id !== undefined,
+  )
+  if (ids.length === 0) return
+  const root = cmemRoot()
+  if (!root) return
+  const fs = fsOf($)
+  const store = await storeFor(root, fs)
+  const marked = await checkCoverage(ids, turn.writes, {
+    store,
+    read: path => fs.read(path),
+    key: () => key((argv, init) => $.process.run(argv, init), $.plugin.root),
+    askCovered: input =>
+      askCovered({
+        ...input,
+        fetch: async (url, init) => {
+          const response = await $.http.fetch(url, { method: init.method, headers: init.headers, body: init.body })
+          return { status: response.status, text: async () => response.text }
+        },
+        sleep: ms => $.clock.sleep(ms),
+      }),
+    log: event => appendEvent($, root, event),
+  })
+  if (marked.length > 0) redrawPane($)
+}
 
 /**
  * Records one tool call for Make hard's dry match: its tool and the call's
@@ -534,10 +589,10 @@ async function sessionInstructions($: EngineInterface, home: string, projectDir:
  * Listens to one entered prompt. Every dependency is wired here: the key, the
  * store, the classifier, the settings, the event log, the toast and status.
  */
-async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): Promise<void> {
+async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): Promise<string | undefined> {
   homePath ??= await resolveHome($)
   const root = cmemRoot()
-  if (!root) return
+  if (!root) return undefined
 
   const fs = fsOf($)
   const settings: CMemSettings = await readSettings(fs, root)
@@ -550,7 +605,7 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
     return { status: response.status, text: async () => response.text }
   }
 
-  await capturePrompt(
+  const offer = await capturePrompt(
     { text: prompt.text, isMeta: prompt.isMeta === true },
     {
       store,
@@ -602,26 +657,28 @@ async function runCapture($: EngineInterface, prompt: { text: string; isMeta?: t
       onChecked: () => setMissedPrompt($, null),
     },
   )
+  return offer?.id
 }
 
 /**
  * Runs capture off the prompt's path: the pane shows `listening…` while it
  * runs, and a failure logs one error event and never throws.
  */
-function startCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): void {
+function startCapture($: EngineInterface, prompt: { text: string; isMeta?: true }): Promise<string | undefined> {
   // The pane reads `capturesRunning` to show `listening…` while a call is out.
   capturesRunning += 1
   redrawPane($)
-  void runCapture($, prompt)
+  return runCapture($, prompt)
     .catch(error => {
       const root = cmemRoot()
-      if (!root) return
+      if (!root) return undefined
       const detail = maskKeys(String((error as Error)?.message ?? error)).slice(0, 200)
       try {
         appendEvent($, root, { type: 'classify_error', reason: 'capture_failed', detail }).catch(() => {})
       } catch {
         // Never throw into the prompt's path.
       }
+      return undefined
     })
     .finally(() => {
       capturesRunning -= 1
@@ -841,6 +898,7 @@ export const register: Register = on => {
     sessionCalls = []
     // Step 8.23: a new, cleared, resumed or compacted context holds no added rule yet.
     keptRuleKeys.clear()
+    currentTurn = undefined
     // A new session has its own id for the events it writes (step 8.17).
     sessionIdState = undefined
     // A new session may name another folder: look the project and store up again.
@@ -983,6 +1041,11 @@ export const register: Register = on => {
       words = []
     }
 
+    // Step 8.13: a new main-thread turn; its writes and its offer are noted
+    // until its end. A subagent's prompt starts no main turn.
+    if ((e as { agentId?: unknown }).agentId === undefined) currentTurn = { offers: [], writes: [] }
+    const turn = currentTurn
+
     // The prompt enters first; the listener never holds it back.
     const result = await next(entered)
 
@@ -1002,8 +1065,26 @@ export const register: Register = on => {
       if (!hearsSession(sessionInteractive, hear)) return result
     }
 
-    startCapture($, { text: e.text, isMeta: e.isMeta })
+    const offer = startCapture($, { text: e.text, isMeta: e.isMeta })
+    if (turn) turn.offers.push(offer)
 
+    return result
+  })
+
+  // Step 8.13: at a main-thread turn's end, an offer heard in it that Claude
+  // also wrote into CLAUDE.md or a memory note is marked covered. Off the
+  // turn's path, and it never throws into it.
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    try {
+      if (e.agentId === undefined && currentTurn) {
+        const turn = currentTurn
+        currentTurn = undefined
+        void checkTurnCoverage($, turn).catch(() => {})
+      }
+    } catch {
+      // Never fail a turn's end.
+    }
     return result
   })
 
@@ -1024,6 +1105,7 @@ export const register: Register = on => {
     // Before the guard decides, and never in its way.
     recordToolCall(e)
     homePath ??= await resolveHome($)
+    recordTurnWrite(e)
     const root = cmemRoot()
     if (!root) return next(e)
 

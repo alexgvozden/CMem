@@ -13,7 +13,7 @@ import { draftWhen } from './match'
 import { join } from './paths'
 import { passesPrefilter } from './prefilter'
 import type { AddOfferInput, FileSystem, Store } from './store'
-import type { OfferDraft, OfferKind, Rule } from '../types'
+import type { Offer, OfferCoveredBy, OfferDraft, OfferKind, Rule } from '../types'
 
 /** The parts of `settings.json` the listener reads. */
 export type CMemSettings = {
@@ -78,6 +78,8 @@ export type CaptureEvent =
   | { type: 'tool_note'; model?: string }
   /** A rule heard but not offered (step 8.5): meant for one run, or CLAUDE.md already says it. */
   | { type: 'not_offered'; reason: NotOfferedReason; model?: string }
+  /** A live offer Claude wrote into CLAUDE.md or a memory note in the same turn (step 8.13). */
+  | { type: 'offer_covered'; offerId: string; by: OfferCoveredBy; via: 'words' | 'classifier' }
 
 /** Why a heard rule made no offer. */
 export type NotOfferedReason = 'once' | 'covered'
@@ -238,7 +240,7 @@ async function rulesInScope(store: CaptureDeps['store'], project: string | undef
  * when the classifier is off, the word check fails, the key is missing, the
  * answer says nothing lasting, or the answer only restates an active rule.
  */
-export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Promise<void> {
+export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Promise<Offer | undefined> {
   if (deps.settings.classifier === 'off') return
   if (!passesPrefilter(prompt.text, { isMeta: prompt.isMeta === true })) return
 
@@ -349,4 +351,179 @@ export async function capturePrompt(prompt: PromptInput, deps: CaptureDeps): Pro
   const added = await deps.store.addOffer(offer)
   await deps.log({ type: 'offer_shown', offerId: added.id, model: result.model })
   quietly(() => deps.toast(HEARD_TOAST))
+  return added
+}
+
+// Step 8.13: a rule Claude already wrote into CLAUDE.md or a memory note in the
+// turn it was heard. CMem only reads those files; it never writes them.
+
+/** A file Claude wrote or edited in a turn that may already hold a heard rule. */
+export type TurnWrite = { path: string; by: OfferCoveredBy }
+
+/** The tools whose path is a write. */
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+
+function posixLower(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * The folder name Claude Code keeps a project's auto-memory under: the working
+ * folder with every character but a letter or digit turned into `-`.
+ */
+export function claudeProjectFolder(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-')
+}
+
+/**
+ * What a written path is: a `CLAUDE.md` anywhere, or a file under
+ * `<home>/.claude/projects/<project>/memory/` (only the session's project when
+ * its working folder is known). Undefined for anything else.
+ */
+export function coveredKindOf(path: string, home: string, cwd?: string): OfferCoveredBy | undefined {
+  const file = posixLower(path)
+  if (file === '') return undefined
+  const name = file.slice(file.lastIndexOf('/') + 1)
+  if (name === 'claude.md') return 'claude-md'
+  const base = `${posixLower(home)}/.claude/projects/`
+  if (!file.startsWith(base)) return undefined
+  const parts = file.slice(base.length).split('/')
+  if (parts.length < 3 || parts[1] !== 'memory' || parts[0] === '') return undefined
+  if (cwd !== undefined && cwd !== '' && parts[0] !== claudeProjectFolder(cwd).toLowerCase()) return undefined
+  return 'memory'
+}
+
+/** The write a tool call makes to a CLAUDE.md or memory file, or undefined. Never throws. */
+export function turnWriteOf(call: unknown, home: string, cwd?: string): TurnWrite | undefined {
+  try {
+    const input = call as { tool?: unknown; file_path?: unknown; notebook_path?: unknown }
+    if (typeof input.tool !== 'string' || !WRITE_TOOLS.has(input.tool)) return undefined
+    const path = [input.file_path, input.notebook_path].find((v): v is string => typeof v === 'string' && v !== '')
+    if (path === undefined) return undefined
+    const by = coveredKindOf(path, home, cwd)
+    return by === undefined ? undefined : { path, by }
+  } catch {
+    return undefined
+  }
+}
+
+/** Short words that say nothing about which rule it is. */
+const STOP_WORDS = new Set(
+  'the and for are but not you your with this that from have has had was were will would should could can into onto then than them they their there here when what which who how why all any each every some its our out use using always never please just also only very about over under after before while been being does did done'.split(
+    ' ',
+  ),
+)
+
+/** The words that carry a text's meaning: lower case, three letters or more, a plain `s` plural cut. */
+export function contentWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(word => word.length >= 3 && !STOP_WORDS.has(word))
+    .map(word => (word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word))
+}
+
+/** At or above this share of the rule's words on one line or paragraph, the text covers it. */
+export const COVER_YES = 0.8
+/** Below this share of the rule's words in the whole text, it does not. */
+export const COVER_NO = 0.4
+
+export type Overlap = 'yes' | 'no' | 'unclear'
+
+/**
+ * The word-overlap test: a clear yes when one line or paragraph of the text has
+ * at least `COVER_YES` of the rule's words, a clear no when the whole text has
+ * under `COVER_NO` of them, and unclear between. A rule with no content words is a no.
+ */
+export function wordOverlap(rule: string, text: string): Overlap {
+  const words = [...new Set(contentWords(rule))]
+  if (words.length === 0) return 'no'
+  const share = (part: string): number => {
+    const have = new Set(contentWords(part))
+    return words.filter(word => have.has(word)).length / words.length
+  }
+  if (share(text) < COVER_NO) return 'no'
+  const parts = [...text.split(/\n\s*\n/), ...text.split('\n')]
+  if (parts.some(part => share(part) >= COVER_YES)) return 'yes'
+  return 'unclear'
+}
+
+export type CoverageDeps = {
+  store: Pick<Store, 'listOffers' | 'markOfferCovered'>
+  /** Reads a written file's new text. */
+  read: (path: string) => Promise<string>
+  key: () => Promise<KeyState>
+  /** One classifier call: true or false, undefined when it failed or was slow. */
+  askCovered: (input: { rule: string; text: string; key: string }) => Promise<boolean | undefined>
+  log: (event: CaptureEvent) => void | Promise<void>
+}
+
+/**
+ * At a main-thread turn's end: marks each of the turn's pending live offers
+ * that a written CLAUDE.md or memory file already says. Nothing is read or
+ * asked without both an offer and a write. The words decide a clear case; an
+ * unclear one gets one classifier call per offer, only with a key. Returns the
+ * ids marked; every failure changes nothing and never throws.
+ */
+export async function checkCoverage(
+  offerIds: readonly string[],
+  writes: readonly TurnWrite[],
+  deps: CoverageDeps,
+): Promise<string[]> {
+  const marked: string[] = []
+  try {
+    if (offerIds.length === 0 || writes.length === 0) return marked
+    const wanted = new Set(offerIds)
+    const offers = (await deps.store.listOffers()).filter(
+      offer => wanted.has(offer.id) && offer.covered === undefined && !offer.note,
+    )
+    if (offers.length === 0) return marked
+
+    const texts: { text: string; by: OfferCoveredBy }[] = []
+    const seen = new Set<string>()
+    for (const write of writes) {
+      if (seen.has(write.path)) continue
+      seen.add(write.path)
+      try {
+        texts.push({ text: await deps.read(write.path), by: write.by })
+      } catch {
+        // A file that cannot be read covers nothing.
+      }
+    }
+    if (texts.length === 0) return marked
+
+    let keyState: KeyState | undefined
+    for (const offer of offers) {
+      try {
+        let covered: { by: OfferCoveredBy; via: 'words' | 'classifier' } | undefined
+        let unclear: { text: string; by: OfferCoveredBy } | undefined
+        for (const file of texts) {
+          const overlap = wordOverlap(offer.draft.text, file.text)
+          if (overlap === 'yes') {
+            covered = { by: file.by, via: 'words' }
+            break
+          }
+          if (overlap === 'unclear') unclear ??= file
+        }
+        if (!covered && unclear) {
+          keyState ??= await deps.key()
+          if (keyState.status === 'set') {
+            const answer = await deps.askCovered({ rule: offer.draft.text, text: unclear.text, key: keyState.key })
+            if (answer === true) covered = { by: unclear.by, via: 'classifier' }
+          }
+        }
+        if (!covered) continue
+        const done = await deps.store.markOfferCovered(offer.id, covered.by)
+        if (done === undefined) continue
+        marked.push(offer.id)
+        const event: CaptureEvent = { type: 'offer_covered', offerId: offer.id, by: covered.by, via: covered.via }
+        quietly(() => deps.log(event))
+      } catch {
+        // One offer's failure leaves it as it was.
+      }
+    }
+  } catch {
+    // Fail open: the offers stay as they were.
+  }
+  return marked
 }

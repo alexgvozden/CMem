@@ -84,7 +84,15 @@ export type Offer = {
   sourceRefs?: string[]
   /** A rule heard live that goes against the user's CLAUDE.md; Save asks first (step 8.5). */
   contradicts?: true
+  /**
+   * Claude wrote the rule into a CLAUDE.md file or an auto-memory note in the
+   * turn it was heard (step 8.13); the card offers Save in CMem too and Dismiss.
+   */
+  covered?: OfferCoveredBy
 }
+
+/** Where a heard rule was already written in its turn (step 8.13). */
+export type OfferCoveredBy = 'claude-md' | 'memory'
 
 /** A tighter trigger for a rule with a common word (step 8.24): what to show, and the words Use writes. */
 export type BroadSuggestion = {

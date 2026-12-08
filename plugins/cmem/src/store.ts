@@ -1,4 +1,4 @@
-import type { Offer, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhen } from '../types'
+import type { Offer, OfferCoveredBy, Rule, RuleScope, RuleSource, RuleStats, RuleStatus, RuleWhen } from '../types'
 
 import { maskKeys } from './key.ts'
 import { offersPath, projectRulesPath, userRulesPath } from './paths.ts'
@@ -84,6 +84,8 @@ export type Store = {
   addOffer: (input: AddOfferInput) => Promise<Offer>
   listOffers: () => Promise<Offer[]>
   removeOffer: (id: string) => Promise<boolean>
+  /** Marks a pending offer as covered (step 8.13); undefined when it is gone. */
+  markOfferCovered: (id: string, by: OfferCoveredBy) => Promise<Offer | undefined>
 }
 
 const MAX_EXCERPT = 200
@@ -361,6 +363,18 @@ export function openStore(options: StoreOptions): Store {
         if (next.length === list.length) return false
         await writeList(path, next)
         return true
+      })
+    },
+
+    markOfferCovered(id, by) {
+      return locked(async () => {
+        const path = offersPath(root)
+        const list = await readList<Offer>(path)
+        const offer = list.find(item => item.id === id)
+        if (offer === undefined) return undefined
+        offer.covered = by
+        await writeList(path, list)
+        return offer
       })
     },
   }

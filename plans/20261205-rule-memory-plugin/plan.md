@@ -913,7 +913,7 @@ The user's answer (2026-12-06): keep both. Short behaviour rules live in CMem, l
   - Tests use a fake classifier: an edit that covers the rule; an edit about something else; no edit.
   - The suite passes locally, and a CHANGELOG line is added under Unreleased.
 - Size: M
-- Status: todo
+- Status: done 2026-12-08
 
 ### 8.14 Activity shows what triggered a row, the real error, and Edit after a clash choice
 

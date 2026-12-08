@@ -6,6 +6,7 @@ All notable changes to CMem are listed here, newest first. The format follows [K
 
 ### Added
 
+- When Claude has already written a rule you said into a CLAUDE.md file or a memory note in the same turn, its offer says "Covered by CLAUDE.md" or "Covered by a memory note", with **Save in CMem too** and **Dismiss**.
 - A clash offer shows the whole note and the whole rule, with the clashing words of each marked and a "Why:" line. Claude (Opus) suggests a rule that settles the clash, and **Accept suggestion** saves it in one press; **Edit** opens it in Merge first.
 - Every event now records which chat and project folder it came from; each Activity row names its chat ("this chat", the folder and the chat's start time, or "earlier chat"), and Activity can show This chat or All chats.
 - An "added" row shows why the rules came in (`2 rules · matched: push, deploy`, or `every prompt`); its details list each rule with the word that brought it in.

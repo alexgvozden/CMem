@@ -771,6 +771,7 @@ export async function buildPaneModel(deps: PaneModelDeps): Promise<PaneModel> {
     // An offer made from an auto-memory note, told apart in the list from one heard in a prompt.
     if (offer.note) item.fromNote = shownNotePath(offer.note)
     if (offer.contradicts === true) item.contradicts = true
+    if (offer.covered === 'claude-md' || offer.covered === 'memory') item.covered = offer.covered
     if ((offer.kind === 'update' || offer.kind === 'clash') && offer.updates !== null) {
       const old = await findNamed(offer.updates, captured)
       if (old !== undefined) item.old = { text: old.text, source: sourceLine(old) }

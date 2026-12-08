@@ -118,6 +118,8 @@ export type PaneOffer = {
   fromNote?: string
   /** Heard live, it goes against the user's CLAUDE.md: a warning line, and Save asks first (step 8.5). */
   contradicts?: boolean
+  /** Claude already wrote it into CLAUDE.md or a memory note in its turn (step 8.13): Save in CMem too and Dismiss. */
+  covered?: 'claude-md' | 'memory'
   /**
    * A clash's suggested fix from Claude (step 8.16): `loading` while it is asked, then the clashing
    * words of each side (each an exact substring of `note.text` or `old.text`, or absent), the reason
@@ -140,6 +142,11 @@ export const TOOL_NOTICE = 'This is about how your own tool works. Change the to
 
 /** The warning line on an offer that goes against CLAUDE.md. */
 export const CONTRADICTS_WARNING = 'This goes against your CLAUDE.md'
+
+/** The covered offer's line (step 8.13). */
+export function coveredLine(by: 'claude-md' | 'memory'): string {
+  return by === 'claude-md' ? 'Covered by CLAUDE.md' : 'Covered by a memory note'
+}
 
 /** Where a rule that came from an auto-memory note stands against that note. */
 export type NoteState = 'migrated' | 'differs' | 'clash' | 'proven' | 'removed'
@@ -1291,6 +1298,15 @@ export async function renderPaneView(
       used += 1
     }
 
+    if (offer.covered) {
+      body.push(
+        <Text key={`offer-covered-${id}`} dimColor>
+          {coveredLine(offer.covered)}
+        </Text>,
+      )
+      used += 1
+    }
+
     body.push(gap(`gap-actions-${id}`))
 
     // While editing, the blocking preview waits; it comes back on Cancel edit.
@@ -1379,6 +1395,27 @@ export async function renderPaneView(
           </Button>
           <Button key={`save-cancel-${id}`} onPress={() => view.update(saveAskAtom, () => null)}>
             Cancel
+          </Button>
+        </Box>,
+      )
+      used += 1
+      return
+    }
+
+    // Step 8.13: a covered offer has two buttons. Dismiss is not "not a rule",
+    // so it is never counted as a false offer.
+    if (offer.covered && !shadow && !editingOffer) {
+      body.push(
+        <Box key={`offer-actions-${id}`} flexDirection="row">
+          <Button
+            key={`save-too-${id}`}
+            variant="primary"
+            onPress={offer.contradicts ? () => view.update(saveAskAtom, () => ({ id, how: 'save' })) : () => handlers.onSave(id)}
+          >
+            Save in CMem too
+          </Button>
+          <Button key={`dismiss-covered-${id}`} onPress={() => handlers.onDismiss(id, 'not_now')}>
+            Dismiss
           </Button>
         </Box>,
       )

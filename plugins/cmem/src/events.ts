@@ -26,6 +26,8 @@ export type CMemEvent =
   | { type: 'offer_accepted'; offerId: string; ruleId?: string }
   | { type: 'offer_dismissed'; offerId: string }
   | { type: 'offer_not_rule'; offerId: string }
+  /** Step 8.13: Claude wrote the offer's rule into CLAUDE.md or a memory note in its turn. */
+  | { type: 'offer_covered'; offerId: string; by: 'claude-md' | 'memory'; via: 'words' | 'classifier' }
   /** `words`: the rules' own words that matched the prompt, masked, at most 10. */
   | { type: 'rule_injected'; ruleIds: string[]; words?: string[]; prompt?: string }
   /** `tool` and `command`: the refused call, the command masked and at most 120 characters. */

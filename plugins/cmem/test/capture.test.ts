@@ -1,11 +1,22 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import type { CaptureClassifyInput, CaptureDeps, CaptureEvent, CMemSettings } from '../src/capture'
-import { CHECKING_STATUS, DEFAULT_SETTINGS, HEARD_TOAST, capturePrompt, hearsSession, missedToast } from '../src/capture'
+import type { CaptureClassifyInput, CaptureDeps, CaptureEvent, CMemSettings, CoverageDeps } from '../src/capture'
+import {
+  CHECKING_STATUS,
+  DEFAULT_SETTINGS,
+  HEARD_TOAST,
+  capturePrompt,
+  checkCoverage,
+  coveredKindOf,
+  hearsSession,
+  missedToast,
+  turnWriteOf,
+  wordOverlap,
+} from '../src/capture'
 import type { ClassifyAnswer, ClassifyErrorEvent } from '../src/classify'
 import type { KeyState } from '../src/key'
 import type { AddOfferInput } from '../src/store'
-import type { Rule } from '../types'
+import type { Offer, OfferCoveredBy, Rule } from '../types'
 
 const KEY_SET: KeyState = { status: 'set', source: 'env', key: 'sk-or-test' }
 const NO_KEY: KeyState = { status: 'not set' }
@@ -603,4 +614,128 @@ test('an interactive session is heard', async ($, on) => {
 test('a headless session with CMEM_HEAR_HEADLESS=1 is heard', async ($, on) => {
   const run = await sessionRun($, on, false, { CMEM_HEAR_HEADLESS: '1' })
   expect(run.calls).toBe(1)
+})
+
+// Step 8.13: an offer Claude already wrote into CLAUDE.md or memory in its turn.
+
+function coverageHarness(options: { files?: Record<string, string>; key?: KeyState; answer?: boolean | undefined } = {}) {
+  const offer: Offer = {
+    id: 'o-turn',
+    kind: 'new',
+    draft: { scope: 'user', text: 'Run the tests before every commit.' },
+    updates: null,
+    note: null,
+    excerpt: '',
+    model: 'test/model',
+    created: '2026-12-06T00:00:00Z',
+  }
+  const marked: { id: string; by: OfferCoveredBy }[] = []
+  const asked: { rule: string; text: string; key: string }[] = []
+  const reads: string[] = []
+  const events: CaptureEvent[] = []
+  const deps: CoverageDeps = {
+    store: {
+      async listOffers() {
+        return [offer]
+      },
+      async markOfferCovered(id, by) {
+        marked.push({ id, by })
+        return { ...offer, covered: by }
+      },
+    },
+    async read(path) {
+      reads.push(path)
+      const text = options.files?.[path]
+      if (text === undefined) throw new Error('missing')
+      return text
+    },
+    async key() {
+      return options.key ?? KEY_SET
+    },
+    async askCovered(input) {
+      asked.push(input)
+      return 'answer' in options ? options.answer : true
+    },
+    log(event) {
+      events.push(event)
+    },
+  }
+  return { deps, marked, asked, reads, events }
+}
+
+const HOME = 'C:/Users/demo'
+const CLAUDE_MD = 'C:/work/demo-repo/CLAUDE.md'
+const MEMORY_NOTE = `${HOME}/.claude/projects/C--work-demo-repo/memory/testing.md`
+
+test('wordOverlap gives a clear yes, a clear no and an unclear band', () => {
+  const rule = 'Run the tests before every commit.'
+  expect(wordOverlap(rule, '# Notes\n\n- Always run tests before each commit.\n- Use tabs.')).toBe('yes')
+  expect(wordOverlap(rule, '# Style\n\n- Use tabs for indentation.\n- Keep lines short.')).toBe('no')
+  expect(wordOverlap(rule, '- Run the linter often.\n- Each commit gets a short message.')).toBe('unclear')
+  expect(wordOverlap('the and of', 'anything')).toBe('no')
+})
+
+test('coveredKindOf tells CLAUDE.md, the project memory folder and other files apart', () => {
+  expect(coveredKindOf(String.raw`C:\work\demo-repo\CLAUDE.md`, HOME)).toBe('claude-md')
+  expect(coveredKindOf(MEMORY_NOTE, HOME, String.raw`C:\work\demo-repo`)).toBe('memory')
+  expect(coveredKindOf(MEMORY_NOTE, HOME, String.raw`C:\work\other`)).toBeUndefined()
+  expect(coveredKindOf('C:/work/demo-repo/README.md', HOME)).toBeUndefined()
+  expect(turnWriteOf({ tool: 'Edit', file_path: CLAUDE_MD }, HOME)).toEqual({ path: CLAUDE_MD, by: 'claude-md' })
+  expect(turnWriteOf({ tool: 'Read', file_path: CLAUDE_MD }, HOME)).toBeUndefined()
+})
+
+test('an edit that covers the rule flags the offer covered', async () => {
+  const run = coverageHarness({ files: { [CLAUDE_MD]: '# Rules\n\n- Run the tests before every commit.\n' } })
+  const marked = await checkCoverage(['o-turn'], [{ path: CLAUDE_MD, by: 'claude-md' }], run.deps)
+
+  expect(marked).toEqual(['o-turn'])
+  expect(run.marked).toEqual([{ id: 'o-turn', by: 'claude-md' }])
+  expect(run.asked).toHaveLength(0)
+  expect(run.events).toEqual([{ type: 'offer_covered', offerId: 'o-turn', by: 'claude-md', via: 'words' }])
+})
+
+test('an unclear memory edit asks the fake classifier once, and its yes flags the offer', async () => {
+  const run = coverageHarness({ files: { [MEMORY_NOTE]: '- Run the linter often.\n- Each commit gets a short message.' } })
+  await checkCoverage(['o-turn'], [{ path: MEMORY_NOTE, by: 'memory' }], run.deps)
+
+  expect(run.asked).toHaveLength(1)
+  expect(run.marked).toEqual([{ id: 'o-turn', by: 'memory' }])
+})
+
+test('an edit about something else leaves the offer as it was', async () => {
+  const run = coverageHarness({ files: { [CLAUDE_MD]: '# Style\n\n- Use tabs for indentation.' } })
+  const marked = await checkCoverage(['o-turn'], [{ path: CLAUDE_MD, by: 'claude-md' }], run.deps)
+
+  expect(marked).toEqual([])
+  expect(run.marked).toHaveLength(0)
+  expect(run.asked).toHaveLength(0)
+})
+
+test('an unclear edit with no key, or a failed classifier, changes nothing', async () => {
+  const files = { [CLAUDE_MD]: '- Run the linter often.\n- Each commit gets a short message.' }
+  const noKey = coverageHarness({ files, key: NO_KEY })
+  await checkCoverage(['o-turn'], [{ path: CLAUDE_MD, by: 'claude-md' }], noKey.deps)
+  expect(noKey.asked).toHaveLength(0)
+  expect(noKey.marked).toHaveLength(0)
+
+  const failed = coverageHarness({ files, answer: undefined })
+  await checkCoverage(['o-turn'], [{ path: CLAUDE_MD, by: 'claude-md' }], failed.deps)
+  expect(failed.asked).toHaveLength(1)
+  expect(failed.marked).toHaveLength(0)
+})
+
+test('with no edit there is no read and no classifier call', async () => {
+  const run = coverageHarness()
+  const marked = await checkCoverage(['o-turn'], [], run.deps)
+
+  expect(marked).toEqual([])
+  expect(run.reads).toHaveLength(0)
+  expect(run.asked).toHaveLength(0)
+  expect(run.marked).toHaveLength(0)
+})
+
+test('capturePrompt returns the offer it added, so the turn can check it', async () => {
+  const run = harness()
+  const offer = await capturePrompt({ text: PROMPT }, run.deps)
+  expect(offer?.id).toBe('o-test')
 })
